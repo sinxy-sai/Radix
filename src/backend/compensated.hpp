@@ -46,10 +46,24 @@ RADIX_KERNEL_INLINE V product_error(const V& a, const V& b, const V& product) no
     return (((ah * bh - product) + ah * bl) + al * bh) + al * bl;
 }
 
-template<class V>
+struct Portable {
+    template<class V>
+    static RADIX_KERNEL_INLINE V residual(const V& a, const V& b, const V& p) noexcept {
+        return product_error(a, b, p);
+    }
+
+    // For division and square-root correction, x is close to a*b.
+    template<class V>
+    static RADIX_KERNEL_INLINE V difference(const V& x, const V& a, const V& b) noexcept {
+        const V p = a * b;
+        return (x - p) - product_error(a, b, p);
+    }
+};
+
+template<class Ops = Portable, class V>
 RADIX_KERNEL_INLINE Split<V> multiply(const Split<V>& a, const Split<V>& b) noexcept {
     const V p = a.hi * b.hi;
-    const V e = product_error(a.hi, b.hi, p) + (a.hi * b.lo + a.lo * b.hi);
+    const V e = Ops::residual(a.hi, b.hi, p) + (a.hi * b.lo + a.lo * b.hi);
     return fast_sum(p, e);
 }
 

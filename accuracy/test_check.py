@@ -10,7 +10,7 @@ import pytest
 
 from radix import arithmetic, elementary
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
-from accuracy.generate_tables import HEADER, generate
+from accuracy.generate_tables import HEADER, INVERSE, generate, generate_inverse
 
 
 @pytest.mark.parametrize("bits,dtype", [(32, np.float32), (64, np.float64)])
@@ -55,10 +55,38 @@ def test_log_power_tables():
     assert HEADER.read_text(encoding="utf-8") == generate()
 
 
+def test_inverse_coefficients():
+    assert INVERSE.read_text(encoding="utf-8") == generate_inverse()
+
+
+def test_compensated_rounding():
+    """Inputs where dev1 missed the nearest double. Exercise full lanes and the tail."""
+    regressions = {
+        "sin": ("0x1.e8574890da1f6p-1",),
+        "cos": ("0x1.c74c1a39f2c58p-2",),
+        "tan": ("-0x1.69d51c92e1dc0p-1",),
+        "atan": ("-0x1.939c4502c3978p-2",),
+        "atan2": ("0x1.0a3c2eb13aeecp-1", "0x1.a923084e088dep-1"),
+        "asin": ("0x1.c5831cedeb564p-2",),
+        "acos": ("0x1.242596721274ep-1",),
+        "exp": ("0x1.472a9ba15de20p-4",),
+        "exp2": ("-0x1.8d2ceee6eb41cp-2",),
+        "expm1": ("-0x1.ecc26d8ccb072p-1",),
+    }
+    with g.context(precision=256, round=g.RoundToNearest):
+        for name, encoded in regressions.items():
+            args = tuple(map(float.fromhex, encoded))
+            target = float(REFERENCES[name](*map(g.mpfr, args)))
+            fn = getattr(elementary, name)
+            assert fn(*args) == target, name
+            assert np.all(fn(*(np.full(5, x) for x in args)) == target), name
+
+
 def test_stress_suite():
     rows = validate(64, 728, stress=True)
-    assert {r.name for r in rows} == {"log", "pow", "sin", "cos", "tan", "atan", "atan2", "asin", "acos"}
-    assert sum(r.count for r in rows) == 28 * 64
+    assert {r.name for r in rows} == {"log", "pow", "sin", "cos", "tan", "atan", "atan2",
+                                     "asin", "acos", "exp", "exp2", "expm1"}
+    assert sum(r.count for r in rows) == 46 * 64
     assert all(r.bits == 64 and r.failures == 0 for r in rows)
 
 
@@ -75,6 +103,13 @@ def test_reduction_boundaries():
         for name in ("log", "log2", "log10"):
             verify(name, x)
         verify("log1p", x - 1)
+        for name in ("exp", "exp2", "expm1"):
+            scale = 1. if name == "exp2" else math.log(2)
+            grid = np.arange(-64, 65) / 32
+            switches = [-1075., -1022., -54., 0., 1023., 1024.]
+            for k in switches:
+                points = np.concatenate([grid, grid + 1 / 64]) + k
+                verify(name, neighbors(points * scale, np.float64))
         # Large products magnify a small error in either log or exp reduction.
         verify("pow", x, np.full_like(x, 511.25))
         verify("pow", x, np.full_like(x, -511.25))

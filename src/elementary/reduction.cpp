@@ -22,6 +22,8 @@ constexpr std::array<std::uint32_t, 40> two_over_pi{
     0xdb629599u, 0xf534ddc0u, 0xfc2757d1u, 0x4e441529u, 0xa2f9836eu,
 };
 
+}  // namespace
+
 ReducedAngle fixed_point_reduce(double x) noexcept {
     int exponent;
     const auto significand = static_cast<std::uint64_t>(std::ldexp(std::frexp(x, &exponent), 53));
@@ -66,18 +68,6 @@ ReducedAngle fixed_point_reduce(double x) noexcept {
     f.hi = std::ldexp(up ? -f.hi : f.hi, shift);
     f.lo = std::ldexp(up ? -f.lo : f.lo, shift);
     return {quadrant, backend::math::multiply(f, {backend::math::half_pi, backend::math::half_pi_low})};
-}
-
-}  // namespace
-
-ReducedAngle reduce_angle(double x) noexcept {
-    if (x <= constants::pi<double> / 4) return {0, {x, 0}};
-    if (x >= 0x1p20) return fixed_point_reduce(x);
-    const unsigned n = static_cast<unsigned>(x * backend::math::two_over_pi + 0.5);
-    const auto r = backend::math::subtract_quadrants(x, static_cast<double>(n));
-    // Cancellation close to a multiple of pi/2 needs more reduction bits.
-    if (std::abs(r.hi) < 0x1p-27) return fixed_point_reduce(x);
-    return {n & 3u, r};
 }
 
 }  // namespace radix::elementary::detail

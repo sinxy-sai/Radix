@@ -3,6 +3,7 @@
 #include "backend/scalar/elementwise.hpp"
 #include "backend/exp_coefficients.hpp"
 #include "backend/log_kernel.hpp"
+#include "functions.hpp"
 
 #include <bit>
 #include <cmath>
@@ -17,14 +18,6 @@ constexpr double nan_value = constants::quiet_nan<double>;
 constexpr double ln2 = constants::ln2<double>;
 using backend::exp_constants::inv_ln2;
 
-// exp(r) - 1 on [-ln(2)/2, ln(2)/2]. Keep the linear term for tiny r.
-double exp_tail(double r) noexcept {
-    constexpr auto& c = backend::exp_constants::reciprocal_factorials;
-    double p = c.back();
-    for (int i = 15; i >= 2; --i) p = c[i] + r * p;
-    return r + r * r * p;
-}
-
 int nearest(double x) noexcept {
     // Only called after the exponent bounds have been checked.
     return static_cast<int>(x + std::copysign(0.5, x));
@@ -33,23 +26,6 @@ int nearest(double x) noexcept {
 double restore_scale(double m, int k) noexcept {
     if (k < -1022 || k > 1023) return std::ldexp(m, k);
     return m * std::bit_cast<double>(static_cast<std::uint64_t>(k + 1023) << 52);
-}
-
-double exponential(double x, bool minus_one) noexcept {
-    if (std::isnan(x) || x == 0) return minus_one ? x : 1.0 + x;
-    if (x > 710) return inf;
-    if (x < -746) return minus_one ? -1 : 0;
-    const int k = nearest(x * inv_ln2);
-    // Split ln(2) so the product with the first term is exact.
-    const double r = (x - k * backend::exp_constants::ln2_head)
-                   - k * backend::exp_constants::ln2_tail;
-    const double tail = exp_tail(r);
-    if (minus_one) {
-        if (k == 0) return tail;
-        if (k == 1) return 1 + 2 * tail;
-        if (k == -1) return 0.5 * (tail - 1);
-    }
-    return restore_scale(1 + tail, k) - static_cast<double>(minus_one);
 }
 
 using backend::math::Split;
@@ -140,18 +116,9 @@ double power(double x, double y) noexcept {
 
 }  // namespace
 
-template<Real T> T exp(T x) noexcept { return static_cast<T>(exponential(x, false)); }
-template<Real T> T expm1(T x) noexcept { return static_cast<T>(exponential(x, true)); }
-
-template<Real T>
-T exp2(T x) noexcept {
-    if (std::isnan(x)) return x;
-    if (x >= 1024) return constants::infinity<T>;
-    if (x <= -1075) return T{0};
-    const int k = nearest(x);
-    const double r = (static_cast<double>(x) - k) * ln2;
-    return static_cast<T>(restore_scale(1 + exp_tail(r), k));
-}
+template<Real T> T exp(T x) noexcept { return static_cast<T>(detail::functions().exp(x)); }
+template<Real T> T exp2(T x) noexcept { return static_cast<T>(detail::functions().exp2(x)); }
+template<Real T> T expm1(T x) noexcept { return static_cast<T>(detail::functions().expm1(x)); }
 
 template<Real T> T log(T x) noexcept { return static_cast<T>(logarithm(x, {1, 0})); }
 

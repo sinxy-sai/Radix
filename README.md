@@ -2,9 +2,9 @@
 
 Radix 是用 C++20 实现的底层数学库。Python 通过 pybind11 调用同一套标量和数组内核，NumPy 负责输入转换、形状广播与结果视图。
 
-**0.4.0.dev1 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。本轮改进了双精度三角函数的精度、对数与幂的计算速度，AVX2 数组内核已覆盖 25 个运算。
+**0.4.0.dev2 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。本轮优化了标量三角函数与反三角函数，改进了指数函数的舍入精度，并为这 10 个函数提供标量和 AVX2 两种 FMA3 实现。
 
-[优化前后与 C++ 标准库对比](docs/comparison-0.4.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
+[优化前后与 C++ 标准库对比](docs/comparison-fma.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
 
 ## 运算范围
 
@@ -74,9 +74,11 @@ print(gain.rescale(8).raw)         # 384
 
 `BigInt` 使用动态存储，支持带符号的加、减、乘、整数除法、余数、比较和十进制转换。Python 的 `//` 向下取整，C++ 的 `/` 向零截断。定点数用有符号 32 位原始值和 0 至 31 个小数位。格式不同的操作数需先显式 `rescale`。中点向远离零的方向舍入，溢出抛出 `OverflowError`，整数和定点除零抛出 `ZeroDivisionError`。
 
-### SIMD 后端
+### SIMD 和 FMA
 
 通过 `radix.core.backend` 或 C++ 的 `radix::backend::name()` 查看可用的数组后端。支持 AVX2 的 x86-64 构建可对除 `fmod` 外的 25 个浮点运算使用向量内核。特殊输入所在的分组、数组尾部和其他架构使用标量路径。启动进程前设置 `RADIX_DISABLE_SIMD=1` 可强制使用标量。构建时指定 `-DRADIX_ENABLE_SIMD=OFF` 可完全排除 AVX2 源文件。
+
+在支持 AVX2 和 FMA3 的 x86-64 机器上，Radix 会自动启用融合乘加。通过 `radix.core.fma_enabled` 或 C++ 的 `radix::backend::fma_enabled()` 可查询实际状态。启动前设置 `RADIX_DISABLE_FMA=1` 可以保留 AVX2 并单独关闭 FMA。构建时也可指定 `-DRADIX_ENABLE_FMA=OFF`。关闭 SIMD 会同时关闭 FMA。
 
 ## 独立构建 C++
 

@@ -32,6 +32,10 @@ jobs:
         run: python -m pytest -q tests/python accuracy/test_check.py
       - name: MPFR checks
         run: python accuracy/check.py --json build/reports/accuracy.json
+      - name: Stress boundary cases without FMA
+        env:
+          RADIX_DISABLE_FMA: "1"
+        run: python accuracy/check.py --stress --seed 728 --samples 256
       - name: Verify the scalar fallback
         env:
           RADIX_DISABLE_SIMD: "1"

@@ -1,5 +1,6 @@
 import gc
 from importlib.metadata import version
+import os
 
 import numpy as np
 import pytest
@@ -9,7 +10,11 @@ from radix import arithmetic as ar, core, elementary as el
 
 
 def test_public_api():
-    assert version("radix-math") == radix.__version__ == "0.4.0.dev1"
+    assert version("radix-math") == radix.__version__ == "0.4.0.dev2"
+    assert isinstance(core.fma_enabled, bool)
+    assert not core.fma_enabled or core.backend == "avx2"
+    if os.getenv("RADIX_DISABLE_FMA") == "1" or os.getenv("RADIX_DISABLE_SIMD") == "1":
+        assert not core.fma_enabled
     assert set(radix.__all__) == {"__version__", "core", "arithmetic", "elementary"}
     assert not hasattr(radix, "sqrt")
     assert not hasattr(radix, "linalg") and not hasattr(radix, "signal")

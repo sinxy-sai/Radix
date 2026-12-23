@@ -39,6 +39,28 @@ bool enabled() noexcept {
 
 const char* name() noexcept { return enabled() ? "avx2" : "scalar"; }
 
+bool fma_enabled() noexcept {
+#if defined(RADIX_HAS_FMA)
+    static const bool fused = []() -> bool {
+        // AVX2 and FMA3 have independent feature bits. enabled() also
+        // checks the OS support for saving XMM and YMM state.
+        if (!enabled()) return false;
+        const char* disable = std::getenv("RADIX_DISABLE_FMA");
+        if (disable && std::string_view(disable) == "1") return false;
+#if defined(_MSC_VER)
+        int regs[4];
+        __cpuidex(regs, 1, 0);
+        return (regs[2] & (1 << 12)) != 0;
+#else
+        return __builtin_cpu_supports("fma");
+#endif
+    }();
+    return fused;
+#else
+    return false;
+#endif
+}
+
 template<Real T>
 std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
                    Unary<T> fallback, Binary<T> binary) noexcept {

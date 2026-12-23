@@ -43,6 +43,14 @@ void test_functions() {
     if constexpr (std::same_as<T, float>)
         trig_case(L::max(), -0x1.0b3366p-1f, 0x1.b4bf2cp-1f, -0x1.393d94p-1f);
     else {
+        // MPFR regressions for the old single-word exponential reconstruction.
+        check(el::exp(1.) == 0x1.5bf0a8b145769p+1, "exp one");
+        check(el::exp2(.5) == 0x1.6a09e667f3bcdp+0, "exp2 half");
+        check(el::expm1(0x1.fffffffffffffp-2) == 0x1.4c2531c3c0d37p-1, "expm1 below half");
+        check(el::exp2(-1075.) == 0 &&
+              el::exp2(std::nextafter(-1075., 0.)) == L::denorm_min(), "exp2 underflow");
+        check(el::expm1(-L::denorm_min()) == -L::denorm_min() &&
+              std::signbit(el::expm1(-0.)), "expm1 tiny and signed zero");
         const double mid = -1075.;
         check(el::pow(2., mid) == 0 && el::pow(2., std::nextafter(mid, 0.)) == L::denorm_min(),
               "power at half the smallest subnormal");

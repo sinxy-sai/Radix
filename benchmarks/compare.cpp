@@ -31,6 +31,14 @@ const char* backend_name() {
 #endif
 }
 
+bool fma_enabled() {
+#ifdef RADIX_COMPARE_HAS_FMA_QUERY
+    return radix::backend::fma_enabled();
+#else
+    return false;
+#endif
+}
+
 template<class T>
 struct Operation {
     using Scalar = T (*)(T, T);
@@ -146,7 +154,7 @@ void pair(F f, G g, int bits, std::string_view op, const char* mode, int n, bool
     std::sort(a.begin(), a.end());
     std::sort(b.begin(), b.end());
     std::cout << RADIX_VERSION << ',' << RADIX_BUILD_ID << ',' << backend_name() << ','
-              << bits << ',' << op << ','
+              << fma_enabled() << ',' << bits << ',' << op << ','
               << mode << ',' << n << ',' << repeats << ',' << a[repeats / 2] << ','
               << b[repeats / 2] << ',' << a[0] << ',' << b[0] << '\n';
 }
@@ -196,7 +204,7 @@ int main(int argc, char** argv) {
     }
     if (!mode.empty() && mode != "--quick") return 2;
     std::cout << std::setprecision(10)
-              << "version,compiler,backend,bits,op,mode,n,repeats,radix_ns,std_ns,radix_min,std_min\n";
+              << "version,compiler,backend,fma,bits,op,mode,n,repeats,radix_ns,std_ns,radix_min,std_min\n";
     run<float>(mode == "--quick");
     run<double>(mode == "--quick");
 }

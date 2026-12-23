@@ -1,7 +1,7 @@
 #pragma once
 
 #include "dispatch.hpp"
-#include "exp_coefficients.hpp"
+#include "exp_kernel.hpp"
 #include "log_kernel.hpp"
 #include "trig_kernel.hpp"
 
@@ -102,7 +102,33 @@ bool logarithmic(const D4& x, const D4& y, D4& result) noexcept {
     return true;
 }
 
-template<Op Kernel>
+template<Op Kernel, class Ops>
+bool exponential(const D4& x, D4& result) noexcept {
+    constexpr bool two = Kernel == Op::exp2, minus_one = Kernel == Op::expm1;
+    if (!all(_mm256_cmp_pd(magnitude(x), _mm256_set1_pd(two ? 1022. : 700.), _CMP_LE_OQ)))
+        return false;
+    if constexpr (minus_one)
+        if (!all(_mm256_cmp_pd(x.v, _mm256_set1_pd(-38.), _CMP_GT_OQ))) return false;
+    const D4 step = x * (two ? 32. : 32 * exp_constants::inv_ln2);
+    const auto half = _mm256_or_pd(_mm256_and_pd(step.v, _mm256_set1_pd(-0.0)), _mm256_set1_pd(0.5));
+    const auto n = _mm256_cvttpd_epi32((step + half).v);
+    const auto i = _mm_and_si128(n, _mm_set1_epi32(31));
+    const auto k = _mm_srai_epi32(n, 5);
+    const auto bias = _mm_set1_epi32(1023);
+    const auto scale = [](__m128i exponent) -> D4 {
+        return _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_cvtepi32_epi64(exponent), 52));
+    };
+    D4 inverse = 0.;
+    if constexpr (minus_one) inverse = scale(_mm_sub_epi32(bias, k));
+    const auto m = math::exp_kernel<Kernel, Ops>(x, D4{_mm256_cvtepi32_pd(n)},
+        gather(tables::exp_hi, i), gather(tables::exp_lo, i), inverse);
+    result = scale(_mm_add_epi32(bias, k)) * m.hi;
+    if constexpr (minus_one)
+        result = select(_mm256_cmp_pd(magnitude(x), _mm256_set1_pd(0x1p-55), _CMP_LT_OQ), x, result);
+    return true;
+}
+
+template<Op Kernel, class Ops>
 bool circular(const D4& x, D4& result) noexcept {
     const D4 ax = magnitude(x);
     if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(0x1p20), _CMP_LT_OQ))) return false;
@@ -111,15 +137,15 @@ bool circular(const D4& x, D4& result) noexcept {
     const auto r = math::subtract_quadrants(ax, D4{_mm256_cvtepi32_pd(n)});
     if (!all(_mm256_or_pd(direct, _mm256_cmp_pd(magnitude(r.hi), _mm256_set1_pd(0x1p-27), _CMP_GE_OQ))))
         return false;  // Need fixed-point reduction.
-    const auto z = math::multiply(r, r);
-    const auto s = math::sine(r, z), c = math::cosine(z);
+    const auto z = math::multiply<Ops>(r, r);
+    const auto s = math::sine<Ops>(r, z), c = math::cosine<Ops>(z);
     const auto phase = _mm256_cvtepi32_epi64(_mm_add_epi32(n, _mm_set1_epi32(Kernel == Op::cos)));
     const auto swap = _mm256_castsi256_pd(_mm256_slli_epi64(phase, 63));
     auto sign = _mm256_castsi256_pd(_mm256_slli_epi64(phase, 62));
     if constexpr (Kernel == Op::tan) {
         const math::Split<D4> a{select(swap, c.hi, s.hi), select(swap, c.lo, s.lo)};
         const math::Split<D4> b{select(swap, s.hi, c.hi), select(swap, s.lo, c.lo)};
-        result = math::quotient(a, b).hi;
+        result = math::quotient<Ops>(a, b).hi;
         sign = swap;
     } else {
         result = select(swap, c.hi, s.hi);
@@ -141,14 +167,14 @@ inline D4 copy_sign(const D4& value, const D4& x) noexcept {
     return _mm256_or_pd(magnitude(value), _mm256_and_pd(x.v, _mm256_set1_pd(-0.0)));
 }
 
-template<Op Kernel>
+template<Op Kernel, class Ops>
 bool inverse(const D4& x, D4& result) noexcept {
     const D4 ax = magnitude(x);
     if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(1.), _CMP_LT_OQ))) return false;
     const auto small = _mm256_cmp_pd(ax.v, _mm256_set1_pd(0.5), _CMP_LE_OQ);
     const D4 t = (1. - ax) * 0.5;
-    const auto root = math::corrected_root(t, D4{_mm256_sqrt_pd(t.v)});
-    const auto a = math::asin_small(choose(small, {ax, 0.}, root));
+    const auto root = math::corrected_root<Ops>(t, D4{_mm256_sqrt_pd(t.v)});
+    const auto a = math::asin_small<Ops>(choose(small, {ax, 0.}, root));
     const Pair minus_twice{-2. * a.hi, -2. * a.lo};
     if constexpr (Kernel == Op::acos) {
         const auto near_zero = math::offset(1, choose(x.v, a, negate(a)));
@@ -160,6 +186,7 @@ bool inverse(const D4& x, D4& result) noexcept {
     return true;
 }
 
+template<class Ops>
 inline bool angle(const D4& y, const D4& x, D4& result) noexcept {
     const D4 ax = magnitude(x), ay = magnitude(y);
     const auto swap = _mm256_cmp_pd(ay.v, ax.v, _CMP_GT_OQ);
@@ -172,7 +199,7 @@ inline bool angle(const D4& y, const D4& x, D4& result) noexcept {
     const auto shift = _mm256_cmp_pd(n.v, ((constants::sqrt2<double> - 1) * d).v, _CMP_GT_OQ);
     const auto a = choose(shift, math::sum(n, 0. - d), {n, 0.});
     const auto b = choose(shift, math::sum(n, d), {d, 0.});
-    const auto t = math::atan_small(math::quotient(a, b));
+    const auto t = math::atan_small<Ops>(math::quotient<Ops>(a, b));
     const auto unit = choose(shift, math::offset(0.5, t), t);
     const auto acute = choose(swap, math::offset(1, negate(unit)), unit);
     result = copy_sign(select(x.v, math::offset(2, negate(acute)).hi, acute.hi), y);
@@ -186,7 +213,7 @@ D4 load_group(VectorView<T> a, std::size_t i) noexcept {
     else return _mm256_loadu_pd(a.data() + i);
 }
 
-template<Op Kernel, Real T>
+template<Op Kernel, class Ops, Real T>
 std::size_t math_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out,
                         Unary<T> unary, Binary<T> binary) noexcept {
     constexpr bool two_inputs = Kernel == Op::pow || Kernel == Op::atan2;
@@ -196,11 +223,13 @@ std::size_t math_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out,
         if constexpr (two_inputs) y = load_group(b, i);
         bool complete;
         if constexpr (Kernel == Op::sin || Kernel == Op::cos || Kernel == Op::tan)
-            complete = circular<Kernel>(x, result);
+            complete = circular<Kernel, Ops>(x, result);
         else if constexpr (Kernel == Op::asin || Kernel == Op::acos)
-            complete = inverse<Kernel>(x, result);
+            complete = inverse<Kernel, Ops>(x, result);
         else if constexpr (Kernel == Op::atan || Kernel == Op::atan2)
-            complete = angle(x, Kernel == Op::atan ? D4{1.} : y, result);
+            complete = angle<Ops>(x, Kernel == Op::atan ? D4{1.} : y, result);
+        else if constexpr (Kernel == Op::exp || Kernel == Op::exp2 || Kernel == Op::expm1)
+            complete = exponential<Kernel, Ops>(x, result);
         else
             complete = logarithmic<Kernel>(x, y, result);
         if (!complete) {
@@ -217,5 +246,27 @@ std::size_t math_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out,
     }
     return end;
 }
+
+template<class Ops, Real T>
+std::size_t elementary_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
+                              Unary<T> fallback, Binary<T> binary) noexcept {
+    switch (op) {
+        case Op::sin: return math_prefix<Op::sin, Ops>(a, b, out, fallback, binary);
+        case Op::cos: return math_prefix<Op::cos, Ops>(a, b, out, fallback, binary);
+        case Op::tan: return math_prefix<Op::tan, Ops>(a, b, out, fallback, binary);
+        case Op::asin: return math_prefix<Op::asin, Ops>(a, b, out, fallback, binary);
+        case Op::acos: return math_prefix<Op::acos, Ops>(a, b, out, fallback, binary);
+        case Op::atan: return math_prefix<Op::atan, Ops>(a, b, out, fallback, binary);
+        case Op::atan2: return math_prefix<Op::atan2, Ops>(a, b, out, fallback, binary);
+        case Op::exp: return math_prefix<Op::exp, Ops>(a, b, out, fallback, binary);
+        case Op::expm1: return math_prefix<Op::expm1, Ops>(a, b, out, fallback, binary);
+        case Op::exp2: return math_prefix<Op::exp2, Ops>(a, b, out, fallback, binary);
+        default: return 0;
+    }
+}
+
+template<Real T>
+std::size_t fused_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
+                         Unary<T> fallback, Binary<T> binary) noexcept;
 
 }  // namespace radix::backend::avx2

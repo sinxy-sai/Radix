@@ -11,9 +11,6 @@ import struct
 import gmpy2 as g
 import numpy as np
 
-import radix
-from radix import arithmetic, core, elementary
-
 
 def ulps(a: float, b: float, bits: int) -> int:
     """Count representable steps. Treat signed zeros as one point."""
@@ -28,7 +25,7 @@ def ulps(a: float, b: float, bits: int) -> int:
 LIMITS = {
     "constants": 0, "abs": 0, "trunc": 0, "floor": 0, "ceil": 0, "round": 0,
     "add": 0, "subtract": 0, "multiply": 0, "divide": 0, "fmod": 0, "sqrt": 0,
-    "exp": 2, "expm1": 2, "exp2": 2, "log": 1, "log1p": 1, "log2": 1, "log10": 1,
+    "exp": 1, "expm1": 1, "exp2": 1, "log": 1, "log1p": 1, "log2": 1, "log10": 1,
     "pow": 1, "sin": 1, "cos": 1, "tan": 1, "asin": 1, "acos": 1, "atan": 1, "atan2": 1,
 }
 
@@ -75,6 +72,8 @@ class Errors:
 
 
 def constants(stats, dtype):
+    from radix import core
+
     values = core.constants(dtype)
     refs = dict(pi=g.const_pi(), tau=2 * g.const_pi(), e=g.exp(1), ln2=g.log(2), sqrt2=g.sqrt(2))
     for name, ref in refs.items():
@@ -100,6 +99,10 @@ REFERENCES = {
 
 
 def check_case(stats, *args):
+    # Native benchmarks reuse the sample and reference generators without
+    # requiring the matching Python extension to be installed.
+    from radix import arithmetic, elementary
+
     module = arithmetic if stats.name in arithmetic.__all__ else elementary
     out = getattr(module, stats.name)(*args)
     ref = REFERENCES[stats.name]
@@ -187,6 +190,18 @@ def stress_cases(rng, samples):
     yield "atan", rng.uniform(-2, 2, samples)
     yield "atan2", rng.uniform(-2, 2, samples), rng.uniform(-2, 2, samples)
 
+    # Straddle changes of table index and exponent. Also exercise tiny
+    # inputs and regions where the final result loses precision or saturates.
+    for name in ("exp", "exp2", "expm1"):
+        scale = 1. if name == "exp2" else math.log(2)
+        low = -55 if name == "expm1" else -1075
+        n = rng.integers(low * 32, 1024 * 32, samples)
+        cuts = (n + .5) * (scale / 32)
+        tiny = np.ldexp(rng.uniform(-1., 1., samples), rng.integers(-1074, -4, samples))
+        edge = rng.uniform(low, low + (3 if name == "expm1" else 53), samples) * scale
+        wide = rng.uniform(low, 1024, samples) * scale
+        yield name, np.concatenate([neighbors(cuts, np.float64), tiny, edge, wide])
+
 
 def validate(samples: int, seed: int, stress: bool = False):
     rows = []
@@ -210,11 +225,13 @@ def validate(samples: int, seed: int, stress: bool = False):
 
 
 def main():
+    import radix
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=4096, help="random inputs per sample group and dtype")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--stress", action="store_true",
-                        help="only run targeted binary64 log, power and trigonometric checks")
+                        help="run targeted binary64 exponential, log, power and trigonometric checks")
     parser.add_argument("--json", type=Path, help="also write a machine-readable report")
     args = parser.parse_args()
     if args.samples < 1 or args.seed < 0:
@@ -228,7 +245,8 @@ def main():
         if row.first_failure:
             print("  " + row.first_failure)
     if args.json:
-        report = dict(radix=radix.__version__, mpfr=g.mpfr_version(), precision=256,
+        report = dict(radix=radix.__version__, backend=radix.core.backend, fma=radix.core.fma_enabled,
+                      mpfr=g.mpfr_version(), precision=256,
                       numpy=np.__version__, seed=args.seed, samples=args.samples, stress=args.stress,
                       limits_ulp=LIMITS, results=[asdict(r) for r in rows])
         args.json.parent.mkdir(exist_ok=True, parents=True)

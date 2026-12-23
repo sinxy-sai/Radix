@@ -12,7 +12,7 @@ import subprocess
 import gmpy2 as g
 import numpy as np
 
-from accuracy.check import cases, REFERENCES, ulps
+from accuracy.check import cases, REFERENCES, stress_cases, ulps
 
 
 def score(outputs, args, name, bits):
@@ -39,12 +39,14 @@ def score(outputs, args, name, bits):
     return totals
 
 
-def accuracy(path, samples, seed):
+def accuracy(path, samples, seed, stress=False):
     stream = io.BytesIO()
     inputs = {}
-    for bits, dtype in [(32, np.float32), (64, np.float64)]:
-        rng = np.random.default_rng([seed, bits])
-        for name, *args in cases(dtype, rng, samples):
+    formats = [(64, np.float64)] if stress else [(32, np.float32), (64, np.float64)]
+    for bits, dtype in formats:
+        rng = np.random.default_rng(seed if stress else [seed, bits])
+        groups = stress_cases(rng, samples) if stress else cases(dtype, rng, samples)
+        for name, *args in groups:
             inputs[bits, name] = args
             stream.write(f"{name} {bits} {len(args[0])}\n".encode())
             for a in (args[0], args[-1]):
@@ -67,12 +69,14 @@ def accuracy(path, samples, seed):
     return rows
 
 
-def compare(path, quick, samples, seed):
+def compare(path, quick, samples, seed, stress=False):
     command = [path] + (["--quick"] if quick else [])
     raw = subprocess.run(command, check=True, capture_output=True, text=True)
     timing = list(csv.DictReader(io.StringIO(raw.stdout)))
     with g.context(precision=256, round=g.RoundToNearest), np.errstate(all="ignore"):
-        rows = accuracy(path, samples, seed)
+        rows = accuracy(path, samples, seed, stress)
+    if stress:
+        timing = [t for t in timing if (int(t["bits"]), t["op"]) in rows]
     for t in timing:
         row = rows[int(t["bits"]), t["op"]]
         values = {k: float(t[k]) for k in ("radix_ns", "std_ns", "radix_min", "std_min")}
@@ -84,8 +88,8 @@ def compare(path, quick, samples, seed):
     if len(timing) != len(rows) * 2 or not all("scalar" in r and "array" in r for r in results):
         raise ValueError("timing and accuracy cases differ")
     return dict(version=timing[0]["version"], compiler=timing[0]["compiler"], os=platform.platform(),
-                backend=timing[0].get("backend", "scalar"),
-                cpu=platform.processor(), mpfr=g.mpfr_version(), seed=seed, samples=samples,
+                backend=timing[0].get("backend", "scalar"), fma=timing[0].get("fma", "0") == "1",
+                cpu=platform.processor(), mpfr=g.mpfr_version(), seed=seed, samples=samples, stress=stress,
                 repeats=int(timing[0]["repeats"]), length=int(timing[0]["n"]), results=results)
 
 
@@ -96,10 +100,12 @@ def main():
     parser.add_argument("--samples", type=int, default=4096)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--stress", action="store_true",
+                        help="use the binary64 stress set for accuracy only, keeping timing inputs fixed")
     args = parser.parse_args()
     if args.samples <= 0 or args.seed < 0:
         parser.error("samples must be positive and seed nonnegative")
-    report = compare(str(args.native.resolve()), args.quick, args.samples, args.seed)
+    report = compare(str(args.native.resolve()), args.quick, args.samples, args.seed, args.stress)
     args.json.parent.mkdir(parents=True, exist_ok=True)
     args.json.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print("bits op         max ULP (Radix/std)  time ratio (scalar/array)")

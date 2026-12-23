@@ -82,8 +82,15 @@ void run() {
 
 int main(int argc, char** argv) {
     const std::string_view backend = radix::backend::name();
-    std::cout << backend << '\n';
-    if (argc > 1) check(backend == argv[1], "requested backend");
+    const bool fused = radix::backend::fma_enabled();
+    std::cout << backend << " fma=" << fused << '\n';
+    check(!fused || backend == "avx2", "FMA requires AVX2 dispatch");
+    if (argc > 1) {
+        const std::string_view requested = argv[1];
+        if (requested == "no-fma") check(!fused, "disabled FMA");
+        else if (requested == "fma") check(fused, "enabled FMA");
+        else check(backend == requested, "requested backend");
+    }
     run<float>();
     run<double>();
 }

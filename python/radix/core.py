@@ -14,8 +14,9 @@ ShapeError = _native.ShapeError
 SizeOverflowError = _native.SizeOverflowError
 alignment: int = _native.alignment
 backend: str = _native.backend
+fma_enabled: bool = _native.fma_enabled
 
-__all__ = ["ShapeError", "SizeOverflowError", "alignment", "backend", "FloatInfo", "Constants",
+__all__ = ["ShapeError", "SizeOverflowError", "alignment", "backend", "fma_enabled", "FloatInfo", "Constants",
            "finfo", "constants", "zeros"]
 
 
