@@ -26,7 +26,7 @@ double circular(double x) noexcept {
     if (std::abs(x) < 0x1p-27) return Cosine ? 1.0 : x;
     const auto [q, r] = detail::reduce_angle(std::abs(x));
     const unsigned phase = (q + static_cast<unsigned>(Cosine)) & 3u;
-    const auto z = math::multiply<Ops>(r, r);
+    const auto z = math::raw_product<Ops>(r, r);
     const double v = (phase & 1u) ? math::cosine<Ops>(z).hi : math::sine<Ops>(r, z).hi;
     return toggle_sign(v, Cosine ? 0. : x, phase >> 1);
 }
@@ -93,7 +93,7 @@ double tangent(double x) noexcept {
     if (!(std::abs(x) < inf)) return nan_value;
     if (std::abs(x) < 0x1p-27) return x;
     const auto [q, r] = detail::reduce_angle(std::abs(x));
-    const auto z = math::multiply<Ops>(r, r);
+    const auto z = math::raw_product<Ops>(r, r);
     const auto s = math::sine<Ops>(r, z), c = math::cosine<Ops>(z);
     const double t = (q & 1u) ? math::quotient<Ops>(c, s).hi : math::quotient<Ops>(s, c).hi;
     return toggle_sign(t, x, q & 1u);

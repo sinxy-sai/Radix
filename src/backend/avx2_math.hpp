@@ -110,19 +110,18 @@ bool exponential(const D4& x, D4& result) noexcept {
     if constexpr (minus_one)
         if (!all(_mm256_cmp_pd(x.v, _mm256_set1_pd(-38.), _CMP_GT_OQ))) return false;
     const D4 step = x * (two ? 32. : 32 * exp_constants::inv_ln2);
-    const auto half = _mm256_or_pd(_mm256_and_pd(step.v, _mm256_set1_pd(-0.0)), _mm256_set1_pd(0.5));
-    const auto n = _mm256_cvttpd_epi32((step + half).v);
-    const auto i = _mm_and_si128(n, _mm_set1_epi32(31));
-    const auto k = _mm_srai_epi32(n, 5);
-    const auto bias = _mm_set1_epi32(1023);
-    const auto scale = [](__m128i exponent) -> D4 {
-        return _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_cvtepi32_epi64(exponent), 52));
-    };
+    const D4 encoded = step + math::rounding_bias;
+    const auto bits = _mm256_castpd_si256(encoded.v);
+    const auto i = _mm256_and_si256(bits, _mm256_set1_epi64x(31));
+    // The encoded step is n = 32*k + i plus a multiple of 2^17.
+    // Clear i and shift k into the binary64 exponent field in each lane.
+    const auto k = _mm256_slli_epi64(_mm256_xor_si256(bits, i), 52 - 5);
+    const auto bias = _mm256_castpd_si256(_mm256_set1_pd(1.));
     D4 inverse = 0.;
-    if constexpr (minus_one) inverse = scale(_mm_sub_epi32(bias, k));
-    const auto m = math::exp_kernel<Kernel, Ops>(x, D4{_mm256_cvtepi32_pd(n)},
-        gather(tables::exp_hi, i), gather(tables::exp_lo, i), inverse);
-    result = scale(_mm_add_epi32(bias, k)) * m.hi;
+    if constexpr (minus_one) inverse = _mm256_castsi256_pd(_mm256_sub_epi64(bias, k));
+    const auto m = math::exp_kernel<Kernel, Ops>(x, encoded - math::rounding_bias,
+        D4{_mm256_i64gather_pd(tables::exp_hi, i, 8)}, D4{_mm256_i64gather_pd(tables::exp_lo, i, 8)}, inverse);
+    result = D4{_mm256_castsi256_pd(_mm256_add_epi64(bias, k))} * m.hi;
     if constexpr (minus_one)
         result = select(_mm256_cmp_pd(magnitude(x), _mm256_set1_pd(0x1p-55), _CMP_LT_OQ), x, result);
     return true;
@@ -132,14 +131,14 @@ template<Op Kernel, class Ops>
 bool circular(const D4& x, D4& result) noexcept {
     const D4 ax = magnitude(x);
     if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(0x1p20), _CMP_LT_OQ))) return false;
-    const auto direct = _mm256_cmp_pd(ax.v, _mm256_set1_pd(math::half_pi / 2), _CMP_LE_OQ);
-    const auto n = _mm256_cvttpd_epi32(select(direct, 0., ax * math::two_over_pi + 0.5).v);
-    const auto r = math::subtract_quadrants(ax, D4{_mm256_cvtepi32_pd(n)});
-    if (!all(_mm256_or_pd(direct, _mm256_cmp_pd(magnitude(r.hi), _mm256_set1_pd(0x1p-27), _CMP_GE_OQ))))
+    const D4 encoded = ax * math::two_over_pi + math::rounding_bias;
+    const auto r = math::subtract_quadrants(ax, encoded - math::rounding_bias);
+    if (!all(_mm256_or_pd(_mm256_cmp_pd(ax.v, _mm256_set1_pd(1.), _CMP_LE_OQ),
+                          _mm256_cmp_pd(magnitude(r.hi), _mm256_set1_pd(0x1p-27), _CMP_GE_OQ))))
         return false;  // Need fixed-point reduction.
-    const auto z = math::multiply<Ops>(r, r);
+    const auto z = math::raw_product<Ops>(r, r);
     const auto s = math::sine<Ops>(r, z), c = math::cosine<Ops>(z);
-    const auto phase = _mm256_cvtepi32_epi64(_mm_add_epi32(n, _mm_set1_epi32(Kernel == Op::cos)));
+    const auto phase = _mm256_add_epi64(_mm256_castpd_si256(encoded.v), _mm256_set1_epi64x(Kernel == Op::cos));
     const auto swap = _mm256_castsi256_pd(_mm256_slli_epi64(phase, 63));
     auto sign = _mm256_castsi256_pd(_mm256_slli_epi64(phase, 62));
     if constexpr (Kernel == Op::tan) {

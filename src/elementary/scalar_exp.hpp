@@ -1,7 +1,6 @@
 #pragma once
 
 #include "backend/exp_kernel.hpp"
-#include "scalar_sign.hpp"
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -37,12 +36,13 @@ double exponential(double x) noexcept {
     if (std::abs(x) < 0x1p-55) return minus_one ? x : 1.;
 
     const double step = x * (two ? 32. : 32 * backend::exp_constants::inv_ln2);
-    const int n = static_cast<int>(step + copy_sign(0.5, step));
-    const int k = n >> 5;
-    const unsigned i = static_cast<unsigned>(n) & 31;
+    const double encoded = step + backend::math::rounding_bias;
+    const double n = encoded - backend::math::rounding_bias;
+    const int k = static_cast<int>(n) >> 5;
+    const auto i = std::bit_cast<std::uint64_t>(encoded) & 31;
     const double inverse = minus_one && k <= 1022 ? binary_scale(-k) : 0.; // k >= -55 for expm1
     const auto value = backend::math::exp_kernel<Kernel, Ops>(
-        x, static_cast<double>(n), table::exp_hi[i], table::exp_lo[i], inverse);
+        x, n, table::exp_hi[i], table::exp_lo[i], inverse);
     if (k < -1022 || (k == -1022 && value.hi < 1)) return subnormal(value, k);
     if (k > 1023) return std::ldexp(value.hi, k);
     return value.hi * binary_scale(k);

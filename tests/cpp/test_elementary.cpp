@@ -51,6 +51,15 @@ void test_functions() {
               el::exp2(std::nextafter(-1075., 0.)) == L::denorm_min(), "exp2 underflow");
         check(el::expm1(-L::denorm_min()) == -L::denorm_min() &&
               std::signbit(el::expm1(-0.)), "expm1 tiny and signed zero");
+        // Both signs, a carry into the next binade, and a scalar tail.
+        const double grid[] = {-33./64, -1./64, 1./64, 63./64, -1022. + 1./64};
+        const double nearest[] = {0x1.6623882552225p-1, 0x1.fa7c1819e90d8p-1,
+                                  0x1.02c9a3e778061p+0, 0x1.fa7c1819e90d8p+0,
+                                  0x1.02c9a3e778061p-1022};
+        const auto batch = el::exp2<double>(grid);
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            check(el::exp2(grid[i]) == nearest[i] && batch[i] == nearest[i], "exp2 grid midpoint");
+        }
         const double mid = -1075.;
         check(el::pow(2., mid) == 0 && el::pow(2., std::nextafter(mid, 0.)) == L::denorm_min(),
               "power at half the smallest subnormal");

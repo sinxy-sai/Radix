@@ -46,6 +46,12 @@ jobs:
       - name: Compare scalar and array results (Windows)
         if: runner.os == 'Windows'
         run: python -m benchmarks.compare --quick --samples 128 --native build/ci/benchmarks/Release/radix_compare.exe --json build/reports/compare.json
+      - name: Check dependent calls (Linux)
+        if: runner.os == 'Linux'
+        run: build/ci/benchmarks/radix_compare --chain
+      - name: Check dependent calls (Windows)
+        if: runner.os == 'Windows'
+        run: build/ci/benchmarks/Release/radix_compare.exe --chain
       - name: Benchmark smoke test (Linux)
         if: runner.os == 'Linux'
         run: python benchmarks/run.py --quick --native build/ci/benchmarks/radix_bench --json build/reports/benchmark.json

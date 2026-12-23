@@ -2,9 +2,9 @@
 
 Radix 是用 C++20 实现的底层数学库。Python 通过 pybind11 调用同一套标量和数组内核，NumPy 负责输入转换、形状广播与结果视图。
 
-**0.4.0.dev2 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。本轮优化了标量三角函数与反三角函数，改进了指数函数的舍入精度，并为这 10 个函数提供标量和 AVX2 两种 FMA3 实现。
+**0.4.0.dev3 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。本轮用 Remez 算法生成三角、反三角和指数函数的余项多项式。标量和 AVX2 内核共享系数，在支持 FMA3 的 CPU 上使用融合乘加。
 
-[优化前后与 C++ 标准库对比](docs/comparison-fma.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
+[优化前后与 C++ 标准库对比](docs/comparison-minimax.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
 
 ## 运算范围
 

@@ -10,7 +10,9 @@ import pytest
 
 from radix import arithmetic, elementary
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
-from accuracy.generate_tables import HEADER, INVERSE, generate, generate_inverse
+from accuracy.compare_polynomials import compare
+from accuracy.generate_tables import HEADER, MINIMAX, approximations, generate, generate_minimax
+from accuracy.remez import evaluate, remez
 
 
 @pytest.mark.parametrize("bits,dtype", [(32, np.float32), (64, np.float64)])
@@ -55,8 +57,36 @@ def test_log_power_tables():
     assert HEADER.read_text(encoding="utf-8") == generate()
 
 
-def test_inverse_coefficients():
-    assert INVERSE.read_text(encoding="utf-8") == generate_inverse()
+def test_minimax_coefficients():
+    assert MINIMAX.read_text(encoding="utf-8") == generate_minimax()
+
+
+def test_equal_degree_comparison():
+    with g.context(precision=256, round=g.RoundToNearest):
+        for spec in approximations():
+            taylor, minimax, taylor64, minimax64 = compare(*spec, intervals=256)
+            assert 0 < minimax < taylor, spec[0]
+            assert 0 < minimax64 < taylor64, spec[0]
+
+
+def test_minimax_error():
+    # Check the high-precision alternant independently of the rounded table.
+    # Converting coefficients to binary64 can dominate the approximation error.
+    with g.context(precision=256, round=g.RoundToNearest):
+        for name, fn, lo, hi, count in approximations():
+            poly, extrema = remez(fn, lo, hi, count)
+            assert len(extrema) == count + 1
+            assert all(a < b for a, b in zip(extrema, extrema[1:]))
+            peaks = [fn(x) - evaluate(poly, x) for x in extrema]
+            assert all(a * b < 0 for a, b in zip(peaks, peaks[1:])), name
+            peak = max(map(abs, peaks))
+            assert peak / min(map(abs, peaks)) - 1 < g.exp2(-43), name
+            rounded = [float(c) for c in poly]
+            for i in range(1025):
+                x = lo + (hi - lo) * i / 1024
+                truth = fn(x)
+                assert abs(truth - evaluate(poly, x)) <= peak * (1 + g.exp2(-42)), name
+                assert abs(x**3 * (truth - evaluate(rounded, x))) < g.exp2(-63), name
 
 
 def test_compensated_rounding():
@@ -121,8 +151,12 @@ def test_reduction_boundaries():
         angles = neighbors([k * math.pi / 4 for k in range(-200, 201)] +
                            [2.**20, math.pi / 2 + 2.**-27, math.pi / 2 - 2.**-27,
                             float.fromhex("0x1.6c6cbc45dc8dep+5"), np.finfo(float).max], np.float64)
+        # Large n tests both halves of the three-part pi/2 reduction.
+        n = np.arange(1, 667545, 1021, dtype=np.float64)
+        seams = neighbors(np.concatenate([n * (math.pi / 2) + delta for delta in
+                                          (-2.**-27, 2.**-27, math.pi / 4)]), np.float64)
         for name in ("sin", "cos", "tan"):
-            verify(name, angles)
+            verify(name, np.concatenate([angles, seams, -seams]))
         sides = neighbors([-1., -.5, -0., .5, 1., math.sqrt(2.) - 1], np.float64)
         for name in ("asin", "acos", "atan"):
             verify(name, sides)

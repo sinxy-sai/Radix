@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -160,12 +161,15 @@ void pair(F f, G g, int bits, std::string_view op, const char* mode, int n, bool
 }
 
 template<class T>
-void run(bool quick) {
+void run(bool quick, bool chain = false) {
     constexpr int n = 4096, bits = sizeof(T) * 8;
     Buffer<T> a(n), b(n), out(n);
     for (auto op = operations<T>(); !op->name.empty(); ++op) {
         std::mt19937 rng(2026);
         const auto name = op->name;
+        if (chain && !(name.starts_with("exp") || name == "sin" || name == "cos" ||
+                       name == "tan" || name == "asin" || name == "acos" ||
+                       name == "atan" || name == "atan2")) continue;
         for (int i = 0; i < n; ++i) {
             const T u = static_cast<T>((rng() % 65535 + 1) / 65536.0);
             const T v = static_cast<T>((rng() % 65535 + 1) / 65536.0);
@@ -173,6 +177,28 @@ void run(bool quick) {
             b[i] = (v < T{0.5} ? T{-1} : T{1}) * (v * T{3} + T{0.125});
             if (name == "sqrt" || name.starts_with("log") || name == "pow") a[i] = T{8} * u;
             if (name == "asin" || name == "acos" || name == "log1p") a[i] = T{2} * u - T{1};
+            if (chain && a[i] == 0) a[i] = T{0x1p-15};
+        }
+        if (chain) {
+            // Force a loop-carried dependency while keeping exactly the same
+            // inputs on both paths. Check the perturbation before timing.
+            const auto dependent = [&](typename Operation<T>::Scalar fn) {
+                T previous = 0;
+                for (int i = 0; i < n; ++i)
+                    previous = fn(a[i] + previous * T{0x1p-100}, b[i]);
+                return previous;
+            };
+            for (const auto fn : {op->native, op->standard}) {
+                T previous = 0;
+                for (int i = 0; i < n; ++i) {
+                    if (a[i] + previous * T{0x1p-100} != a[i])
+                        throw std::runtime_error("dependency changed a benchmark input");
+                    previous = fn(a[i], b[i]);
+                }
+            }
+            pair([&](int) { return dependent(op->native); },
+                 [&](int) { return dependent(op->standard); }, bits, name, "chain", n, quick);
+            continue;
         }
         // The same indirect invocation and preallocated output on both scalar paths.
         pair([&](int i) { apply<T>(op->native, a, b, out.data()); return out[i % n]; },
@@ -202,9 +228,9 @@ int main(int argc, char** argv) {
         }
         return std::cin.eof() ? 0 : 2;
     }
-    if (!mode.empty() && mode != "--quick") return 2;
+    if (!mode.empty() && mode != "--quick" && mode != "--chain") return 2;
     std::cout << std::setprecision(10)
               << "version,compiler,backend,fma,bits,op,mode,n,repeats,radix_ns,std_ns,radix_min,std_min\n";
-    run<float>(mode == "--quick");
-    run<double>(mode == "--quick");
+    if (mode != "--chain") run<float>(mode == "--quick");
+    run<double>(mode == "--quick", mode == "--chain");
 }

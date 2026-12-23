@@ -4,6 +4,7 @@
 #include "dispatch.hpp"
 #include "exp_coefficients.hpp"
 #include "log_tables.hpp"
+#include "polynomial.hpp"
 #include <radix/core/constants.hpp>
 
 namespace radix::backend::math {
@@ -17,7 +18,7 @@ RADIX_KERNEL_INLINE Split<V> exp_kernel(const V& x, const V& n, const V& head,
     Split<V> r;
     if constexpr (Kernel == Op::exp2) {
         const V d = x - n * 0x1p-5;
-        r = multiply<Ops>(Split<V>{d, 0.}, {constants::ln2<double>, 0x1.abc9e3b39803fp-56});
+        r = raw_product<Ops>(Split<V>{d, 0.}, {constants::ln2<double>, 0x1.abc9e3b39803fp-56});
     } else {
         // n has at most 16 bits and the high log has 36. Its product is exact.
         r = sum(x - n * (tables::log_hi[64] / 32), n * (-tables::log_lo[64] / 32));
@@ -26,21 +27,17 @@ RADIX_KERNEL_INLINE Split<V> exp_kernel(const V& x, const V& n, const V& head,
     // |r| <= ln(2)/64. The quadratic term is much larger than the
     // remaining tail, so include it in the compensated reconstruction.
     const V a = r.hi, z = a * a;
-    const V p3 = (1. / 6 + a * (1. / 24)) + z * (1. / 120 + a * (1. / 720));
-    const V p7 = (1. / 5040 + a * (1. / 40320)) + z * (1. / 362880);
-    const V small = a * z * (p3 + z * z * p7);
+    const V small = a * z * polynomial<Ops>(tables::exp_tail, a);
 
     Split<V> base{head, 0.};
     if constexpr (Kernel == Op::expm1) base = sum(head, 0. - inverse_scale);
-    const V linear = head * a;
-    const V product = linear * a;
-    const V low = Ops::residual(head, a, linear) * (1. + 0.5 * a)
-                + Ops::residual(linear, a, product) * 0.5;
-    const V extra = (head * r.lo + tail) * (1. + a + z * 0.5);
-    const auto first = sum(base.hi, linear);
-    const auto second = fast_sum(first.hi, product * 0.5);
-    const V e = (first.lo + base.lo) + (low + extra);
-    return fast_sum(second.hi, second.lo + (e + head * small));
+    // Reuse the rounded linear increment in the quadratic term. Fold
+    // its own error back in with a factor of (1 + a/2).
+    const auto first = add_product<Ops>(base.hi, head, a);
+    const auto second = add_product<Ops>(first.hi, first.hi - base.hi, a * 0.5);
+    const V low = Ops::madd(first.lo, V{1.} + a * 0.5, second.lo + base.lo);
+    const V extra = Ops::madd(Ops::madd(head, r.lo, tail), V{1.} + a + z * 0.5, low);
+    return fast_sum(second.hi, Ops::madd(head, small, extra));
 }
 
 }  // namespace radix::backend::math

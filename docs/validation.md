@@ -1,6 +1,6 @@
 # 精度验证与性能基准
 
-[0.4.0.dev2 对照报告](comparison-fma.md) 给出标量与数组耗时、MPFR 精度、单独开关 FMA 的影响及复测命令。上一轮对数、幂和 AVX2 优化见 [dev1 报告](comparison-0.4.md)。
+[0.4.0.dev3 对照报告](comparison-minimax.md) 包含三版指数 SIMD 性能、标量依赖链耗时、常规和压力精度对照。前两轮结果见 [dev2 融合乘加](comparison-fma.md) 和 [dev1 对数与幂](comparison-0.4.md)。
 
 ## 自动测试
 
@@ -17,7 +17,7 @@ python accuracy/check.py --stress --seed 728 --samples 32000 --json build/report
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。
 - [数值类型测试](../tests/python/test_numbers.py) 对照 Python 原生整数和精确分数，覆盖 6000 位十进制往返、带符号除法、进借位、定点舍入和溢出。
 - [后端测试](../tests/cpp/test_backend.cpp) 将 0 至 129 个元素的批量结果逐项与标量比较，包含偏移地址、非有限数、广播和所有尾部长度。CTest 还分别启动关闭 FMA 和关闭全部 SIMD 的进程。
-- [验证工具自测](../accuracy/test_check.py) 核对 ULP 距离、特殊值分类、公开函数的覆盖范围，用 1536 位 MPFR 重算 1280 位 2/π 常量表，用 256 位 MPFR 复核对数与指数的查找表以及反三角函数系数。额外检查对数分段点、接近 1 的大指数幂、三角归约切换点与反三角函数端点。
+- [验证工具自测](../accuracy/test_check.py) 核对 ULP 距离、特殊值分类、公开函数的覆盖范围，用 1536 位 MPFR 重算 1280 位 2/π 常量表，用 256 位 MPFR 复核对数与指数的查找表以及 5 组余项多项式系数。逐组核验高精度误差的交错符号与等幅程度，在另外 1,025 个网格点检查误差，并单独检查系数舍入到双精度后的影响。额外检查对数分段点、接近 1 的大指数幂、三角归约切换点与反三角函数端点。
 - [CI](../.github/workflows/ci.yml) 配置了 Windows 和 Linux 上的构建、测试、精度检查和快速基准。共享运行器的耗时不作为通过条件。
 
 ## 精度判定
@@ -37,7 +37,9 @@ NaN 检查分类，无穷大检查符号。目标结果为零时，实际结果�
 
 ## 与标准库对比
 
-`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录原生程序实际选中的路径。具体构建方式和结果解读见 [dev2 报告](comparison-fma.md)。
+`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录原生程序实际选中的路径。具体构建方式和结果解读见 [dev3 报告](comparison-minimax.md)。
+
+单独运行 `radix_compare --chain` 可测量 10 个双精度函数的连续依赖调用，结果为 CSV。每次用上一个输出乘以 2⁻¹⁰⁰ 再加到下一项输入。输入为零时预先换成 2⁻¹⁵。开始计时前，两端都验证该扰动舍入后不会改变任何输入。每个链长 4,096，每批重复多条链。耗时包括这对额外的乘加与函数调用，适合比较同一测试下的相对变化。
 
 ## 基准复现
 
