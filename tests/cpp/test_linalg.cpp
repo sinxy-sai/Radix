@@ -21,8 +21,8 @@ void run() {
     const auto product = la::matmul<T>({a, 2, 2, 3}, {b, 2, 1, 2});
     check(product(0, 0) == 17 && product(1, 0) == 39, "padded matmul");
     check(la::matmul<T>({{}, 2, 0}, {{}, 0, 3})(1, 2) == 0, "empty reduction");
-    expect_error<std::invalid_argument>([&] { (void)la::dot<T>(pair, x); }, "dot length");
-    expect_error<std::invalid_argument>([&] { (void)la::matmul<T>({x, 3, 1}, {b, 3, 1}); }, "matrix shape");
+    expect_error<radix::ShapeError>([&] { (void)la::dot<T>(pair, x); }, "dot length");
+    expect_error<radix::ShapeError>([&] { (void)la::matmul<T>({x, 3, 1}, {b, 3, 1}); }, "matrix shape");
 }
 
 int main() {

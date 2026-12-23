@@ -11,7 +11,7 @@ import gmpy2 as g
 import numpy as np
 
 import radix
-from radix import elementary, linalg, signal
+from radix import core, elementary, linalg, signal
 
 
 def ulps(a: float, b: float, bits: int) -> int:
@@ -57,7 +57,7 @@ class Errors:
         if ref:
             self.max_rel = max(self.max_rel, float(diff / abs(ref)))
 
-        if self.name == "sqrt":
+        if self.name in ("constants", "sqrt"):
             passed = distance == 0
         elif self.name == "norm":
             passed = distance <= 4
@@ -78,6 +78,13 @@ class Errors:
 def reference_dot(a, b):
     products = [g.mpfr(float(x)) * g.mpfr(float(y)) for x, y in zip(a, b, strict=True)]
     return g.fsum(products), g.fsum([abs(p) for p in products])
+
+
+def constants(stats, dtype):
+    values = core.constants(dtype)
+    refs = dict(pi=g.const_pi(), tau=2 * g.const_pi(), e=g.exp(1), ln2=g.log(2), sqrt2=g.sqrt(2))
+    for name, ref in refs.items():
+        stats.observe(getattr(values, name), ref, name)
 
 
 def roots(stats, dtype, rng, samples):
@@ -163,9 +170,10 @@ def validate(samples: int, seed: int):
     rows = []
     with g.context(precision=256, round=g.RoundToNearest):
         for bits, dtype in [(32, np.float32), (64, np.float64)]:
-            names = ("sqrt", "sum", "dot", "norm", "matmul", "correlate2d", "fft", "ifft")
+            names = ("constants", "sqrt", "sum", "dot", "norm", "matmul", "correlate2d", "fft", "ifft")
             stats = {name: Errors(name, bits) for name in names}
             streams = np.random.SeedSequence([seed, bits]).spawn(3)
+            constants(stats["constants"], dtype)
             roots(stats["sqrt"], dtype, np.random.default_rng(streams[0]), samples)
             reductions(stats, dtype, np.random.default_rng(streams[1]))
             transforms(stats, bits, np.random.default_rng(streams[2]))

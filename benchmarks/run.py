@@ -14,7 +14,7 @@ from functools import partial
 import numpy as np
 
 import radix
-from radix import elementary, linalg, signal
+from radix import core, elementary, linalg, signal
 
 
 def python_cases(dtype):
@@ -25,6 +25,7 @@ def python_cases(dtype):
     z = a + 1j * b
     image, right = a.reshape(side, side), b.reshape(side, side)
     value = a[0] if dtype == np.float32 else float(a[0])
+    yield "zeros", n, partial(core.zeros, n, dtype)
     yield "sqrt", 1, partial(elementary.sqrt, value)
     yield "sqrt_array", n, partial(elementary.sqrt, a)
     yield "sum", n, partial(linalg.sum, a)

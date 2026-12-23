@@ -7,21 +7,15 @@ if(PROJECT_IS_TOP_LEVEL AND NOT SKBUILD)
     include(CTest)
 endif()
 
-add_library(radix_core INTERFACE)
-add_library(radix::core ALIAS radix_core)
-set_target_properties(radix_core PROPERTIES EXPORT_NAME core)
-target_compile_features(radix_core INTERFACE cxx_std_20)
-target_include_directories(radix_core INTERFACE
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-    "$<INSTALL_INTERFACE:include>")
-
 function(radix_module name)
     set(target radix_${name})
     add_library(${target} STATIC ${ARGN})
     add_library(radix::${name} ALIAS ${target})
     set_target_properties(${target} PROPERTIES EXPORT_NAME ${name}
         POSITION_INDEPENDENT_CODE ON CXX_EXTENSIONS OFF)
-    target_link_libraries(${target} PUBLIC radix::core)
+    if(NOT name STREQUAL "core")
+        target_link_libraries(${target} PUBLIC radix::core)
+    endif()
     target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src")
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /fp:precise /utf-8)
@@ -29,6 +23,12 @@ function(radix_module name)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)
     endif()
 endfunction()
+
+radix_module(core src/core/memory.cpp)
+target_compile_features(radix_core PUBLIC cxx_std_20)
+target_include_directories(radix_core PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:include>")
 
 radix_module(elementary src/elementary/sqrt.cpp)
 radix_module(linalg src/linalg/vector.cpp src/linalg/matmul.cpp)
@@ -45,7 +45,7 @@ if(SKBUILD OR RADIX_BUILD_PYTHON)
     endif()
     find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
     find_package(pybind11 CONFIG REQUIRED)
-    pybind11_add_module(_core NO_EXTRAS bindings/python/module.cpp
+    pybind11_add_module(_core NO_EXTRAS bindings/python/module.cpp bindings/python/core.cpp
         bindings/python/elementary.cpp bindings/python/linalg.cpp bindings/python/signal.cpp)
     target_link_libraries(_core PRIVATE radix::radix)
     target_compile_definitions(_core PRIVATE RADIX_VERSION="${PROJECT_VERSION}")

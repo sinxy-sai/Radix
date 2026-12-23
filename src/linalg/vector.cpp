@@ -1,11 +1,10 @@
 #include <radix/linalg.hpp>
+#include <radix/core/constants.hpp>
 #include <radix/elementary.hpp>
 #include "backend/scalar/reduction.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
-#include <stdexcept>
 
 namespace radix::linalg {
 
@@ -18,7 +17,7 @@ T sum(VectorView<T> x) noexcept {
 
 template<Real T>
 T dot(VectorView<T> a, VectorView<T> b) {
-    if (a.size() != b.size()) throw std::invalid_argument("dot requires equal lengths");
+    if (a.size() != b.size()) throw ShapeError("dot requires equal lengths");
     backend::scalar::Accumulator<T> result;
     for (std::size_t i = 0; i < a.size(); ++i) result.add_product(a[i], b[i]);
     return result.value();
@@ -30,11 +29,11 @@ T norm(VectorView<T> x) noexcept {
     T scale{};
     bool has_nan = false;
     for (T v : x) {
-        if (std::isinf(v)) return std::numeric_limits<T>::infinity();
+        if (std::isinf(v)) return constants::infinity<T>;
         has_nan |= std::isnan(v);
         scale = std::max(scale, std::abs(v));
     }
-    if (has_nan) return std::numeric_limits<T>::quiet_NaN();
+    if (has_nan) return constants::quiet_nan<T>;
     if (scale == 0) return T{0};
     backend::scalar::Accumulator<T> squares;
     for (T v : x) {

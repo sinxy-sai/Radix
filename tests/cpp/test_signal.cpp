@@ -12,11 +12,13 @@ void run() {
     const radix::Complex<T> expected[] = {10, {-2, 2}, -2, {-2, -2}};
     const auto spectrum = sig::fft<T>(input);
     const auto recovered = sig::ifft<T>(spectrum);
+    check(radix::memory::is_aligned(spectrum.data()) && radix::memory::is_aligned(edges.data()),
+          "aligned signal outputs");
     for (std::size_t i = 0; i < 4; ++i) {
         check(spectrum[i] == expected[i], "FFT signs");
         check(recovered[i] == input[i], "FFT normalization");
     }
-    expect_error<std::invalid_argument>([] { (void)sig::fft<T>({}); }, "empty FFT");
+    expect_error<radix::ShapeError>([] { (void)sig::fft<T>({}); }, "empty FFT");
 }
 
 int main() {

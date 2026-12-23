@@ -17,8 +17,9 @@ def test_ordered_steps(bits, dtype):
     assert ulps(-1., np.nextafter(dtype(-1), dtype(-2)), bits) == 1
 
 
-def test_strict_root_and_nonfinite_failures():
-    metric = Errors("sqrt", 64)
+@pytest.mark.parametrize("name", ["constants", "sqrt"])
+def test_strict_rounding_and_nonfinite_failures(name):
+    metric = Errors(name, 64)
     metric.observe(1.0, g.mpfr(1), "exact")
     metric.observe(math.nextafter(1.0, 2.0), g.mpfr(1), "off by one")
     metric.observe(math.nan, g.mpfr(1), "unexpected NaN")

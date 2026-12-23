@@ -16,6 +16,8 @@ void test_sqrt() {
     const T boundaries[] = {0, 1, 2, 4, Limits::denorm_min(), Limits::min(),
                             Limits::max(), Limits::infinity()};
     const auto roots = el::sqrt<T>(boundaries);
+    static_assert(std::same_as<decltype(roots), const radix::Buffer<T>>);
+    check(radix::memory::is_aligned(roots.data()), "aligned square roots");
     for (std::size_t i = 0; i < roots.size(); ++i)
         check(roots[i] == std::sqrt(boundaries[i]), "sqrt boundary");
     std::mt19937_64 rng(2026);

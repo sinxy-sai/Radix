@@ -2,13 +2,18 @@
 
 import numpy as np
 
-from radix import __version__, elementary, linalg, signal
+from radix import __version__, core, elementary, linalg, signal
 
 
 def main():
     print(f"Radix {__version__}")
+    data = core.zeros(3, np.float32)
+    data[:] = [1, 4, 9]
+    print("aligned       ", data.ctypes.data % core.alignment == 0)
+    print("precision     ", core.finfo(data.dtype).digits)
+    print("pi (float32)  ", core.constants(data.dtype).pi)
     print("sqrt(2)       ", elementary.sqrt(2))
-    print("sqrt(float32) ", elementary.sqrt(np.array([1, 4, 9], dtype=np.float32)))
+    print("sqrt(float32) ", elementary.sqrt(data))
     x, ones = [1e16, 1, -1e16], [1, 1, 1]
     print("sum           ", linalg.sum(x))
     print("dot           ", linalg.dot(x, ones))

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <radix/core/types.hpp>
+#include <radix/core/traits.hpp>
 #include <cmath>
 
 namespace radix::backend::scalar {
@@ -10,9 +10,11 @@ namespace radix::backend::scalar {
 // Reassociation or fast-math would invalidate the correction.
 template<Real T>
 class Accumulator {
+    using Wide = typename NumericTraits<T>::accumulator_type;
+
 public:
-    void add(double value) noexcept {
-        const double next = total_ + value;
+    void add(Wide value) noexcept {
+        const Wide next = total_ + value;
         if (std::isfinite(next)) {
             correction_ += std::abs(total_) >= std::abs(value)
                 ? (total_ - next) + value
@@ -22,17 +24,17 @@ public:
     }
 
     void add_product(T a, T b) noexcept {
-        const double product = static_cast<double>(a) * b;
+        const Wide product = static_cast<Wide>(a) * b;
         add(product);
-        if constexpr (std::same_as<T, double>) {
+        if constexpr (NumericTraits<T>::needs_product_residual) {
             if (std::isfinite(product)) correction_ += std::fma(a, b, -product);
         }
     }
     [[nodiscard]] T value() const noexcept { return static_cast<T>(total_ + correction_); }
 
 private:
-    double total_{};
-    double correction_{};
+    Wide total_{};
+    Wide correction_{};
 };
 
 }  // namespace radix::backend::scalar

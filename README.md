@@ -1,8 +1,8 @@
 # Radix
 
-Radix 是一个自研的 C++20 数学库，提供初等函数、线性代数和信号处理三个模块。C++ 核心只依赖标准库，Python 通过 pybind11 调用同一套内核，NumPy 负责数组存储与转换。
+Radix 是一个自研的 C++20 数学库。Core 提供数值类型、内存管理与错误处理，初等函数、线性代数和信号处理共享这套基础设施。C++ 只依赖标准库，Python 通过 pybind11 调用同一套内核，用 NumPy 数组传递数据。
 
-**v0.2.0 是一次破坏性更新。** Python 改用 `radix.elementary`、`radix.linalg` 和 `radix.signal`。C++ 统一入口为 `<radix/radix.hpp>`。旧的顶层函数和 `math.hpp` 已移除。
+**v0.2.0 是一次破坏性更新。** Python 改用 `radix.core`、`radix.elementary`、`radix.linalg` 和 `radix.signal`。C++ 统一入口为 `<radix/radix.hpp>`。旧的顶层函数和 `math.hpp` 已移除。
 
 [架构与扩展约定](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
 
@@ -21,10 +21,14 @@ Linux 和 macOS 将解释器路径换为 `.venv/bin/python`。只需要运行库
 
 ```python
 import numpy as np
-from radix import elementary, linalg, signal
+from radix import core, elementary, linalg, signal
 
+data = core.zeros(3, dtype=np.float32)
+data[:] = [1, 4, 9]
+print(core.finfo(data.dtype).digits)               # 24
+print(core.constants().pi)                        # 3.141592653589793
 print(elementary.sqrt(2))                          # 1.4142135623730951
-print(elementary.sqrt(np.array([1, 4, 9], dtype=np.float32)))
+print(elementary.sqrt(data))                       # [1. 2. 3.]
 print(linalg.norm([3, 4]))                         # 5.0
 
 x = [1e16, 1, -1e16]
@@ -39,6 +43,8 @@ print(signal.ifft(spectrum).real)                  # [1. 2. 3. 4.]
 
 | 接口 | 输入与行为 |
 | --- | --- |
+| `core.zeros` | 长度或形状元组，默认 `float64`。支持两种实数和两种复数精度，非空数组首地址按 64 字节对齐 |
+| `core.finfo`、`core.constants` | 指定 `float32` 或 `float64`，读取 C++ 的精度、累加类型和数学常量 |
 | `elementary.sqrt` | 实数标量或任意形状的实数组。保留有符号零，负数返回 NaN |
 | `linalg.sum`、`linalg.dot` | 一维实向量，点积要求等长。空向量的结果为零 |
 | `linalg.norm` | 先缩放再计算欧氏范数。空向量的结果为零 |
@@ -65,7 +71,7 @@ cmake --install build/native --config Release --prefix build/native/install
 target_link_libraries(my_app PRIVATE radix::radix)
 ```
 
-也可以按需链接 `radix::core`、`radix::elementary`、`radix::linalg` 或 `radix::signal`。
+也可以按需链接 `radix::core`、`radix::elementary`、`radix::linalg` 或 `radix::signal`。只用底层容器时，引入 `<radix/core.hpp>` 并链接 `radix::core` 即可。其他模块会自动引入 Core 依赖。
 
 ```cpp
 #include <radix/radix.hpp>

@@ -10,8 +10,8 @@ template<Real T>
 
 // Positive power-of-two lengths. Forward exponent is negative. Inverse scales by 1/N.
 template<Real T>
-[[nodiscard]] std::vector<Complex<T>> fft(std::span<const Complex<T>> x);
+[[nodiscard]] Buffer<Complex<T>> fft(VectorView<Complex<T>> x);
 template<Real T>
-[[nodiscard]] std::vector<Complex<T>> ifft(std::span<const Complex<T>> x);
+[[nodiscard]] Buffer<Complex<T>> ifft(VectorView<Complex<T>> x);
 
 }  // namespace radix::signal

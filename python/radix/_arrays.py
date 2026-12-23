@@ -3,6 +3,8 @@
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .core import ShapeError
+
 RealArray = NDArray[np.float32] | NDArray[np.float64]
 ComplexArray = NDArray[np.complex64] | NDArray[np.complex128]
 
@@ -10,7 +12,7 @@ ComplexArray = NDArray[np.complex64] | NDArray[np.complex128]
 def _read(x: ArrayLike, rank: int | None, complex_ok: bool = False) -> np.ndarray:
     a = np.asarray(x)
     if rank is not None and a.ndim != rank:
-        raise ValueError(f"expected a {rank}-dimensional input, got {a.ndim}")
+        raise ShapeError(f"expected a {rank}-dimensional input, got {a.ndim}")
     if a.dtype.kind not in ("biufc" if complex_ok else "biuf"):
         raise TypeError(f"unsupported input dtype: {a.dtype}")
     return a

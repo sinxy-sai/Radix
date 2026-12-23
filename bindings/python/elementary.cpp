@@ -1,10 +1,11 @@
 #include <radix/elementary.hpp>
 #include "arrays.hpp"
+#include <vector>
 
 namespace {
 template<radix::Real T>
 auto square_roots(const binding::Array<T>& x) {
-    using Batch = std::vector<T> (*)(radix::VectorView<T>);
+    using Batch = radix::Buffer<T> (*)(radix::VectorView<T>);
     const auto fn = static_cast<Batch>(&radix::elementary::sqrt<T>);
     auto result = binding::compute(fn, binding::values(x));
     std::vector<py::ssize_t> shape;

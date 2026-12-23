@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <iostream>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -46,6 +47,7 @@ void run(bool quick) {
     }
     const MatrixView<T> image(a, side, side), right(b, side, side);
     const MatrixView<T> kernel({b.data(), 9}, 3, 3);
+    measure<T>("zeros", n, [=] { return Buffer<T>(n)[0]; }, quick);
     measure<T>("sqrt", 1, [&] { return elementary::sqrt(a[0]); }, quick);
     measure<T>("sqrt_array", n, [&] { return elementary::sqrt<T>(a)[0]; }, quick);
     measure<T>("sum", n, [&] { return linalg::sum<T>(a); }, quick);

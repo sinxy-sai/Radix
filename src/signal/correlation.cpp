@@ -2,7 +2,6 @@
 #include "backend/scalar/reduction.hpp"
 
 #include <algorithm>
-#include <stdexcept>
 
 namespace radix::signal {
 namespace {
@@ -18,7 +17,7 @@ std::size_t edge_index(std::size_t center, std::size_t offset,
 template<Real T>
 Matrix<T> correlate2d(MatrixView<T> image, MatrixView<T> kernel) {
     if (kernel.rows() % 2 == 0 || kernel.cols() % 2 == 0)
-        throw std::invalid_argument("kernel dimensions must be positive and odd");
+        throw ShapeError("kernel dimensions must be positive and odd");
     Matrix<T> result(image.rows(), image.cols());
     if (!image.rows() || !image.cols()) return result;
     for (std::size_t i = 0; i < image.rows(); ++i) {

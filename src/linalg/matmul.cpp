@@ -3,13 +3,12 @@
 
 #include <algorithm>
 #include <array>
-#include <stdexcept>
 
 namespace radix::linalg {
 
 template<Real T>
 Matrix<T> matmul(MatrixView<T> a, MatrixView<T> b) {
-    if (a.cols() != b.rows()) throw std::invalid_argument("matmul requires a.cols == b.rows");
+    if (a.cols() != b.rows()) throw ShapeError("matmul requires a.cols == b.rows");
     Matrix<T> result(a.rows(), b.cols());
     if (!a.rows() || !b.cols() || !a.cols()) return result;
 

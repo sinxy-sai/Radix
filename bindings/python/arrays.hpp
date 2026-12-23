@@ -4,7 +4,6 @@
 #include <pybind11/complex.h>
 #include <pybind11/numpy.h>
 
-#include <cstdint>
 #include <memory>
 #include <utility>
 
@@ -18,8 +17,8 @@ using Array = py::array_t<T, py::array::c_style>;
 
 template<class T>
 std::span<const T> values(const Array<T>& a, int rank = -1) {
-    if (rank >= 0 && a.ndim() != rank) throw py::value_error("unexpected array rank");
-    if (reinterpret_cast<std::uintptr_t>(a.data()) % alignof(T))
+    if (rank >= 0 && a.ndim() != rank) throw radix::ShapeError("unexpected array rank");
+    if (a.size() && !radix::memory::is_aligned(a.data(), alignof(T)))
         throw py::value_error("unaligned input buffer");
     return {a.data(), static_cast<std::size_t>(a.size())};
 }
