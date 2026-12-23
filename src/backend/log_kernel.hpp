@@ -28,27 +28,27 @@ RADIX_KERNEL_INLINE Split<V> log_reduced(const V& r, const V& delta,
     }
 }
 
-// The product y*log(x) can approach an overflow or underflow threshold
-// with |y| very large. Carry the cubic term in two words on that path.
-template<class Ops>
-inline Split<double> boundary_log(double r, double delta, double base, double extra) noexcept {
-    const double z = r * r, zl = Ops::residual(r, r, z);
-    const double cube = r * z;
-    const double cube_low = Ops::madd(r, zl, Ops::residual(r, z, cube));
+// In pow, y amplifies the error in the low word of log(x). Keep the
+// cubic term in two words even when the final exponent is in range.
+template<class Ops, class V>
+RADIX_KERNEL_INLINE Split<V> power_log(const V& r, const V& delta, const V& base, const V& extra) noexcept {
+    const V z = r * r, zl = Ops::residual(r, r, z);
+    const V cube = r * z;
+    const V cube_low = Ops::madd(r, zl, Ops::residual(r, z, cube));
     const auto a = fast_sum(base, r);
     const auto b = fast_sum(a.hi, z * -0.5);
-    const auto c = add_product<Ops>(b.hi, cube, 1. / 3);
+    const auto c = add_product<Ops>(b.hi, cube, V{1. / 3});
     // 1/3 split into high and low parts, followed by r^4 through r^11.
-    const double third = Ops::madd(cube, 0x1.5555555555555p-56, cube_low * (1. / 3));
+    const V third = Ops::madd(cube, V{0x1.5555555555555p-56}, cube_low * (1. / 3));
     constexpr double higher[]{-1. / 4, 1. / 5, -1. / 6, 1. / 7, -1. / 8, 1. / 9, -1. / 10, 1. / 11};
-    const double rest = Ops::madd(z * z, polynomial<Ops>(higher, r), extra);
-    const double correction = Ops::madd(delta, (1. - r) * (1. + z) * (1. + z * z), zl * -0.5);
+    const V rest = Ops::madd(z * z, polynomial<Ops>(higher, r), extra);
+    const V correction = Ops::madd(delta, (V{1.} - r) * (V{1.} + z) * (V{1.} + z * z), zl * -0.5);
     return fast_sum(c.hi, (a.lo + b.lo + c.lo) + (correction + third + rest));
 }
 
 // Round m to c = 1 + i/64. Subtraction m-c is exact. With FMA,
 // the quotient residual needs only a fused subtraction and a multiply.
-template<class Ops, bool Boundary = false, class V>
+template<class Ops, bool Power = false, class V>
 RADIX_KERNEL_INLINE Split<V> log_kernel(const V& k, const V& m, const V& c, const V& inverse,
                                        const V& head, const V& tail) noexcept {
     const V d = m - c;
@@ -63,7 +63,7 @@ RADIX_KERNEL_INLINE Split<V> log_kernel(const V& k, const V& m, const V& c, cons
     }
     const V base = k * tables::log_hi[64] + head;  // exact multiples of 2^-36
     const V extra = Ops::madd(k, V{tables::log_lo[64]}, tail);
-    if constexpr (Boundary) return boundary_log<Ops>(r, delta, base, extra);
+    if constexpr (Power) return power_log<Ops>(r, delta, base, extra);
     else return log_reduced<Ops>(r, delta, base, extra);
 }
 

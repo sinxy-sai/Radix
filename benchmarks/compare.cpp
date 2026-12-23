@@ -22,6 +22,13 @@ using radix::Buffer;
 using radix::VectorView;
 using Clock = std::chrono::steady_clock;
 volatile double sink;
+bool interleave = false;
+
+// The controller alternates versions between batches of the same case.
+// The first token also covers calibration. All pipe I/O is outside timing.
+void wait_for_turn() {
+    if (std::cin.get() != '.') throw std::runtime_error("lost benchmark controller");
+}
 
 // The comparison driver also builds against installed, pre-dispatch v0.3 headers.
 const char* backend_name() {
@@ -144,10 +151,15 @@ int calibrate(F f, bool quick) {
 
 template<class F, class G>
 void pair(F f, G g, int bits, std::string_view op, const char* mode, int n, bool quick) {
+    if (interleave) wait_for_turn();
     const int fc = calibrate(f, quick), gc = calibrate(g, quick);
     const int repeats = quick ? 3 : 9;
     std::vector<double> a(repeats), b(repeats);
     for (int k = 0; k < repeats; ++k) {
+        if (interleave && k != 0) {
+            std::cout << ".\n" << std::flush;
+            wait_for_turn();
+        }
         if (k % 2 == 0) a[k] = elapsed(f, fc) / fc / n;
         b[k] = elapsed(g, gc) / gc / n;
         if (k % 2 != 0) a[k] = elapsed(f, fc) / fc / n;
@@ -161,19 +173,21 @@ void pair(F f, G g, int bits, std::string_view op, const char* mode, int n, bool
 }
 
 template<class T>
-void run(bool quick, bool chain = false, bool nearby = false) {
+void run(std::string_view mode) {
+    const bool quick = mode == "--quick", chain = mode == "--chain";
+    const bool nearby = mode == "--near", entry = mode == "--entry";
     constexpr int n = 4096, bits = sizeof(T) * 8;
     Buffer<T> a(n), b(n), out(n);
     for (auto op = operations<T>(); !op->name.empty(); ++op) {
         std::mt19937 rng(2026);
         const auto name = op->name;
-        if (chain && !(name.starts_with("exp") || name.starts_with("log") ||
-                       name == "sqrt" || name == "pow" || name == "sin" || name == "cos" ||
-                       name == "tan" || name == "asin" || name == "acos" ||
-                       name == "atan" || name == "atan2")) continue;
-        if (nearby && !(name.starts_with("log") || name.starts_with("exp") ||
-                      name == "sin" || name == "cos" || name == "tan" || name == "atan" ||
-                      name == "pow")) continue;
+        const bool short_path = name.starts_with("exp") || name == "sin" || name == "cos" ||
+                                name == "tan" || name == "atan" || name == "log1p" || name == "pow";
+        const bool near_path = short_path || name.starts_with("log");
+        const bool elementary = near_path || name == "sqrt" || name == "asin" ||
+                                name == "acos" || name == "atan2";
+        if ((entry && !short_path) || (nearby && !near_path) ||
+            ((chain || mode == "--elementary") && !elementary)) continue;
         for (int i = 0; i < n; ++i) {
             const T u = static_cast<T>((rng() % 65535 + 1) / 65536.0);
             const T v = static_cast<T>((rng() % 65535 + 1) / 65536.0);
@@ -189,6 +203,12 @@ void run(bool quick, bool chain = false, bool nearby = false) {
                          ? T{1} + d : d;
             }
             if (chain && a[i] == 0) a[i] = T{0x1p-15};
+            // Time public entry, dispatch and a trivial kernel branch, with
+            // the same indirect caller as the regular throughput benchmark.
+            if (entry) {
+                if (name == "pow") b[i] = 1;
+                else a[i] *= T{0x1p-80};
+            }
         }
         if (chain) {
             // Force a loop-carried dependency while keeping exactly the same
@@ -214,8 +234,8 @@ void run(bool quick, bool chain = false, bool nearby = false) {
         // The same indirect invocation and preallocated output on both scalar paths.
         pair([&](int i) { apply<T>(op->native, a, b, out.data()); return out[i % n]; },
              [&](int i) { apply<T>(op->standard, a, b, out.data()); return out[i % n]; },
-             bits, name, nearby ? "near" : "scalar", n, quick);
-        if (nearby) continue;
+             bits, name, entry ? "entry" : nearby ? "near" : "scalar", n, quick);
+        if (nearby || entry) continue;
         pair([&](int i) { return op->batch(a, b)[i % n]; },
              [&](int i) { return op->baseline(a, b)[i % n]; },
              bits, name, "array", n, quick);
@@ -224,8 +244,12 @@ void run(bool quick, bool chain = false, bool nearby = false) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::string_view mode = argc > 1 ? argv[1] : "";
+    interleave = argc > 1 && std::string_view(argv[1]) == "--interleave";
+    const int index = interleave ? 2 : 1;
+    if (argc > index + 1) return 2;
+    const std::string_view mode = argc > index ? argv[index] : "";
     if (mode == "--eval") {
+        if (interleave) return 2;
 #ifdef _WIN32
         _setmode(_fileno(stdin), _O_BINARY);
         _setmode(_fileno(stdout), _O_BINARY);
@@ -240,9 +264,10 @@ int main(int argc, char** argv) {
         }
         return std::cin.eof() ? 0 : 2;
     }
-    if (!mode.empty() && mode != "--quick" && mode != "--chain" && mode != "--near") return 2;
+    if (!mode.empty() && mode != "--quick" && mode != "--chain" && mode != "--near" &&
+        mode != "--entry" && mode != "--elementary") return 2;
     std::cout << std::setprecision(10)
               << "version,compiler,backend,fma,bits,op,mode,n,repeats,radix_ns,std_ns,radix_min,std_min\n";
-    if (mode != "--chain" && mode != "--near") run<float>(mode == "--quick");
-    run<double>(mode == "--quick", mode == "--chain", mode == "--near");
+    if (mode.empty() || mode == "--quick") run<float>(mode);
+    run<double>(mode);
 }

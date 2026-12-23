@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.4.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev4")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev5")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)

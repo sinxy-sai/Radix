@@ -3,12 +3,28 @@
 #include "compensated.hpp"
 #include "polynomial.hpp"
 #include <radix/core/constants.hpp>
+#include <type_traits>
 
 namespace radix::backend::math {
 
 inline constexpr double half_pi = constants::pi<double> / 2;
 inline constexpr double half_pi_low = 0x1.1a62633145c07p-54;
 inline constexpr double two_over_pi = 0x1.45f306dc9c883p-1;
+
+// Empirical guards for a two-pass rounding test. The uncompensated
+// series tail starts at x^6 relative to the leading term. Leave a
+// small floor for reduction and reconstruction error even near zero.
+inline constexpr double circular_guard = 0x1p-58;
+inline constexpr double asin_guard = 0x1.8p-54;
+inline constexpr double atan_guard = 0x1.8p-52;
+
+template<class Ops, class V>
+RADIX_KERNEL_INLINE V midpoint_limit(const V& unit, const V& t, double guard) noexcept {
+    const V z = t * t;
+    // Fused evaluation introduces fewer roundings in the tail.
+    constexpr double scale = Ops::fused ? 0.75 : 1.;
+    return unit * Ops::madd(z * z * z, V{-guard * scale}, V{0x1.fffffep-54});
+}
 
 // For |x| < 2^20, n has <= 20 bits. The first two parts have 31 and
 // 32 significant bits. Both products are exact. If |first| < |middle|,
@@ -29,46 +45,61 @@ RADIX_KERNEL_INLINE Split<V> odd_series(const Split<V>& x, const Split<V>& z,
     const auto lead = add_product<Ops>(V{c3}, z.hi, V{c5});
     const V low = (lead.lo + c3lo) + Ops::madd(z.hi, V{c5lo}, z.lo * c5);
     const auto cube = raw_product<Ops>(x, z);
-    const V delta = cube.hi * lead.hi;
+    const auto a = add_product<Ops>(x.hi, cube.hi, lead.hi);
     const V w = z.hi * z.hi;
     const V high = Ops::madd(w, tail, lead.hi);
     const V extra = Ops::madd(w, tail, Ops::madd(z.hi * (z.lo + z.lo), tail, low));
-    const V error = Ops::madd(cube.lo, high, Ops::residual(cube.hi, lead.hi, delta));
-    const auto a = fast_sum(x.hi, delta);
-    return fast_sum(a.hi, (a.lo + x.lo) + Ops::madd(cube.hi, extra, error));
+    const V error = Ops::madd(cube.lo, high, a.lo + x.lo);
+    return fast_sum(a.hi, Ops::madd(cube.hi, extra, error));
+}
+
+// sin(r) = r * P(r^2), cos(r) = 1 * Q(r^2). The leading
+// factor lets scalar code select just one set of coefficients.
+struct CircularCoefficients {
+    double c3, c3lo, c5, c5lo;
+    const double (&tail)[6];
+};
+
+inline constexpr CircularCoefficients circular_coefficients[] {
+    {-1. / 6, -0x1.5555555555555p-57, 1. / 120, 0x1.1111111111111p-63, tables::sin_tail},
+    {-0.5, 0., 1. / 24, 0x1.5555555555555p-59, tables::cos_tail},
+};
+
+template<class Ops, class V>
+RADIX_KERNEL_INLINE Split<V> circular_series(const Split<V>& leading, const Split<V>& z,
+                                            unsigned index) noexcept {
+    const auto& c = circular_coefficients[index];
+    return odd_series<Ops>(leading, z, c.c3, c.c3lo, c.c5, c.c5lo, polynomial<Ops>(c.tail, z.hi));
 }
 
 template<class Ops, class V>
 RADIX_KERNEL_INLINE Split<V> sine(const Split<V>& x, const Split<V>& z) noexcept {
-    return odd_series<Ops>(x, z, -1. / 6, -0x1.5555555555555p-57,
-                           1. / 120, 0x1.1111111111111p-63, polynomial<Ops>(tables::sin_tail, z.hi));
+    return circular_series<Ops>(x, z, 0);
 }
 
 template<class Ops, class V>
 RADIX_KERNEL_INLINE Split<V> cosine(const Split<V>& z) noexcept {
-    const V p = polynomial<Ops>(tables::cos_tail, z.hi);
-    const auto a = fast_sum(V{1.0}, z.hi * -0.5);
-    const auto fourth = raw_product<Ops>(z, z);
-    const auto b = raw_product<Ops>(fourth, Split<V>{1. / 24, 0x1.5555555555555p-59});
-    const auto c4 = fast_sum(a.hi, b.hi);
-    const V correction = Ops::madd(fourth.hi, z.hi * p,
-                                    Ops::madd(fourth.lo * z.hi + fourth.hi * z.lo, p, b.lo));
-    return fast_sum(c4.hi, (c4.lo + (a.lo - z.lo * 0.5)) + correction);
+    return circular_series<Ops>(Split<V>{V{1.}, V{0.}}, z, 1);
 }
 
 // For tangent the two rounded series alone can introduce several ULPs,
 // particularly near a pole. Apply one correction using both low parts.
 template<class Ops, class V>
 RADIX_KERNEL_INLINE Split<V> quotient(const Split<V>& a, const Split<V>& b) noexcept {
-    const V q = a.hi / b.hi;
+    // Reduced denominators have a normal reciprocal. The correction
+    // removes the first-order error of the reciprocal as well as that
+    // of the product. Reuse it instead of issuing a second division.
+    const V inverse = V{1.} / b.hi;
+    const V q = a.hi * inverse;
     const V error = Ops::difference(a.hi, q, b.hi) + (a.lo - q * b.lo);
-    return fast_sum(q, error / b.hi);
+    return fast_sum(q, error * inverse);
 }
 
 // Add a multiple of pi/2 before rounding to one double.
 template<class V>
-inline Split<V> offset(double units, const Split<V>& x) noexcept {
-    const auto a = sum(V{units * half_pi}, x.hi);
+inline Split<V> offset(std::type_identity_t<V> units, const Split<V>& x) noexcept {
+    // The offset dominates the reduced angle, or is exactly zero.
+    const auto a = fast_sum(units * half_pi, x.hi);
     return fast_sum(a.hi, a.lo + (units * half_pi_low + x.lo));
 }
 

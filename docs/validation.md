@@ -1,6 +1,6 @@
 # 精度验证与性能基准
 
-[0.4.0.dev4 对照报告](comparison-quantized.md) 包含系数量化实验、普通和小输入耗时、标量依赖测试、数组性能与 MPFR 精度。历史结果见 [dev3 极小极大逼近](comparison-minimax.md)、[dev2 融合乘加](comparison-fma.md) 和 [dev1 对数与幂](comparison-0.4.md)。
+[0.4.0.dev5 对照报告](comparison-rounding.md) 包含入口开销、普通和小输入耗时、依赖调用、数组性能与靠近舍入中点的实测。历史结果见 [dev4 系数量化](comparison-quantized.md)、[dev3 极小极大逼近](comparison-minimax.md)、[dev2 融合乘加](comparison-fma.md) 和 [dev1 对数与幂](comparison-0.4.md)。
 
 ## 自动测试
 
@@ -17,7 +17,7 @@ python accuracy/check.py --stress --seed 728 --samples 32000 --json build/report
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。
 - [数值类型测试](../tests/python/test_numbers.py) 对照 Python 原生整数和精确分数，覆盖 6000 位十进制往返、带符号除法、进借位、定点舍入和溢出。
 - [后端测试](../tests/cpp/test_backend.cpp) 将 0 至 129 个元素的批量结果逐项与标量比较，包含偏移地址、非有限数、广播和所有尾部长度。CTest 还分别启动关闭 FMA 和关闭全部 SIMD 的进程。
-- [验证工具自测](../accuracy/test_check.py) 核对 ULP 距离、特殊值分类、公开函数的覆盖范围，用 1536 位 MPFR 重算 1280 位 2/π 常量表，用 256 位 MPFR 复核对数与指数的查找表以及 6 组余项多项式系数。逐组核验高精度误差的交错符号与等幅程度，在另外 1,025 个网格点比较直接舍入和离散优化后的加权误差。额外检查标量快速路径与向量结果的一致性、对数分段点、接近 1 的大指数幂、三角归约切换点与反三角函数端点。
+- [验证工具自测](../accuracy/test_check.py) 核对 ULP 距离、特殊值分类、公开函数的覆盖范围，用 1536 位 MPFR 重算 1280 位 2/π 常量表，用 256 位 MPFR 复核对数与指数的查找表、6 组余项多项式系数以及 4 组双字系数。逐组核验高精度误差的交错符号与等幅程度，在另外 1,025 个网格点比较直接舍入和离散优化后的加权误差。额外检查标量快速路径与向量结果的一致性、对数分段点、接近 1 的大指数幂、三角归约切换点与反三角函数端点。
 - [CI](../.github/workflows/ci.yml) 配置了 Windows 和 Linux 上的构建、测试、精度检查和快速基准。共享运行器的耗时不作为通过条件。
 
 ## 精度判定
@@ -35,15 +35,41 @@ NaN 检查分类，无穷大检查符号。目标结果为零时，实际结果�
 | 五个数学常量、全部 `arithmetic` 运算、`sqrt` | 0 |
 | 指数、对数、幂、三角与反三角函数 | 1 |
 
+## 舍入中点专项检查
+
+先编译下文的原生对照程序。使用 Visual Studio 的多配置构建时，可运行以下命令。
+
+```sh
+python -m accuracy.rounding --native build/native/benchmarks/Release/radix_compare.exe --samples 131072 --keep 32 --seed 1701 --json build/reports/rounding.json
+```
+
+[检查程序](../accuracy/rounding.py) 对 16 个初等函数分别生成 binary32 和 binary64 输入。先用 96 位 MPFR 估计每项结果到相邻浮点数中点的距离，按间距归一化。每个函数、每种精度保留最近的 32 项。这样能主动寻找舍入困难的输入，偏差占比不能用作普通输入的错误概率。
+
+每个保留项都单独用 [MPFR 的向下和向上舍入](https://www.mpfr.org/mpfr-current/mpfr.html#Rounding) 计算上下界，再将两端按目标 IEEE 格式舍入到最近值，中点取偶数。如果不一致，就从 64 位工作精度开始逐次翻倍，最多 4096 位，仍无法判定则报错。结果区分正负零，NaN 按类别判断。`retries` 记录需要提高 MPFR 精度的输入数，与 C++ 内核二次计算的次数无关。
+
+程序逐项比较 Radix 标量、标准库与 Radix 数组，分别报告偏离参考值的项数。Radix 的有限结果偏差超过 1 ULP、特殊值错误或标量与数组不一致都会报错。历史误差样本在 [回归测试](../accuracy/test_check.py) 中另行要求逐位匹配。
+
 ## 与标准库对比
 
-`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录原生程序实际选中的路径。具体构建方式和结果解读见 [dev4 报告](comparison-quantized.md)。
+`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录原生程序实际选中的路径。具体构建方式和结果解读见 [dev5 报告](comparison-rounding.md)。
+
+`radix_compare --elementary` 仅测双精度的 16 个初等函数。`radix_compare --entry` 只测 9 个有短路径的标量入口。除 `pow(x, 1)` 外，测试输入按 2⁻⁸⁰ 缩小，函数能在少量判断后返回。这项测量包括驱动的间接调用、实参读取、分派、内核判断和结果写入，不单独计量某条指令。
 
 单独运行 `radix_compare --chain` 可测量 16 个双精度初等函数的连续依赖调用，结果为 CSV。每次用上一个输出乘以 2⁻¹⁰⁰ 再加到下一项输入。输入为零时预先换成 2⁻¹⁵。开始计时前，两端都验证该扰动舍入后不会改变任何输入。每个链长 4,096，每批重复多条链。耗时包括这对额外的乘加与函数调用，适合比较同一测试下的相对变化。
 
 `radix_compare --near` 单独测量 12 个函数的双精度标量调用。对数和幂的底数在 1 附近，`log1p` 与其他函数的自变量在 0 附近，偏移量的绝对值小于 2⁻⁸。`pow` 的指数仍逐项变化。该模式用于观察快速路径，结果不能代替常规输入计时。
 
 `python -m accuracy.compare_polynomials` 在 4,097 个均匀网格点上比较同次数 Taylor 与 Remez 的逼近误差，最后两列分别给出直接舍入和优化后的双精度系数在乘回三次因子后的误差。
+
+### 版本间交替计时
+
+[批次控制程序](../benchmarks/interleave.py) 让不同构建在同一处测试轮流执行，每次只运行一个构建的一批计时。程序使用管道同步，在不同进程间传递的令牌、校准和 CSV 输出都不占用计时区间。每批结束后翻转顺序，每轮也翻转最先运行的顺序。一次完整运行的参数、测量代码和输入都应相同，因此对照的旧静态库也需要配套头文件，并且用新版 `benchmarks/compare.cpp` 重新编译驱动。
+
+```sh
+python -m benchmarks.interleave path/to/previous/radix_compare path/to/current/radix_compare --rounds 6 --out build/reports/paired
+```
+
+输出文件名中依次为从零开始的构建序号、测试模式和轮次。默认是 `full`，可用 `--mode` 选择 `entry`、`chain`、`near`、`elementary` 或 `quick`。最后一种仅检查流程。比较前还应分别检查两个程序内部的标准库耗时。如果同一段基准的耗时也有很大差异，仅凭跨进程耗时无法判断实现变化带来的增益。
 
 ## 基准复现
 

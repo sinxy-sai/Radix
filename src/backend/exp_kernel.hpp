@@ -25,16 +25,16 @@ RADIX_KERNEL_INLINE Split<V> exp_reconstruct(const Split<V>& r, const V& head,
     // |r| <= ln(2)/64. The quadratic term is much larger than the
     // remaining tail, so include it in the compensated reconstruction.
     const V a = r.hi, z = a * a;
-    const V small = a * z * polynomial<Ops>(tables::exp_tail, a);
+    const V small = Ops::madd(a * z, polynomial<Ops>(tables::exp_tail, a),
+                              Ops::residual(a, a, z) * 0.5);
 
     Split<V> base{head, 0.};
     if constexpr (Kernel == Op::expm1) base = sum(head, 0. - inverse_scale);
-    // Reuse the rounded linear increment in the quadratic term. Fold
-    // its own error back in with a factor of (1 + a/2).
+    // The square and its residual are independent of the linear term.
     const auto first = add_product<Ops>(base.hi, head, a);
-    const auto second = add_product<Ops>(first.hi, first.hi - base.hi, a * 0.5);
-    const V low = Ops::madd(first.lo, V{1.} + a * 0.5, second.lo + base.lo);
-    const V extra = Ops::madd(Ops::madd(head, r.lo, tail), V{1.} + a + z * 0.5, low);
+    const auto second = add_product<Ops>(first.hi, head, z * 0.5);
+    const V low = first.lo + (second.lo + base.lo);
+    const V extra = Ops::madd(Ops::madd(head, r.lo, tail), (V{1.} + a) + z * 0.5, low);
     return fast_sum(second.hi, Ops::madd(head, small, extra));
 }
 
@@ -47,10 +47,15 @@ RADIX_KERNEL_INLINE Split<V> exp_kernel(const V& x, const V& n, const V& head,
     Split<V> r;
     if constexpr (Kernel == Op::exp2) {
         const V d = x - n * 0x1p-5;
-        r = raw_product<Ops>(Split<V>{d, 0.}, {constants::ln2<double>, 0x1.abc9e3b39803fp-56});
+        const V ln2{constants::ln2<double>};
+        r.hi = d * ln2;
+        r.lo = Ops::madd(d, V{0x1.abc9e3b39803fp-56}, Ops::residual(d, ln2, r.hi));
     } else {
         // n has at most 16 bits and the high log has 36. Its product is exact.
-        r = sum(x - n * (tables::log_hi[64] / 32), n * (-tables::log_lo[64] / 32));
+        // If the first term is smaller, it is an exact multiple of
+        // ulp(x), much coarser than the low product. Subtracting it
+        // from the rounded sum recovers the low product plus its error.
+        r = fast_sum(x - n * (tables::log_hi[64] / 32), n * (-tables::log_lo[64] / 32));
     }
 
     return exp_reconstruct<Kernel, Ops>(r, head, tail, inverse_scale);

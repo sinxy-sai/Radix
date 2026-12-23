@@ -9,6 +9,13 @@ namespace radix::backend::math {
 struct Fused {
     static constexpr bool fused = true;
 
+    // This translation unit also targets AVX2. Keep both choices in
+    // vector registers instead of moving the high and low words to GPRs.
+    static inline double select(unsigned bit, double yes, double no) noexcept {
+        const auto mask = _mm_castsi128_pd(_mm_set1_epi32(-static_cast<int>(bit)));
+        return _mm_cvtsd_f64(_mm_blendv_pd(_mm_set_sd(no), _mm_set_sd(yes), mask));
+    }
+
     // In a translation unit targeting FMA3, scalar fma lowers directly
     // to the hardware instruction without assembling three XMM values.
     static inline double madd(double a, double b, double c) noexcept {

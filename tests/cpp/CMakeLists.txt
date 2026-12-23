@@ -5,6 +5,13 @@ foreach(module IN ITEMS core arithmetic elementary)
 endforeach()
 target_include_directories(test_elementary PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
+find_package(Threads REQUIRED)
+add_executable(test_dispatch test_dispatch.cpp)
+target_link_libraries(test_dispatch PRIVATE radix::elementary Threads::Threads)
+add_test(NAME radix.dispatch COMMAND test_dispatch)
+add_test(NAME radix.dispatch_no_fma COMMAND test_dispatch)
+set_tests_properties(radix.dispatch_no_fma PROPERTIES ENVIRONMENT "RADIX_DISABLE_FMA=1")
+
 add_executable(test_numbers test_numbers.cpp)
 target_link_libraries(test_numbers PRIVATE radix::arithmetic)
 add_test(NAME radix.numbers COMMAND test_numbers)

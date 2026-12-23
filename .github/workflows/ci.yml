@@ -46,17 +46,27 @@ jobs:
       - name: Compare scalar and array results (Windows)
         if: runner.os == 'Windows'
         run: python -m benchmarks.compare --quick --samples 128 --native build/ci/benchmarks/Release/radix_compare.exe --json build/reports/compare.json
-      - name: Check dependent calls (Linux)
+      - name: Check benchmark modes and midpoint cases (Linux)
         if: runner.os == 'Linux'
         run: |
           build/ci/benchmarks/radix_compare --chain
           build/ci/benchmarks/radix_compare --near
-      - name: Check dependent calls (Windows)
+          build/ci/benchmarks/radix_compare --entry
+          python -m benchmarks.interleave build/ci/benchmarks/radix_compare build/ci/benchmarks/radix_compare --mode quick --rounds 1 --out build/reports/paired
+          python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512
+      - name: Check benchmark modes and midpoint cases (Windows)
         if: runner.os == 'Windows'
         run: |
           build/ci/benchmarks/Release/radix_compare.exe --chain
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/ci/benchmarks/Release/radix_compare.exe --near
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/ci/benchmarks/Release/radix_compare.exe --entry
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = "build/ci/benchmarks/Release/radix_compare.exe"
+          python -m benchmarks.interleave $exe $exe --mode quick --rounds 1 --out build/reports/paired
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m accuracy.rounding --native build/ci/benchmarks/Release/radix_compare.exe --samples 512
       - name: Benchmark smoke test (Linux)
         if: runner.os == 'Linux'
         run: python benchmarks/run.py --quick --native build/ci/benchmarks/radix_bench --json build/reports/benchmark.json

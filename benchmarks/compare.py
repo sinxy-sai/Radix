@@ -39,19 +39,14 @@ def score(outputs, args, name, bits):
     return totals
 
 
-def accuracy(path, samples, seed, stress=False):
+def evaluate(path, inputs):
+    """Evaluate the same vectors through the scalar, std and batch entry points."""
     stream = io.BytesIO()
-    inputs = {}
-    formats = [(64, np.float64)] if stress else [(32, np.float32), (64, np.float64)]
-    for bits, dtype in formats:
-        rng = np.random.default_rng(seed if stress else [seed, bits])
-        groups = stress_cases(rng, samples) if stress else cases(dtype, rng, samples)
-        for name, *args in groups:
-            inputs[bits, name] = args
-            stream.write(f"{name} {bits} {len(args[0])}\n".encode())
-            for a in (args[0], args[-1]):
-                assert a.dtype == dtype
-                stream.write(a.tobytes())
+    for (bits, name), args in inputs.items():
+        stream.write(f"{name} {bits} {len(args[0])}\n".encode())
+        for a in (args[0], args[-1]):
+            assert a.dtype == (np.float32 if bits == 32 else np.float64)
+            stream.write(a.tobytes())
     result = subprocess.run([path, "--eval"], input=stream.getvalue(), stdout=subprocess.PIPE, check=True)
     offset = 0
     rows = {}
@@ -59,13 +54,30 @@ def accuracy(path, samples, seed, stress=False):
         size = len(args[0])
         data = np.frombuffer(result.stdout, args[0].dtype, size * 3, offset).reshape(3, size)
         offset += data.nbytes
+        rows[bits, name] = data
+    if offset != len(result.stdout):
+        raise ValueError("unexpected native output size")
+    return rows
+
+
+def accuracy(path, samples, seed, stress=False):
+    inputs = {}
+    formats = [(64, np.float64)] if stress else [(32, np.float32), (64, np.float64)]
+    for bits, dtype in formats:
+        rng = np.random.default_rng(seed if stress else [seed, bits])
+        groups = stress_cases(rng, samples) if stress else cases(dtype, rng, samples)
+        for name, *args in groups:
+            inputs[bits, name] = args
+
+    rows = {}
+    for (bits, name), data in evaluate(path, inputs).items():
+        args = inputs[bits, name]
+        size = len(args[0])
         a, b, c = score(data, args, name, bits)
         same = (data[0] == data[2]) & (np.signbit(data[0]) == np.signbit(data[2]))
         same |= np.isnan(data[0]) & np.isnan(data[2])
         rows[bits, name] = dict(count=size, radix=a, std=b, batch=c,
                                 batch_differences=int(np.count_nonzero(~same)))
-    if offset != len(result.stdout):
-        raise ValueError("unexpected native output size")
     return rows
 
 

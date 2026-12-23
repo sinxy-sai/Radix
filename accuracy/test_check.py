@@ -11,9 +11,11 @@ import pytest
 from radix import arithmetic, elementary
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
 from accuracy.compare_polynomials import compare
-from accuracy.generate_tables import HEADER, MINIMAX, approximations, generate, generate_minimax
+from accuracy.generate_tables import (HEADER, MINIMAX, REFINEMENT, approximations, generate,
+                                      generate_minimax, generate_refinement)
 from accuracy.quantize import quantize
 from accuracy.remez import evaluate, remez
+from accuracy.rounding import certified, same
 
 
 @pytest.mark.parametrize("bits,dtype", [(32, np.float32), (64, np.float64)])
@@ -124,6 +126,48 @@ def test_compensated_rounding():
             assert np.all(fn(*(np.full(5, x) for x in args)) == target), name
 
 
+def test_certified_rounding():
+    # At 64-bit working precision the bounds straddle the rounding break.
+    for bits, p in ((32, 24), (64, 53)):
+        value, precision = certified("exp", [2.**-p], bits)
+        assert value == 1. + 2.**(1-p)
+        if bits == 64:
+            assert precision > 64
+    assert same(certified("sin", [-0.], 64)[0], -0.)
+    assert not same(-0., 0.)
+    assert same(certified("acos", [2.], 32)[0], math.nan)
+    assert certified("exp2", [-1075.], 64)[0] == 0.
+    assert certified("exp2", [-149.], 32)[0] == 2.**-149
+    assert certified("exp2", [1024.], 64)[0] == math.inf
+
+
+def test_refined_rounding():
+    assert REFINEMENT.read_text(encoding="utf-8") == generate_refinement()
+    # Failures found with MPFR-directed bounds and independent stress seeds.
+    regressions = [
+        ("sin", "-0x1.11fbb81e3945ap+19"),
+        ("cos", "-0x1.442c3fd1baa26p+510"),
+        ("tan", "-0x1.c653e75735b56p+18"),
+        ("asin", "-0x1.3b2183a6d5150p-1"),
+        ("asin", "-0x1.b26c6a6d630b8p-2"),
+        ("acos", "0x1.541d938051370p-1"),
+        ("atan", "0x1.102b680bbe5b8p-1"),
+        ("atan2", "0x1.102b680bbe5b8p-1", "0x1p0"),
+        ("log1p", "-0x1.7bd44ebcbb068p-53"),
+        ("pow", "0x1.78ea43fb2e176p-1", "0x1.836e2e8ae8348p+6"),
+        ("pow", "0x1.027851fc5dcbep+0", "0x1.cbe66e2901503p+14"),
+    ]
+    for name, *encoded in regressions:
+        args = tuple(map(float.fromhex, encoded))
+        target, _ = certified(name, args, 64)
+        fn = getattr(elementary, name)
+        assert same(fn(*args), target), name
+        assert np.all(fn(*(np.full(4, x) for x in args)) == target), name
+        # One difficult lane among ordinary values, then the scalar tail.
+        vectors = [np.array([.25, x, .5, .75, x]) for x in args]
+        assert all(same(value, target) for value in fn(*vectors)[[1, 4]]), name
+
+
 def test_fast_paths():
     """Compare scalar shortcuts and full vector kernels on the same inputs."""
     rng = np.random.default_rng(404)
@@ -143,6 +187,22 @@ def test_fast_paths():
                 reference = REFERENCES[name](*(g.mpfr(float(t)) for t in inputs))
                 assert scalar == value and np.signbit(scalar) == np.signbit(value), (name, inputs)
                 assert ulps(value, float(reference), 64) <= LIMITS[name], (name, inputs)
+
+
+def test_quotient_and_exp_centers():
+    # At x near n*ln(2)/32 the first subtraction can be smaller than
+    # the low product. Include neighbors and both ends of the range.
+    with g.context(precision=256):
+        centers = [float(i*g.log(g.mpfr(2))/32) for i in
+                   (-34400, -32704, -1754, -65, -33, -1, 1, 31, 65, 32735, 32768)]
+    x = neighbors(centers, np.float64)
+    ratios = neighbors([2.**i for i in (-55, -54, -53, -30, -29, -1)], np.float64)
+    for name, args in [("exp", (x,)), ("expm1", (x,)),
+                       ("atan2", (ratios, np.full_like(ratios, .8125)))]:
+        fn = getattr(elementary, name)
+        for result, *values in zip(fn(*args), *args, strict=True):
+            target, _ = certified(name, values, 64)
+            assert same(fn(*values), target) and same(result, target), (name, values)
 
 
 def test_power_rounding():

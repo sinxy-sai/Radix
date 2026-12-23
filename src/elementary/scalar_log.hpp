@@ -14,9 +14,9 @@ using LogPair = backend::math::Split<double>;
 
 // Here both centers adjacent to 1 give base = extra = delta = 0.
 // Use exactly the same reduced argument as the generic table path.
-template<class Ops, bool Boundary = false>
+template<class Ops, bool Power = false>
 RADIX_KERNEL_INLINE LogPair log_positive(double x) noexcept {
-    if constexpr (!Boundary) {
+    if constexpr (!Power) {
         if (std::abs(x - 1.) <= 0x1p-8)
             return backend::math::log_reduced<Ops, true>(x - 1., 0., 0., 0.);
     }
@@ -32,7 +32,7 @@ RADIX_KERNEL_INLINE LogPair log_positive(double x) noexcept {
     const auto i = (fraction + (1ULL << 45)) >> 46;
     const double m = std::bit_cast<double>(fraction | one);
     const double c = std::bit_cast<double>(one + (i << 46));
-    return backend::math::log_kernel<Ops, Boundary>(static_cast<double>(k), m, c,
+    return backend::math::log_kernel<Ops, Power>(static_cast<double>(k), m, c,
         backend::tables::inverse[i], backend::tables::log_hi[i], backend::tables::log_lo[i]);
 }
 
@@ -50,6 +50,10 @@ double log_shifted(double x) noexcept {
     if (x == -1) return -constants::infinity<double>;
     if (x < -1) return constants::quiet_nan<double>;
     if (!(std::abs(x) >= 0x1p-54) || x == constants::infinity<double>) return x;
+    // Near zero the residual of 1+x can be comparable to x. Evaluate
+    // log1p(x) directly instead of using a linear correction for it.
+    if (std::abs(x) <= 0x1p-8)
+        return backend::math::log_reduced<Ops, true>(x, 0., 0., 0.).hi;
     const auto u = backend::math::sum(1.0, x);
     const auto l = log_positive<Ops>(u.hi);
     return l.hi + (l.lo + u.lo / u.hi);
@@ -99,8 +103,7 @@ double power(double x, double y) noexcept {
     if (y == 0.5) return scalar_sqrt(x);
     // For any other binary64 base, such a large exponent must saturate.
     if (ay >= 0x1p64) return (ax > 1) == (y > 0) ? infinity : 0;
-    const auto l = log_positive<Ops>(ax);
-    auto p = backend::math::log_times<Ops>(l, y);
+    const auto p = backend::math::log_times<Ops>(log_positive<Ops, true>(ax), y);
     if (std::abs(p.hi) <= 0x1p-7) {
         // n = 0. Preserve the product residual but skip both exp tables.
         const auto r = backend::math::sum(p.hi, p.lo);
@@ -109,9 +112,6 @@ double power(double x, double y) noexcept {
     }
     if (p.hi > 710) return odd ? -infinity : infinity;
     if (p.hi < -746) return odd ? -0.0 : 0.0;
-    // SIMD also falls back to this path outside its safe scaling range.
-    if (std::abs(p.hi) > 700.)
-        p = backend::math::log_times<Ops>(log_positive<Ops, true>(ax), y);
     const double encoded = p.hi * (32 * backend::exp_constants::inv_ln2) + backend::math::rounding_bias;
     const double n = encoded - backend::math::rounding_bias;
     const auto i = std::bit_cast<std::uint64_t>(encoded) & 31;
