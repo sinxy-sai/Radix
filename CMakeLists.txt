@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.4.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev0")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev1")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
@@ -36,6 +36,19 @@ if(RADIX_ENABLE_SIMD AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X8
         set(radix_avx2_flags "/arch:AVX2")
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         set(radix_avx2_flags "-mavx2")
+        if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            # Windows x64 guarantees 16-byte stack alignment. MinGW GCC can
+            # emit aligned 32-byte moves for spilled YMM registers, even in
+            # functions using only unaligned loads for the input arrays.
+            include(CheckCXXCompilerFlag)
+            check_cxx_compiler_flag("-Wa,-muse-unaligned-vector-move" RADIX_HAS_UNALIGNED_MOVES)
+            if(RADIX_HAS_UNALIGNED_MOVES)
+                list(APPEND radix_avx2_flags "-Wa,-muse-unaligned-vector-move")
+            else()
+                message(WARNING "No unaligned vector move support in MinGW assembler. Using scalar kernels.")
+                unset(radix_avx2_flags)
+            endif()
+        endif()
     endif()
     if(radix_avx2_flags)
         target_sources(radix_core PRIVATE src/backend/avx2.cpp)

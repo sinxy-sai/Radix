@@ -2,9 +2,12 @@
 #include <radix/core/constants.hpp>
 #include "backend/scalar/elementwise.hpp"
 #include "backend/exp_coefficients.hpp"
+#include "backend/log_kernel.hpp"
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace radix::elementary {
 namespace {
@@ -27,118 +30,118 @@ int nearest(double x) noexcept {
     return static_cast<int>(x + std::copysign(0.5, x));
 }
 
-double exponential(double x, double low, bool minus_one) noexcept {
+double restore_scale(double m, int k) noexcept {
+    if (k < -1022 || k > 1023) return std::ldexp(m, k);
+    return m * std::bit_cast<double>(static_cast<std::uint64_t>(k + 1023) << 52);
+}
+
+double exponential(double x, bool minus_one) noexcept {
     if (std::isnan(x) || x == 0) return minus_one ? x : 1.0 + x;
     if (x > 710) return inf;
     if (x < -746) return minus_one ? -1 : 0;
     const int k = nearest(x * inv_ln2);
     // Split ln(2) so the product with the first term is exact.
     const double r = (x - k * backend::exp_constants::ln2_head)
-                   + (low - k * backend::exp_constants::ln2_tail);
+                   - k * backend::exp_constants::ln2_tail;
     const double tail = exp_tail(r);
     if (minus_one) {
         if (k == 0) return tail;
         if (k == 1) return 1 + 2 * tail;
         if (k == -1) return 0.5 * (tail - 1);
     }
-    return std::ldexp(1 + tail, k) - static_cast<double>(minus_one);
+    return restore_scale(1 + tail, k) - static_cast<double>(minus_one);
 }
 
-// Keep low parts for pow. Rounding log(x) before multiplying by y can lose
-// many ulps of the answer, especially for x close to one and large |y|.
-struct Split {
-    double hi, lo;
-};
+using backend::math::Split;
+using backend::math::multiply;
+using backend::math::sum;
+namespace tables = backend::tables;
 
-Split sum(double a, double b) noexcept {
-    const double s = a + b;
-    const double v = s - a;
-    return {s, (a - (s - v)) + (b - v)};
-}
-
-Split plus(Split a, Split b) noexcept {
-    const auto s = sum(a.hi, b.hi);
-    return sum(s.hi, s.lo + (a.lo + b.lo));
-}
-
-Split times(Split a, Split b) noexcept {
-    const double p = a.hi * b.hi;
-    return sum(p, std::fma(a.hi, b.hi, -p) + (a.hi * b.lo + a.lo * b.hi));
-}
-
-Split reciprocal(double n) noexcept {
-    const double hi = 1 / n;
-    return {hi, std::fma(-hi, n, 1.0) / n};
-}
-
-// x > 0 and finite. Reduce to m in [sqrt(1/2), sqrt(2)] and expand
-// log(m) = 2t(1 + t^2/3 + t^4/5 + ...), t = (m-1)/(m+1).
-Split log_positive(double x) noexcept {
-    int k;
-    double m = std::frexp(x, &k);
-    if (m < constants::sqrt2<double> / 2) {
-        m *= 2;
-        --k;
+// Positive finite x. Only subnormals need an extra normalization step.
+RADIX_KERNEL_INLINE Split<double> log_positive(double x) noexcept {
+    int correction = 0;
+    if (x < 0x1p-1022) {
+        x *= 0x1p54;
+        correction = -54;
     }
-    const Split exponent = times({static_cast<double>(k), 0}, {ln2, 0x1.abc9e3b39803fp-56});
-    if (m == 1) return exponent;
-    const auto d = sum(m, 1);
-    const double t = (m - 1) / d.hi;
-    const Split ratio{t, (std::fma(-t, d.hi, m - 1) - t * d.lo) / d.hi};
-    const auto z = times(ratio, ratio);
-    // z < 0.03. The tail is multiplied by z^4, so only the leading
-    // coefficients need the extra precision of a split value.
-    double tail = 1.0 / 25;
-    for (int n = 23; n >= 9; n -= 2) tail = 1.0 / n + z.hi * tail;
-    Split p{tail, 0};
-    for (int n = 7; n >= 3; n -= 2) p = plus(reciprocal(n), times(z, p));
-    p = plus({1, 0}, times(z, p));
-    return plus(exponent, times({2 * ratio.hi, 2 * ratio.lo}, p));
+    const auto bits = std::bit_cast<std::uint64_t>(x);
+    const int k = static_cast<int>(bits >> 52) - 1023 + correction;
+    const auto fraction = bits & 0xfffffffffffffULL;
+    const double m = std::bit_cast<double>(fraction | 0x3ff0000000000000ULL);
+    const unsigned i = static_cast<unsigned>((fraction + (1ULL << 45)) >> 46);
+    return backend::math::log_kernel(static_cast<double>(k), m, 1.0 + i * 0x1p-6,
+                                     tables::inverse[i], tables::log_hi[i], tables::log_lo[i]);
 }
 
-double logarithm(double x, Split scale) noexcept {
-    if (x == 0) return -inf;
-    if (x < 0) return nan_value;
-    if (!std::isfinite(x)) return x;
+double logarithm(double x, Split<double> scale) noexcept {
+    if (!(x > 0 && x < inf)) {
+        if (x == 0) return -inf;
+        return x < 0 ? nan_value : x;
+    }
     const auto l = log_positive(x);
-    return scale.hi == 1 ? l.hi : times(l, scale).hi;
+    return scale.hi == 1 ? l.hi : multiply(l, scale).hi;
+}
+
+// A rounded significand of 1 at exponent -1075 is exactly halfway
+// between zero and denorm_min. Decide before the second rounding.
+bool above_half_min(double base, double y, Split<double> p) noexcept {
+    int exponent;
+    if (std::frexp(base, &exponent) == 0.5) {
+        // The exact power-of-two tie rounds to even (zero).
+        const auto z = multiply(Split<double>{static_cast<double>(exponent - 1), 0}, {y, 0});
+        return (z.hi + 1075) + z.lo > 0;
+    }
+    const auto boundary = multiply(Split<double>{-1075, 0}, {ln2, 0x1.abc9e3b39803fp-56});
+    return (p.hi - boundary.hi) + (p.lo - boundary.lo) > 0;
 }
 
 double power(double x, double y) noexcept {
     if (y == 0 || x == 1) return 1;
-    if (std::isnan(x) || std::isnan(y)) return nan_value;
     const double ax = std::abs(x), ay = std::abs(y);
-    if (std::isinf(y)) {
-        if (ax == 1) return 1;
-        return (ax > 1) == (y > 0) ? inf : 0;
-    }
-    // All representable binary64 integers at and above 2^53 are even.
     bool odd = false;
-    if (std::signbit(x) && ay < 0x1p53) {
-        const auto n = static_cast<std::uint64_t>(ay);
-        const bool integer = static_cast<double>(n) == ay;
-        if (!integer && ax != 0 && ax != inf) return nan_value;
-        odd = integer && (n & 1u);
-    }
-    if (ax == 0 || ax == inf) {
-        const double v = (ax == inf) == (y > 0) ? inf : 0;
-        return odd ? -v : v;
+    if (!(x > 0 && x < inf && ay < inf)) {
+        if (std::isnan(x) || std::isnan(y)) return nan_value;
+        if (ay == inf) {
+            if (ax == 1) return 1;
+            return (ax > 1) == (y > 0) ? inf : 0;
+        }
+        // All representable binary64 integers at and above 2^53 are even.
+        if (std::signbit(x) && ay < 0x1p53) {
+            const auto n = static_cast<std::uint64_t>(ay);
+            const bool integer = static_cast<double>(n) == ay;
+            if (!integer && ax != 0 && ax != inf) return nan_value;
+            odd = integer && (n & 1u);
+        }
+        if (ax == 0 || ax == inf) {
+            const double v = (ax == inf) == (y > 0) ? inf : 0;
+            return odd ? -v : v;
+        }
+        if (ax == 1) return odd ? -1 : 1;
     }
     if (y == 1) return x;
     if (y == -1) return 1 / x;
     if (y == 2) return x * x;
     if (y == 0.5) return elementary::sqrt(x);
+    // For any other binary64 base, such a large exponent must saturate.
+    if (ay >= 0x1p64) return (ax > 1) == (y > 0) ? inf : 0;
     const auto l = log_positive(ax);
-    const double high = l.hi * y;
-    const double low = std::abs(high) < 747 ? std::fma(l.hi, y, -high) + l.lo * y : 0;
-    const double v = exponential(high, low, false);
+    const auto p = multiply(l, Split<double>{y, 0});
+    if (p.hi > 710) return odd ? -inf : inf;
+    if (p.hi < -746) return odd ? -0.0 : 0.0;
+    const int n = nearest(p.hi * (32 * inv_ln2));
+    const int k = n >> 5;
+    const unsigned i = static_cast<unsigned>(n) & 31;
+    const double m = backend::math::pow_kernel(p, static_cast<double>(n),
+                                                tables::exp_hi[i], tables::exp_lo[i]);
+    const double v = k == -1075 && m == 1 && above_half_min(ax, y, p)
+        ? std::numeric_limits<double>::denorm_min() : restore_scale(m, k);
     return odd ? -v : v;
 }
 
 }  // namespace
 
-template<Real T> T exp(T x) noexcept { return static_cast<T>(exponential(x, 0, false)); }
-template<Real T> T expm1(T x) noexcept { return static_cast<T>(exponential(x, 0, true)); }
+template<Real T> T exp(T x) noexcept { return static_cast<T>(exponential(x, false)); }
+template<Real T> T expm1(T x) noexcept { return static_cast<T>(exponential(x, true)); }
 
 template<Real T>
 T exp2(T x) noexcept {
@@ -147,7 +150,7 @@ T exp2(T x) noexcept {
     if (x <= -1075) return T{0};
     const int k = nearest(x);
     const double r = (static_cast<double>(x) - k) * ln2;
-    return static_cast<T>(std::ldexp(1 + exp_tail(r), k));
+    return static_cast<T>(restore_scale(1 + exp_tail(r), k));
 }
 
 template<Real T> T log(T x) noexcept { return static_cast<T>(logarithm(x, {1, 0})); }
@@ -157,7 +160,7 @@ T log1p(T x) noexcept {
     if (x == -1) return -constants::infinity<T>;
     if (x < -1) return constants::quiet_nan<T>;
     if (!std::isfinite(x) || x == 0) return x;
-    const auto u = sum(1, x);
+    const auto u = sum(1.0, static_cast<double>(x));
     const auto l = log_positive(u.hi);
     return static_cast<T>(l.hi + (l.lo + u.lo / u.hi));
 }
@@ -175,12 +178,12 @@ T log10(T x) noexcept {
 template<Real T> T pow(T x, T y) noexcept { return static_cast<T>(power(x, y)); }
 
 RADIX_SIMD_UNARY(exp);
-RADIX_UNARY(expm1);
+RADIX_SIMD_UNARY(expm1);
 RADIX_SIMD_UNARY(exp2);
-RADIX_UNARY(log);
-RADIX_UNARY(log1p);
-RADIX_UNARY(log2);
-RADIX_UNARY(log10);
-RADIX_BINARY(pow);
+RADIX_SIMD_UNARY(log);
+RADIX_SIMD_UNARY(log1p);
+RADIX_SIMD_UNARY(log2);
+RADIX_SIMD_UNARY(log10);
+RADIX_SIMD_BINARY(pow);
 
 }  // namespace radix::elementary

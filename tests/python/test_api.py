@@ -9,7 +9,7 @@ from radix import arithmetic as ar, core, elementary as el
 
 
 def test_public_api():
-    assert version("radix-math") == radix.__version__ == "0.4.0.dev0"
+    assert version("radix-math") == radix.__version__ == "0.4.0.dev1"
     assert set(radix.__all__) == {"__version__", "core", "arithmetic", "elementary"}
     assert not hasattr(radix, "sqrt")
     assert not hasattr(radix, "linalg") and not hasattr(radix, "signal")

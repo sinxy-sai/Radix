@@ -1,10 +1,12 @@
 #pragma once
 
+#include "backend/compensated.hpp"
+
 namespace radix::elementary::detail {
 
 struct ReducedAngle {
     unsigned quadrant;
-    double remainder;
+    backend::math::Split<double> remainder;
 };
 
 // Precondition: x is finite and nonnegative. x = n*pi/2 + r, |r| <= pi/4.

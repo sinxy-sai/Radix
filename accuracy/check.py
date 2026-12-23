@@ -28,8 +28,8 @@ def ulps(a: float, b: float, bits: int) -> int:
 LIMITS = {
     "constants": 0, "abs": 0, "trunc": 0, "floor": 0, "ceil": 0, "round": 0,
     "add": 0, "subtract": 0, "multiply": 0, "divide": 0, "fmod": 0, "sqrt": 0,
-    "exp": 2, "expm1": 2, "exp2": 2, "log": 2, "log1p": 2, "log2": 2, "log10": 2,
-    "pow": 3, "sin": 4, "cos": 4, "tan": 5, "asin": 4, "acos": 4, "atan": 3, "atan2": 3,
+    "exp": 2, "expm1": 2, "exp2": 2, "log": 1, "log1p": 1, "log2": 1, "log10": 1,
+    "pow": 1, "sin": 1, "cos": 1, "tan": 1, "asin": 1, "acos": 1, "atan": 1, "atan2": 1,
 }
 
 
@@ -161,9 +161,42 @@ def cases(dtype, rng, samples):
         yield name, np.concatenate([edge, nearby, rng.uniform(-1, 1, samples).astype(dtype)])
 
 
-def validate(samples: int, seed: int):
+def stress_cases(rng, samples):
+    """Target double-precision reductions separately from the stable comparison set."""
+    x = 1 + np.ldexp(rng.uniform(-1, 1, samples), rng.integers(-52, 0, samples))
+    # Approximate exponents only select inputs. All targets still come from MPFR.
+    log2_x = np.log2(x)
+    powers = [rng.uniform(-1075, 1024, samples) / log2_x]
+    for limit in (-1075., 1024.):
+        boundary = limit / log2_x
+        powers.extend([boundary, np.nextafter(boundary, np.inf), np.nextafter(boundary, -np.inf)])
+    other = np.ldexp(rng.uniform(.5, 1, samples), rng.integers(-1022, 1023, samples))
+    yield ("pow", np.concatenate([np.tile(x, len(powers)), other]),
+           np.concatenate([*powers, rng.uniform(-1, 1, samples)]))
+    yield "log", x
+
+    normal = rng.uniform(-(2**20), 2**20, samples)
+    large = np.ldexp(rng.uniform(-1, 1, samples), rng.integers(20, 1024, samples))
+    poles = rng.integers(0, 2**19, samples) * np.pi / 2
+    angles = np.concatenate([normal, large, poles, np.nextafter(poles, -np.inf),
+                             np.nextafter(poles, np.inf)])
+    for name in ("sin", "cos", "tan"):
+        yield name, angles
+    for name in ("asin", "acos"):
+        yield name, rng.uniform(-1, 1, samples)
+    yield "atan", rng.uniform(-2, 2, samples)
+    yield "atan2", rng.uniform(-2, 2, samples), rng.uniform(-2, 2, samples)
+
+
+def validate(samples: int, seed: int, stress: bool = False):
     rows = []
     with g.context(precision=256, round=g.RoundToNearest), np.errstate(all="ignore"):
+        if stress:
+            for name, *args in stress_cases(np.random.default_rng(seed), samples):
+                stats = Errors(name, 64)
+                check_case(stats, *args)
+                rows.append(stats)
+            return rows
         for bits, dtype in [(32, np.float32), (64, np.float64)]:
             stats = Errors("constants", bits)
             constants(stats, dtype)
@@ -180,11 +213,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=4096, help="random inputs per sample group and dtype")
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--stress", action="store_true",
+                        help="only run targeted binary64 log, power and trigonometric checks")
     parser.add_argument("--json", type=Path, help="also write a machine-readable report")
     args = parser.parse_args()
     if args.samples < 1 or args.seed < 0:
         parser.error("samples must be positive and seed non-negative")
-    rows = validate(args.samples, args.seed)
+    rows = validate(args.samples, args.seed, args.stress)
     print(f"Radix {radix.__version__} | {g.mpfr_version()} | precision=256 | seed={args.seed}")
     print("bits function       count   max ULP    max abs    mean abs    max rel    failed")
     for row in rows:
@@ -194,7 +229,7 @@ def main():
             print("  " + row.first_failure)
     if args.json:
         report = dict(radix=radix.__version__, mpfr=g.mpfr_version(), precision=256,
-                      numpy=np.__version__, seed=args.seed, samples=args.samples,
+                      numpy=np.__version__, seed=args.seed, samples=args.samples, stress=args.stress,
                       limits_ulp=LIMITS, results=[asdict(r) for r in rows])
         args.json.parent.mkdir(exist_ok=True, parents=True)
         args.json.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")

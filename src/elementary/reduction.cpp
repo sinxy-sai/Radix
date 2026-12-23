@@ -1,5 +1,5 @@
 #include "reduction.hpp"
-#include <radix/core/constants.hpp>
+#include "backend/trig_kernel.hpp"
 
 #include <array>
 #include <cmath>
@@ -55,28 +55,28 @@ ReducedAngle fixed_point_reduce(double x) noexcept {
     int top = (point - 1) / 32;
     product[top] &= 0xffffffffu >> (31 - (point - 1) % 32);
     while (top && !product[top]) --top;
-    double fraction = product[top];
-    for (int i = 1; i <= 2 && i <= top; ++i)
-        fraction += std::ldexp(static_cast<double>(product[top - i]), -32 * i);
-    fraction = std::ldexp(fraction, top * 32 - point);
-    const double r = fraction * (constants::pi<double> / 2);
-    return {quadrant, up ? -r : r};
+    // Combine four limbs before scaling. Even if only one bit of the top
+    // limb is set, at least 97 bits of the fraction participate.
+    const auto limb = [&](int i) {
+        return i <= top ? std::ldexp(static_cast<double>(product[top - i]), -32 * i) : 0.;
+    };
+    auto f = backend::math::sum(limb(0), limb(1));
+    f = backend::math::fast_sum(f.hi, f.lo + (limb(2) + limb(3)));
+    const int shift = top * 32 - point;
+    f.hi = std::ldexp(up ? -f.hi : f.hi, shift);
+    f.lo = std::ldexp(up ? -f.lo : f.lo, shift);
+    return {quadrant, backend::math::multiply(f, {backend::math::half_pi, backend::math::half_pi_low})};
 }
 
 }  // namespace
 
 ReducedAngle reduce_angle(double x) noexcept {
-    if (x <= constants::pi<double> / 4) return {0, x};
+    if (x <= constants::pi<double> / 4) return {0, {x, 0}};
     if (x >= 0x1p20) return fixed_point_reduce(x);
-    const unsigned n = static_cast<unsigned>(x * 0x1.45f306dc9c883p-1 + 0.5);
-    // The leading pieces of pi/2 have only 29 significant bits. Their
-    // products with n are exact in this range.
-    double r = x - n * 0x1.921fb54p+0;
-    r -= n * 0x1.10b4611p-30;
-    r -= n * 0x1.4c4c6628b80dcp-59;
-    // Cancellation near n*pi/2 can exhaust the precision of the last
-    // product even for small n. Recover the remainder in fixed point.
-    if (std::abs(r) < 0x1p-27) return fixed_point_reduce(x);
+    const unsigned n = static_cast<unsigned>(x * backend::math::two_over_pi + 0.5);
+    const auto r = backend::math::subtract_quadrants(x, static_cast<double>(n));
+    // Cancellation close to a multiple of pi/2 needs more reduction bits.
+    if (std::abs(r.hi) < 0x1p-27) return fixed_point_reduce(x);
     return {n & 3u, r};
 }
 

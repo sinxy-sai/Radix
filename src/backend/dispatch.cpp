@@ -41,16 +41,18 @@ const char* name() noexcept { return enabled() ? "avx2" : "scalar"; }
 
 template<Real T>
 std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
-                   Unary<T> fallback) noexcept {
+                   Unary<T> fallback, Binary<T> binary) noexcept {
 #ifdef RADIX_HAS_AVX2
-    if (enabled()) return avx2::prefix(op, a, b, out, fallback);
+    if (enabled()) return avx2::prefix(op, a, b, out, fallback, binary);
 #else
-    (void)op; (void)a; (void)b; (void)out; (void)fallback;
+    (void)op; (void)a; (void)b; (void)out; (void)fallback; (void)binary;
 #endif
     return 0;
 }
 
-template std::size_t prefix(Op, VectorView<float>, VectorView<float>, std::span<float>, Unary<float>) noexcept;
-template std::size_t prefix(Op, VectorView<double>, VectorView<double>, std::span<double>, Unary<double>) noexcept;
+template std::size_t prefix(Op, VectorView<float>, VectorView<float>, std::span<float>,
+                            Unary<float>, Binary<float>) noexcept;
+template std::size_t prefix(Op, VectorView<double>, VectorView<double>, std::span<double>,
+                            Unary<double>, Binary<double>) noexcept;
 
 }  // namespace radix::backend

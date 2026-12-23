@@ -1,5 +1,6 @@
 #include "dispatch.hpp"
 #include "exp_coefficients.hpp"
+#include "avx2_math.hpp"
 #include <radix/core/constants.hpp>
 
 #include <immintrin.h>
@@ -27,7 +28,7 @@ __m256d round_away(__m256d x) noexcept {
 
 // Use the scalar kernel's reduction, coefficient order and binary64 intermediates.
 // Only normal double scale factors enter this path, so 2^k is an exponent field.
-template<bool BaseTwo>
+template<bool BaseTwo, bool MinusOne>
 __m256d exponential(__m256d x) noexcept {
     using namespace exp_constants;
     const auto z = BaseTwo ? x : _mm256_mul_pd(x, _mm256_set1_pd(inv_ln2));
@@ -47,10 +48,20 @@ __m256d exponential(__m256d x) noexcept {
     const auto tail = _mm256_add_pd(r, _mm256_mul_pd(_mm256_mul_pd(r, r), p));
     const auto field = _mm256_add_epi64(_mm256_cvtepi32_epi64(k32), _mm256_set1_epi64x(1023));
     const auto scale = _mm256_castsi256_pd(_mm256_slli_epi64(field, 52));
-    return _mm256_mul_pd(scale, _mm256_add_pd(_mm256_set1_pd(1), tail));
+    const auto one = _mm256_set1_pd(1);
+    const auto value = _mm256_mul_pd(scale, _mm256_add_pd(one, tail));
+    if constexpr (!MinusOne) return value;
+    // Avoid cancellation for k = 0, +/-1 just as in the scalar kernel.
+    auto v = _mm256_sub_pd(value, one);
+    v = _mm256_blendv_pd(v, tail, _mm256_cmp_pd(k, _mm256_setzero_pd(), _CMP_EQ_OQ));
+    v = _mm256_blendv_pd(v, _mm256_add_pd(one, _mm256_add_pd(tail, tail)),
+                         _mm256_cmp_pd(k, one, _CMP_EQ_OQ));
+    v = _mm256_blendv_pd(v, _mm256_mul_pd(_mm256_set1_pd(0.5), _mm256_sub_pd(tail, one)),
+                         _mm256_cmp_pd(k, _mm256_set1_pd(-1), _CMP_EQ_OQ));
+    return _mm256_blendv_pd(v, x, _mm256_cmp_pd(x, _mm256_setzero_pd(), _CMP_EQ_OQ));
 }
 
-template<bool BaseTwo, Real T>
+template<bool BaseTwo, bool MinusOne = false, Real T>
 std::size_t exp_prefix(VectorView<T> a, std::span<T> out, Unary<T> fallback) noexcept {
     constexpr bool single = std::same_as<T, float>;
     const auto limit = _mm256_set1_pd(BaseTwo ? 1022 : 700);
@@ -65,7 +76,7 @@ std::size_t exp_prefix(VectorView<T> a, std::span<T> out, Unary<T> fallback) noe
             for (std::size_t j = i; j < i + 4; ++j) out[j] = fallback(a[j]);
             continue;
         }
-        const auto v = exponential<BaseTwo>(x);
+        const auto v = exponential<BaseTwo, MinusOne>(x);
         if constexpr (single) _mm_storeu_ps(out.data() + i, _mm256_cvtpd_ps(v));
         else _mm256_storeu_pd(out.data() + i, v);
     }
@@ -120,7 +131,7 @@ std::size_t loop(VectorView<T> a, VectorView<T> b, std::span<T> out) noexcept {
 
 template<Real T>
 std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
-                   Unary<T> fallback) noexcept {
+                   Unary<T> fallback, Binary<T> binary) noexcept {
     switch (op) {
         case Op::abs: return loop<Op::abs>(a, b, out);
         case Op::trunc: return loop<Op::trunc>(a, b, out);
@@ -133,13 +144,28 @@ std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
         case Op::divide: return loop<Op::divide>(a, b, out);
         case Op::sqrt: return loop<Op::sqrt>(a, b, out);
         case Op::exp: return exp_prefix<false>(a, out, fallback);
+        case Op::expm1: return exp_prefix<false, true>(a, out, fallback);
         case Op::exp2: return exp_prefix<true>(a, out, fallback);
+        case Op::log: return math_prefix<Op::log>(a, b, out, fallback, binary);
+        case Op::log2: return math_prefix<Op::log2>(a, b, out, fallback, binary);
+        case Op::log10: return math_prefix<Op::log10>(a, b, out, fallback, binary);
+        case Op::log1p: return math_prefix<Op::log1p>(a, b, out, fallback, binary);
+        case Op::pow: return math_prefix<Op::pow>(a, b, out, fallback, binary);
+        case Op::sin: return math_prefix<Op::sin>(a, b, out, fallback, binary);
+        case Op::cos: return math_prefix<Op::cos>(a, b, out, fallback, binary);
+        case Op::tan: return math_prefix<Op::tan>(a, b, out, fallback, binary);
+        case Op::asin: return math_prefix<Op::asin>(a, b, out, fallback, binary);
+        case Op::acos: return math_prefix<Op::acos>(a, b, out, fallback, binary);
+        case Op::atan: return math_prefix<Op::atan>(a, b, out, fallback, binary);
+        case Op::atan2: return math_prefix<Op::atan2>(a, b, out, fallback, binary);
         case Op::none: return 0;
     }
     return 0;
 }
 
-template std::size_t prefix(Op, VectorView<float>, VectorView<float>, std::span<float>, Unary<float>) noexcept;
-template std::size_t prefix(Op, VectorView<double>, VectorView<double>, std::span<double>, Unary<double>) noexcept;
+template std::size_t prefix(Op, VectorView<float>, VectorView<float>, std::span<float>,
+                            Unary<float>, Binary<float>) noexcept;
+template std::size_t prefix(Op, VectorView<double>, VectorView<double>, std::span<double>,
+                            Unary<double>, Binary<double>) noexcept;
 
 }  // namespace radix::backend::avx2

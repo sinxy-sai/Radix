@@ -23,7 +23,7 @@ Buffer<T> map(VectorView<T> x, VectorView<T> y, Fn op) {
     Buffer<T> out(x.size() == 1 ? y.size() : x.size());
     std::size_t i = 0;
     if constexpr (Kernel != Op::none) {
-        if (out.size() >= 32 / sizeof(T)) i = prefix<T>(Kernel, x, y, out.span());
+        if (out.size() >= 32 / sizeof(T)) i = prefix<T>(Kernel, x, y, out.span(), nullptr, +op);
     }
     if (x.size() == 1) {
         for (; i < out.size(); ++i) out[i] = op(x[0], y[i]);

@@ -43,6 +43,11 @@ void test_functions() {
     if constexpr (std::same_as<T, float>)
         trig_case(L::max(), -0x1.0b3366p-1f, 0x1.b4bf2cp-1f, -0x1.393d94p-1f);
     else {
+        const double mid = -1075.;
+        check(el::pow(2., mid) == 0 && el::pow(2., std::nextafter(mid, 0.)) == L::denorm_min(),
+              "power at half the smallest subnormal");
+        check(el::pow(0x1.ffffffff60697p-1, 0x1.2ad28f9d5155cp+43) == L::denorm_min(),
+              "power just above half the smallest subnormal");
         trig_case(L::max(), 0x1.452fc98b34e97p-8, -0x1.fffe62ecfab75p-1, -0x1.4530cfe729484p-8);
         // This representable number is within 7e-19 radians of 29*pi/2.
         trig_case(0x1.6c6cbc45dc8dep+5, 1., -0x1.6d61b58c99c43p-61, -0x1.66b9ebc4850c6p+60);

@@ -19,6 +19,12 @@ void run() {
     using L = std::numeric_limits<T>;
     using View = radix::VectorView<T>;
     using Batch = radix::Buffer<T>;
+    const T bases[] = {T{0.25}, T{3}, T{5}, T{1}, L::min(), L::max(), T{2}, T{10}, T{11}};
+    for (const T exponent : {T{-1}, T{0}, T{0.5}, T{1}, T{2}, T{3.25}}) {
+        const auto powers = el::pow<T>(bases, View(&exponent, 1));
+        for (std::size_t i = 0; i < std::size(bases); ++i)
+            check(same(powers[i], el::pow(bases[i], exponent)), "constant power");
+    }
     // Deliberately offset the input. Exercise full registers, every tail size,
     // special values, both broadcast directions and the scalar-only path.
     const T edge[] = {-L::infinity(), L::quiet_NaN(), -L::denorm_min(), -T{0}, T{0},
@@ -54,6 +60,19 @@ void run() {
         unary(el::sqrt<T>, el::sqrt<T>, "sqrt");
         unary(el::exp<T>, el::exp<T>, "exp");
         unary(el::exp2<T>, el::exp2<T>, "exp2");
+        unary(el::expm1<T>, el::expm1<T>, "expm1");
+        unary(el::log<T>, el::log<T>, "log");
+        unary(el::log2<T>, el::log2<T>, "log2");
+        unary(el::log10<T>, el::log10<T>, "log10");
+        unary(el::log1p<T>, el::log1p<T>, "log1p");
+        unary(el::sin<T>, el::sin<T>, "sin");
+        unary(el::cos<T>, el::cos<T>, "cos");
+        unary(el::tan<T>, el::tan<T>, "tan");
+        unary(el::asin<T>, el::asin<T>, "asin");
+        unary(el::acos<T>, el::acos<T>, "acos");
+        unary(el::atan<T>, el::atan<T>, "atan");
+        binary(el::atan2<T>, el::atan2<T>, "atan2");
+        binary(el::pow<T>, el::pow<T>, "pow");
         binary(ar::add<T>, ar::add<T>, "add");
         binary(ar::subtract<T>, ar::subtract<T>, "subtract");
         binary(ar::multiply<T>, ar::multiply<T>, "multiply");

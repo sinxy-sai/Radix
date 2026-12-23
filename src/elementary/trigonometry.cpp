@@ -1,86 +1,81 @@
 #include <radix/elementary.hpp>
-#include <radix/core/constants.hpp>
 #include "backend/scalar/elementwise.hpp"
+#include "backend/trig_kernel.hpp"
 #include "reduction.hpp"
 
-#include <array>
 #include <cmath>
 
 namespace radix::elementary {
 namespace {
 
+namespace math = backend::math;
+using Pair = math::Split<double>;
 constexpr double pi = constants::pi<double>;
-constexpr double half_pi = pi / 2;
-
-template<int Offset>
-constexpr auto coefficients() {
-    std::array<double, 10> c{};
-    c[0] = 1;
-    for (int i = 1; i < 10; ++i) {
-        const int n = 2 * i + Offset;
-        c[i] = -c[i - 1] / (n * (n - 1));
-    }
-    return c;
-}
-
-// On [-pi/4, pi/4] use even polynomials in x with a leading factor x for sine.
-template<bool Sine>
-double series(double x) noexcept {
-    constexpr auto c = coefficients<Sine ? 1 : 0>();
-    const double z = x * x;
-    double p = c.back();
-    for (int i = 8; i >= 1; --i) p = c[i] + z * p;
-    if constexpr (Sine) {
-        return x + (x * z) * p;
-    } else {
-        return 1 + z * p;
-    }
-}
+constexpr double half_pi = math::half_pi;
+constexpr double nan_value = constants::quiet_nan<double>;
+constexpr double inf = constants::infinity<double>;
 
 template<bool Cosine>
 double circular(double x) noexcept {
-    if (!std::isfinite(x)) return constants::quiet_nan<double>;
-    if (x == 0) return Cosine ? 1.0 : x;
+    if (!(std::abs(x) < inf)) return nan_value;
+    if (std::abs(x) < 0x1p-27) return Cosine ? 1.0 : x;
     const auto [q, r] = detail::reduce_angle(std::abs(x));
     const unsigned phase = (q + static_cast<unsigned>(Cosine)) & 3u;
-    const double v = (phase & 1u) ? series<false>(r) : series<true>(r);
+    const auto z = math::multiply(r, r);
+    const double v = (phase & 1u) ? math::cosine(z).hi : math::sine(r, z).hi;
     const bool negative = (phase >= 2) != (!Cosine && x < 0);
     return negative ? -v : v;
 }
 
-// atan(t) on [0,1]. The addition formula around pi/4 reduces the
-// series argument to |z| <= sqrt(2)-1.
-double atan_unit(double t) noexcept {
-    constexpr auto reciprocals = [] {
-        std::array<double, 22> a{};
-        for (int i = 0; i < 22; ++i) a[i] = 1.0 / (2 * i + 1);
-        return a;
-    }();
-    const bool shift = t > constants::sqrt2<double> - 1;
-    const double z = shift ? (t - 1) / (t + 1) : t;
-    const double u = z * z;
-    double p = reciprocals.back();
-    for (int i = 20; i >= 1; --i) p = reciprocals[i] - u * p;
-    const double a = z - (z * u) * p;
-    return shift ? pi / 4 + a : a;
+using math::offset;
+
+// atan(n/d) for 0 <= n < d. Above tan(pi/8), reduce around pi/4
+// directly from n and d so the leading quotient is never rounded twice.
+Pair atan_unit(double n, double d) noexcept {
+    if (d == inf || n < 0x1p-30 * d) return {n / d, 0};
+    if (d > 0x1p970) { n *= 0x1p-600; d *= 0x1p-600; }
+    if (d < 0x1p-900) { n *= 0x1p600; d *= 0x1p600; }
+    const bool shift = n > (constants::sqrt2<double> - 1) * d;
+    const Pair x = shift ? math::quotient(math::sum(n, -d), math::sum(n, d))
+                         : (d == 1 ? Pair{n, 0} : math::quotient(Pair{n, 0}, Pair{d, 0}));
+    const auto a = math::atan_small(x);
+    return shift ? offset(0.5, a) : a;
 }
 
 double angle(double y, double x) noexcept {
-    if (std::isnan(x) || std::isnan(y)) return constants::quiet_nan<double>;
+    if (std::isnan(x) || std::isnan(y)) return nan_value;
     if (y == 0) return std::copysign(std::signbit(x) ? pi : 0.0, y);
     if (x == 0) return std::copysign(half_pi, y);
     const double ax = std::abs(x), ay = std::abs(y);
-    double a;
-    if (ax == ay) a = pi / 4;  // Includes pairs of infinities.
-    else if (ay < ax) a = atan_unit(ay / ax);
-    else a = half_pi - atan_unit(ax / ay);
-    if (x < 0) a = pi - a;
-    return std::copysign(a, y);
+    Pair a;
+    if (ax == ay) a = {pi / 4, math::half_pi_low / 2};  // Includes infinities.
+    else if (ay < ax) a = atan_unit(ay, ax);
+    else {
+        const auto t = atan_unit(ax, ay);
+        a = offset(1, Pair{-t.hi, -t.lo});
+    }
+    if (x < 0) a = offset(2, Pair{-a.hi, -a.lo});
+    return std::copysign(a.hi, y);
 }
 
-double complementary_side(double x) noexcept {
-    // Factoring keeps precision close to |x| = 1.
-    return elementary::sqrt((1.0 - x) * (1.0 + x));
+template<bool Acos>
+double inverse(double x) noexcept {
+    const double ax = std::abs(x);
+    if (!(ax <= 1)) return nan_value;
+    if (ax == 1) return Acos ? (x < 0 ? pi : 0) : std::copysign(half_pi, x);
+    if (ax <= 0.5) {
+        const auto a = math::asin_small(Pair{ax, 0});
+        if constexpr (!Acos) return std::copysign(a.hi, x);
+        return offset(1, x < 0 ? a : Pair{-a.hi, -a.lo}).hi;
+    }
+    // 1-|x| is exact here. Carry the square root residual into the
+    // half-angle series, especially for acos near its zero at +1.
+    const double t = (1 - ax) * 0.5;
+    const double s = elementary::sqrt(t);
+    const auto a = math::asin_small(math::corrected_root(t, s));
+    const Pair minus_twice{-2 * a.hi, -2 * a.lo};
+    if constexpr (Acos) return x < 0 ? offset(2, minus_twice).hi : 2 * a.hi;
+    return std::copysign(offset(1, minus_twice).hi, x);
 }
 
 }  // namespace
@@ -90,35 +85,33 @@ template<Real T> T cos(T x) noexcept { return static_cast<T>(circular<true>(x));
 
 template<Real T>
 T tan(T x) noexcept {
-    if (!std::isfinite(x)) return constants::quiet_nan<T>;
-    if (x == 0) return x;
+    if (!(std::abs(x) < inf)) return constants::quiet_nan<T>;
+    if (std::abs(x) < 0x1p-27) return x;
     const auto [q, r] = detail::reduce_angle(std::abs(static_cast<double>(x)));
-    const double s = series<true>(r), c = series<false>(r);
-    const double t = (q & 1u) ? -c / s : s / c;
+    const auto z = math::multiply(r, r);
+    const auto s = math::sine(r, z), c = math::cosine(z);
+    const double t = (q & 1u) ? -math::quotient(c, s).hi : math::quotient(s, c).hi;
     return static_cast<T>(x < 0 ? -t : t);
 }
 
 template<Real T> T atan2(T y, T x) noexcept { return static_cast<T>(angle(y, x)); }
-template<Real T> T atan(T x) noexcept { return static_cast<T>(angle(x, 1)); }
-
 template<Real T>
-T asin(T x) noexcept {
-    if (std::abs(x) > 1) return constants::quiet_nan<T>;
-    return static_cast<T>(angle(x, complementary_side(x)));
+T atan(T x) noexcept {
+    const double a = std::abs(static_cast<double>(x));
+    if (!(a >= 0x1p-27)) return x;  // Includes NaN and signed zero.
+    if (a <= 1) return static_cast<T>(std::copysign(atan_unit(a, 1).hi, x));
+    const auto t = atan_unit(1, a);
+    return static_cast<T>(std::copysign(offset(1, Pair{-t.hi, -t.lo}).hi, x));
 }
+template<Real T> T asin(T x) noexcept { return static_cast<T>(inverse<false>(x)); }
+template<Real T> T acos(T x) noexcept { return static_cast<T>(inverse<true>(x)); }
 
-template<Real T>
-T acos(T x) noexcept {
-    if (std::abs(x) > 1) return constants::quiet_nan<T>;
-    return static_cast<T>(angle(complementary_side(x), x));
-}
-
-RADIX_UNARY(sin);
-RADIX_UNARY(cos);
-RADIX_UNARY(tan);
-RADIX_UNARY(asin);
-RADIX_UNARY(acos);
-RADIX_UNARY(atan);
-RADIX_BINARY(atan2);
+RADIX_SIMD_UNARY(sin);
+RADIX_SIMD_UNARY(cos);
+RADIX_SIMD_UNARY(tan);
+RADIX_SIMD_UNARY(asin);
+RADIX_SIMD_UNARY(acos);
+RADIX_SIMD_UNARY(atan);
+RADIX_SIMD_BINARY(atan2);
 
 }  // namespace radix::elementary

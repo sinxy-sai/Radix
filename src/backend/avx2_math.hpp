@@ -1,0 +1,221 @@
+#pragma once
+
+#include "dispatch.hpp"
+#include "exp_coefficients.hpp"
+#include "log_kernel.hpp"
+#include "trig_kernel.hpp"
+
+#include <immintrin.h>
+
+namespace radix::backend::avx2 {
+
+// A four-lane value lets the compensated kernels keep exactly the same
+// operations, including scalar constants, for both input precisions.
+struct D4 {
+    __m256d v;
+    D4() = default;
+    D4(__m256d x) noexcept : v(x) {}
+    D4(double x) noexcept : v(_mm256_set1_pd(x)) {}
+    friend D4 operator+(const D4& x, const D4& y) noexcept { return _mm256_add_pd(x.v, y.v); }
+    friend D4 operator-(const D4& x, const D4& y) noexcept { return _mm256_sub_pd(x.v, y.v); }
+    friend D4 operator*(const D4& x, const D4& y) noexcept { return _mm256_mul_pd(x.v, y.v); }
+    friend D4 operator/(const D4& x, const D4& y) noexcept { return _mm256_div_pd(x.v, y.v); }
+};
+
+inline D4 select(__m256d mask, const D4& yes, const D4& no) noexcept {
+    return _mm256_blendv_pd(no.v, yes.v, mask);
+}
+
+inline __m256d magnitude(const D4& x) noexcept {
+    return _mm256_andnot_pd(_mm256_set1_pd(-0.0), x.v);
+}
+
+inline bool all(__m256d mask) noexcept { return _mm256_movemask_pd(mask) == 15; }
+
+inline D4 gather(const double* table, __m128i i) noexcept {
+    return _mm256_i32gather_pd(table, i, 8);
+}
+
+// The exponent bits become the low bits of a double in [2^52, 2^52+2048).
+// Subtract the bias and 2^52 to convert all four exponents exactly.
+inline math::Split<D4> log_positive(const D4& x) noexcept {
+    const auto bits = _mm256_castpd_si256(x.v);
+    const auto exponents = _mm256_srli_epi64(bits, 52);
+    const auto encoded = _mm256_or_si256(exponents, _mm256_set1_epi64x(0x4330000000000000LL));
+    const D4 k = D4{_mm256_castsi256_pd(encoded)} - (0x1p52 + 1023);
+    const auto fraction = _mm256_and_si256(bits, _mm256_set1_epi64x(0xfffffffffffffLL));
+    const D4 m = _mm256_castsi256_pd(_mm256_or_si256(fraction, _mm256_set1_epi64x(0x3ff0000000000000LL)));
+    const auto i = _mm256_cvttpd_epi32(((m - 1.) * 64. + 0.5).v);
+    const D4 c = 1. + D4{_mm256_cvtepi32_pd(i)} * 0x1p-6;
+    return math::log_kernel(k, m, c, gather(tables::inverse, i),
+                            gather(tables::log_hi, i), gather(tables::log_lo, i));
+}
+
+template<Op Kernel>
+bool logarithmic(const D4& x, const D4& y, D4& result) noexcept {
+    math::Split<D4> u{x, 0.0};
+    if constexpr (Kernel == Op::log1p) u = math::sum(D4{1.0}, x);
+    const auto valid = _mm256_and_pd(_mm256_cmp_pd(u.hi.v, _mm256_set1_pd(0x1p-1022), _CMP_GE_OQ),
+                                     _mm256_cmp_pd(u.hi.v, _mm256_set1_pd(constants::infinity<double>), _CMP_LT_OQ));
+    if (!all(valid)) return false;
+    if constexpr (Kernel == Op::pow) {
+        // Common broadcast exponents can skip both table lookups.
+        if (all(_mm256_cmp_pd(y.v, _mm256_permute4x64_pd(y.v, 0), _CMP_EQ_OQ))) {
+            const double e = _mm_cvtsd_f64(_mm256_castpd256_pd128(y.v));
+            if (e == 2.) { result = x * x; return true; }
+            if (e == 0.5) { result = _mm256_sqrt_pd(x.v); return true; }
+            if (e == -1.) { result = 1. / x; return true; }
+            if (e == 1.) { result = x; return true; }
+            if (e == 0.) { result = 1.; return true; }
+        }
+    }
+    const auto l = log_positive(u.hi);
+    if constexpr (Kernel == Op::log) result = l.hi;
+    if constexpr (Kernel == Op::log2)
+        result = math::multiply(l, {exp_constants::inv_ln2, 0x1.777d0ffda0d24p-56}).hi;
+    if constexpr (Kernel == Op::log10)
+        result = math::multiply(l, {0x1.bcb7b1526e50ep-2, 0x1.95355baaafad3p-57}).hi;
+    if constexpr (Kernel == Op::log1p) {
+        const auto zero = _mm256_cmp_pd(x.v, _mm256_setzero_pd(), _CMP_EQ_OQ);
+        result = select(zero, x, l.hi + (l.lo + u.lo / u.hi));
+    }
+    if constexpr (Kernel == Op::pow) {
+        // Mixed groups with special exponents and the overflow/gradual
+        // underflow boundaries use the scalar rules.
+        if (!all(_mm256_cmp_pd(magnitude(y), _mm256_set1_pd(0x1p64), _CMP_LT_OQ))) return false;
+        const auto simple = _mm256_or_pd(
+            _mm256_cmp_pd(magnitude(y), _mm256_set1_pd(1.), _CMP_EQ_OQ),
+            _mm256_or_pd(_mm256_cmp_pd(y.v, _mm256_set1_pd(0.5), _CMP_EQ_OQ),
+                         _mm256_cmp_pd(y.v, _mm256_set1_pd(2.), _CMP_EQ_OQ)));
+        if (_mm256_movemask_pd(simple)) return false;
+        const auto p = math::multiply(l, {y, 0.});
+        if (!all(_mm256_cmp_pd(magnitude(p.hi), _mm256_set1_pd(700.), _CMP_LE_OQ))) return false;
+        const D4 step = p.hi * (32 * exp_constants::inv_ln2);
+        const auto half = _mm256_or_pd(_mm256_and_pd(step.v, _mm256_set1_pd(-0.0)), _mm256_set1_pd(0.5));
+        const auto n = _mm256_cvttpd_epi32((step + half).v);
+        const auto i = _mm_and_si128(n, _mm_set1_epi32(31));
+        const auto k = _mm_add_epi32(_mm_srai_epi32(n, 5), _mm_set1_epi32(1023));
+        const D4 scale = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_cvtepi32_epi64(k), 52));
+        result = scale * math::pow_kernel(p, D4{_mm256_cvtepi32_pd(n)},
+                                           gather(tables::exp_hi, i), gather(tables::exp_lo, i));
+    }
+    return true;
+}
+
+template<Op Kernel>
+bool circular(const D4& x, D4& result) noexcept {
+    const D4 ax = magnitude(x);
+    if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(0x1p20), _CMP_LT_OQ))) return false;
+    const auto direct = _mm256_cmp_pd(ax.v, _mm256_set1_pd(math::half_pi / 2), _CMP_LE_OQ);
+    const auto n = _mm256_cvttpd_epi32(select(direct, 0., ax * math::two_over_pi + 0.5).v);
+    const auto r = math::subtract_quadrants(ax, D4{_mm256_cvtepi32_pd(n)});
+    if (!all(_mm256_or_pd(direct, _mm256_cmp_pd(magnitude(r.hi), _mm256_set1_pd(0x1p-27), _CMP_GE_OQ))))
+        return false;  // Need fixed-point reduction.
+    const auto z = math::multiply(r, r);
+    const auto s = math::sine(r, z), c = math::cosine(z);
+    const auto phase = _mm256_cvtepi32_epi64(_mm_add_epi32(n, _mm_set1_epi32(Kernel == Op::cos)));
+    const auto swap = _mm256_castsi256_pd(_mm256_slli_epi64(phase, 63));
+    auto sign = _mm256_castsi256_pd(_mm256_slli_epi64(phase, 62));
+    if constexpr (Kernel == Op::tan) {
+        const math::Split<D4> a{select(swap, c.hi, s.hi), select(swap, c.lo, s.lo)};
+        const math::Split<D4> b{select(swap, s.hi, c.hi), select(swap, s.lo, c.lo)};
+        result = math::quotient(a, b).hi;
+        sign = swap;
+    } else {
+        result = select(swap, c.hi, s.hi);
+    }
+    if constexpr (Kernel != Op::cos) sign = _mm256_xor_pd(sign, x.v);
+    result = _mm256_xor_pd(result.v, _mm256_and_pd(sign, _mm256_set1_pd(-0.0)));
+    return true;
+}
+
+using Pair = math::Split<D4>;
+
+inline Pair choose(__m256d mask, const Pair& yes, const Pair& no) noexcept {
+    return {select(mask, yes.hi, no.hi), select(mask, yes.lo, no.lo)};
+}
+
+inline Pair negate(const Pair& t) noexcept { return {0. - t.hi, 0. - t.lo}; }
+
+inline D4 copy_sign(const D4& value, const D4& x) noexcept {
+    return _mm256_or_pd(magnitude(value), _mm256_and_pd(x.v, _mm256_set1_pd(-0.0)));
+}
+
+template<Op Kernel>
+bool inverse(const D4& x, D4& result) noexcept {
+    const D4 ax = magnitude(x);
+    if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(1.), _CMP_LT_OQ))) return false;
+    const auto small = _mm256_cmp_pd(ax.v, _mm256_set1_pd(0.5), _CMP_LE_OQ);
+    const D4 t = (1. - ax) * 0.5;
+    const auto root = math::corrected_root(t, D4{_mm256_sqrt_pd(t.v)});
+    const auto a = math::asin_small(choose(small, {ax, 0.}, root));
+    const Pair minus_twice{-2. * a.hi, -2. * a.lo};
+    if constexpr (Kernel == Op::acos) {
+        const auto near_zero = math::offset(1, choose(x.v, a, negate(a)));
+        const auto outer = select(x.v, math::offset(2, minus_twice).hi, 2. * a.hi);
+        result = select(small, near_zero.hi, outer);
+    } else {
+        result = copy_sign(select(small, a.hi, math::offset(1, minus_twice).hi), x);
+    }
+    return true;
+}
+
+inline bool angle(const D4& y, const D4& x, D4& result) noexcept {
+    const D4 ax = magnitude(x), ay = magnitude(y);
+    const auto swap = _mm256_cmp_pd(ay.v, ax.v, _CMP_GT_OQ);
+    const D4 n = select(swap, ax, ay), d = select(swap, ay, ax);
+    // Zero axes, extreme ratios and nonfinite operands require the scalar
+    // sign and exponent rules. This also bounds the Dekker intermediates.
+    if (!all(_mm256_and_pd(_mm256_cmp_pd(d.v, _mm256_set1_pd(0x1p970), _CMP_LE_OQ),
+                           _mm256_cmp_pd(d.v, _mm256_set1_pd(0x1p-900), _CMP_GE_OQ))) ||
+        !all(_mm256_cmp_pd(n.v, (0x1p-30 * d).v, _CMP_GE_OQ))) return false;
+    const auto shift = _mm256_cmp_pd(n.v, ((constants::sqrt2<double> - 1) * d).v, _CMP_GT_OQ);
+    const auto a = choose(shift, math::sum(n, 0. - d), {n, 0.});
+    const auto b = choose(shift, math::sum(n, d), {d, 0.});
+    const auto t = math::atan_small(math::quotient(a, b));
+    const auto unit = choose(shift, math::offset(0.5, t), t);
+    const auto acute = choose(swap, math::offset(1, negate(unit)), unit);
+    result = copy_sign(select(x.v, math::offset(2, negate(acute)).hi, acute.hi), y);
+    return true;
+}
+
+template<Real T>
+D4 load_group(VectorView<T> a, std::size_t i) noexcept {
+    if (a.size() == 1) return static_cast<double>(a[0]);
+    if constexpr (std::same_as<T, float>) return _mm256_cvtps_pd(_mm_loadu_ps(a.data() + i));
+    else return _mm256_loadu_pd(a.data() + i);
+}
+
+template<Op Kernel, Real T>
+std::size_t math_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out,
+                        Unary<T> unary, Binary<T> binary) noexcept {
+    constexpr bool two_inputs = Kernel == Op::pow || Kernel == Op::atan2;
+    const auto end = out.size() / 4 * 4;
+    for (std::size_t i = 0; i < end; i += 4) {
+        D4 x = load_group(a, i), y = 0., result;
+        if constexpr (two_inputs) y = load_group(b, i);
+        bool complete;
+        if constexpr (Kernel == Op::sin || Kernel == Op::cos || Kernel == Op::tan)
+            complete = circular<Kernel>(x, result);
+        else if constexpr (Kernel == Op::asin || Kernel == Op::acos)
+            complete = inverse<Kernel>(x, result);
+        else if constexpr (Kernel == Op::atan || Kernel == Op::atan2)
+            complete = angle(x, Kernel == Op::atan ? D4{1.} : y, result);
+        else
+            complete = logarithmic<Kernel>(x, y, result);
+        if (!complete) {
+            for (std::size_t j = i; j < i + 4; ++j) {
+                if constexpr (two_inputs)
+                    out[j] = binary(a[a.size() == 1 ? 0 : j], b[b.size() == 1 ? 0 : j]);
+                else out[j] = unary(a[j]);
+            }
+        } else if constexpr (std::same_as<T, float>) {
+            _mm_storeu_ps(out.data() + i, _mm256_cvtpd_ps(result.v));
+        } else {
+            _mm256_storeu_pd(out.data() + i, result.v);
+        }
+    }
+    return end;
+}
+
+}  // namespace radix::backend::avx2

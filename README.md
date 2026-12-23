@@ -2,9 +2,9 @@
 
 Radix 是用 C++20 实现的底层数学库。Python 通过 pybind11 调用同一套标量和数组内核，NumPy 负责输入转换、形状广播与结果视图。
 
-**0.4.0.dev0 为开发版。** 在 v0.3.0 的 26 个实数函数上新增任意精度整数、二进制定点数和自动选择的 AVX2 数组后端。
+**0.4.0.dev1 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。本轮改进了双精度三角函数的精度、对数与幂的计算速度，AVX2 数组内核已覆盖 25 个运算。
 
-[与 C++ 标准库对比](docs/comparison.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
+[优化前后与 C++ 标准库对比](docs/comparison-0.4.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
 
 ## 运算范围
 
@@ -76,7 +76,7 @@ print(gain.rescale(8).raw)         # 384
 
 ### SIMD 后端
 
-通过 `radix.core.backend` 或 C++ 的 `radix::backend::name()` 查看可用的数组后端。支持 AVX2 的 x86-64 机器会自动使用 12 个向量化内核。其他架构、未覆盖的函数及数组尾部使用标量路径。启动进程前设置 `RADIX_DISABLE_SIMD=1` 可强制使用标量。构建时指定 `-DRADIX_ENABLE_SIMD=OFF` 可完全排除 AVX2 源文件。
+通过 `radix.core.backend` 或 C++ 的 `radix::backend::name()` 查看可用的数组后端。支持 AVX2 的 x86-64 构建可对除 `fmod` 外的 25 个浮点运算使用向量内核。特殊输入所在的分组、数组尾部和其他架构使用标量路径。启动进程前设置 `RADIX_DISABLE_SIMD=1` 可强制使用标量。构建时指定 `-DRADIX_ENABLE_SIMD=OFF` 可完全排除 AVX2 源文件。
 
 ## 独立构建 C++
 
@@ -114,6 +114,7 @@ int main() {
 
 ```powershell
 .\.venv\Scripts\python.exe accuracy/check.py --json build/reports/accuracy.json
+.\.venv\Scripts\python.exe -m benchmarks.compare --native build/native/benchmarks/Release/radix_compare.exe --json build/reports/compare.json
 .\.venv\Scripts\python.exe benchmarks/run.py --native build/native/benchmarks/Release/radix_bench.exe --json build/reports/benchmark.json
 ```
 
