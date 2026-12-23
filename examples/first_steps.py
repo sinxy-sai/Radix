@@ -2,31 +2,25 @@
 
 import numpy as np
 
-from radix import __version__, core, elementary, linalg, signal
+from radix import __version__, arithmetic, core, elementary
 
 
 def main():
     print(f"Radix {__version__}")
-    data = core.zeros(3, np.float32)
-    data[:] = [1, 4, 9]
-    print("aligned       ", data.ctypes.data % core.alignment == 0)
-    print("precision     ", core.finfo(data.dtype).digits)
-    print("pi (float32)  ", core.constants(data.dtype).pi)
-    print("sqrt(2)       ", elementary.sqrt(2))
-    print("sqrt(float32) ", elementary.sqrt(data))
-    x, ones = [1e16, 1, -1e16], [1, 1, 1]
-    print("sum           ", linalg.sum(x))
-    print("dot           ", linalg.dot(x, ones))
-    print("matmul        ", linalg.matmul([x], [[1], [1], [1]])[0, 0])
-    print("correlation   ", signal.correlate2d([x], [ones])[0, 1])
-    print("norm          ", linalg.norm([3, 4]))
-
-    image = [[110, 165, 165], [110, 110, 175], [110, 110, 110]]
-    edges = [[0, -1, 0], [-1, 4, -1], [0, -1, 0]]
-    print("edge response ", signal.correlate2d(image, edges)[1, 1])
-    spectrum = signal.fft([1, 2, 3, 4])
-    print("fft           ", spectrum)
-    print("ifft (real)   ", signal.ifft(spectrum).real)
+    data = core.zeros((2, 3), np.float32)
+    data[:] = [[1, 4, 9], [16, 25, 36]]
+    print("aligned      ", data.ctypes.data % core.alignment == 0)
+    print("precision    ", core.finfo(data.dtype).digits)
+    roots = elementary.sqrt(data)
+    print("roots        ", roots)
+    print("broadcast    ", arithmetic.add(roots, np.array([1, 2, 3], np.float32)))
+    print("round        ", arithmetic.round([-1.5, -0.5, 0.5, 1.5]))
+    print("remainder    ", arithmetic.fmod(-7, 3))
+    print("pow          ", elementary.pow([-2, 2, 3], 3))
+    print("log2         ", elementary.log2([0.5, 1, 2, 4]))
+    print("near zero    ", elementary.expm1(elementary.log1p(1e-20)))
+    print("sin(pi/2)    ", elementary.sin(core.constants().pi / 2))
+    print("atan2        ", elementary.atan2(1, -1))
 
 
 if __name__ == "__main__":

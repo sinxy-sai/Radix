@@ -1,45 +1,31 @@
-# Radix 0.2 架构
+# Radix 0.3 架构与算法
 
-Radix 按数学领域划分公共接口，按执行策略组织可复用内核。C++ 是运算和数值规则的唯一实现。Python 负责输入转换、模块组织和结果生命周期。测试依赖与运行时依赖分开安装。
-
-## 依赖方向
+## 依赖关系
 
 ```text
-Python API                   C++ 应用
-    │                           │
-pybind11                       │
-    └─────────────┬─────────────┘
-                  │
-        ┌─────────┴────────────┐
-        │                      │
-      linalg ──► elementary   signal
-        │            │         │
-        └────────────┴────┬────┘
-                         core
+Python API → pybind11 ─┐
+                       ├── arithmetic ──┐
+C++ 应用 ──────────────┤                ├── core
+                       └── elementary ──┘
 ```
 
-| CMake 目标 | 代码位置 | 责任 |
+| 目标 | 接口与实现 | 职责 |
 | --- | --- | --- |
-| `radix::core` | [公共接口](../include/radix/core) · [编译实现](../src/core) | 类型、数值特征、常量、内存与缓冲区、矩阵、错误分类 |
-| `radix::elementary` | [elementary](../src/elementary) | 标量和批量初等函数，当前为逐位开方 |
-| `radix::linalg` | [linalg](../src/linalg) | 向量归约、矩阵乘法，范数复用初等函数的平方根 |
-| `radix::signal` | [signal](../src/signal) | 基 2 FFT 和二维互相关 |
-| `radix::radix` | [radix.hpp](../include/radix/radix.hpp) | 聚合以上接口与链接依赖 |
+| `radix::core` | [core.hpp](../include/radix/core.hpp) · [src/core](../src/core) | 类型、常量、内存、缓冲区、矩阵存储与错误分类 |
+| `radix::arithmetic` | [arithmetic.hpp](../include/radix/arithmetic.hpp) · [src/arithmetic](../src/arithmetic) | 浮点四则运算、绝对值、取整、余数 |
+| `radix::elementary` | [elementary.hpp](../include/radix/elementary.hpp) · [src/elementary](../src/elementary) | 自研开方、幂、指数、对数、三角和反三角内核 |
+| `radix::radix` | [radix.hpp](../include/radix/radix.hpp) | 聚合公共接口及链接依赖 |
 
-[标量后端](../src/backend/scalar/reduction.hpp) 是内部实现，供线性代数和二维互相关共享。`elementary` 表示数学领域，`scalar` 表示 CPU 标量执行方式。后续若出现向量化内核，可将具体 CPU 指令及运行时选择留在 `src/backend`，公共函数签名与 Python 接口不必跟随硬件变化。当前版本仅有可移植的标量实现，编译器可自行优化。
+两个运算模块独立链接 Core，共享内部的[标量逐元素后端](../src/backend/scalar/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
 
-## Core 的职责
+批量计算在 C++ 中遍历连续内存，逐元素调用对应的标量内核。后端不依赖 Python，不包含专用 SIMD 指令。未来新增算法时，先规定标量的定义域和精度，再实现两种精度的批量入口、绑定、独立参考检查和基准用例。
 
-独立使用时引入 [radix/core.hpp](../include/radix/core.hpp) 并链接 `radix::core`。模板和编译期常量放在公共头文件中，分配、释放和尺寸检查编译到静态库。Core 只依赖 C++20 标准库。
+## Core 与存储
 
-| 接口 | 使用约定 | 当前使用者 |
-| --- | --- | --- |
-| [types](../include/radix/core/types.hpp) | `Real` 限定两种实数精度，`Scalar` 还支持对应的复数，`VectorView` 借用连续数据 | 所有算法签名 |
-| [traits](../include/radix/core/traits.hpp) | `NumericTraits<T>` 描述位宽、有效位数、数值边界、累加类型和乘积残差策略 | 开方迭代次数、标量累加器 |
-| [constants](../include/radix/core/constants.hpp) | 按精度提供 π、2π、e、ln 2、√2、无穷大和 NaN，来源为标准库 | FFT 角步长、开方与范数特殊值 |
-| [memory](../include/radix/core/memory.hpp) | 分配与释放配对，在行列乘积及字节数乘法前检查 `PTRDIFF_MAX` 限制 | 缓冲区、矩阵、绑定层 |
-| [buffer](../include/radix/core/buffer.hpp) | `Buffer<T>` 管理固定长度的连续存储，按长度构造时清零，按视图构造时复制 | 批量开方、FFT 结果和旋转因子、[Matrix](../include/radix/core/matrix.hpp) |
-| [error](../include/radix/core/error.hpp) | 按形状错误和尺寸溢出分类，保留标准异常基类 | 原生调用与 Python 绑定 |
+- [types](../include/radix/core/types.hpp) 中的 `Real` 限定 IEEE 754 binary32 和 binary64。`Scalar` 还支持对应的两种复数存储。[traits](../include/radix/core/traits.hpp) 提供位宽、有效位数、边界和累加类型。[constants](../include/radix/core/constants.hpp) 从 C++20 标准库取得指定精度的 π、2π、e、ln 2、√2、无穷大和 NaN。
+- [memory](../include/radix/core/memory.hpp) 在乘法前检查元素总数与字节数，确保不超过 `PTRDIFF_MAX`。非空分配的首地址按 64 字节对齐。切片、矩阵各行和外部输入只需满足元素的自然对齐。
+- [Buffer](../include/radix/core/buffer.hpp) 固定长度，按长度构造时清零，按视图构造时复制。复制会创建独立存储，移动后源缓冲区为空。`span()` 在左值上创建可写或只读的借用视图。借用方须保证存储在使用期间有效。
+- [Matrix](../include/radix/core/matrix.hpp) 在缓冲区上提供行主序二维存储和只读视图。三参数视图要求元素数恰好匹配形状，四参数视图用元素数表示行步长，允许行尾填充。移动后的源矩阵形状为 `0×0`。下标访问不检查边界。
 
 ```cpp
 #include <radix/core.hpp>
@@ -47,63 +33,68 @@ pybind11                       │
 int main() {
     radix::Buffer<double> samples(8);
     samples[0] = radix::constants::pi<double>;
-    auto first = samples.span().first(4);  // 借用，可写
-    radix::Buffer<double> copy(first);     // 独立存储
+    auto first = samples.span().first(4);
+    radix::Buffer<double> copy(first);
     first[0] = 0;
     return radix::memory::is_aligned(copy.data()) && copy[0] != 0 ? 0 : 1;
 }
 ```
 
-非空 `Buffer` 的首地址对齐到 `radix::memory::alignment`（64 字节）。矩阵的每行、切片和借用的外部数组只要求元素的自然对齐。复制缓冲区或矩阵会深拷贝，移动后源缓冲区为空，源矩阵形状为 `0×0`。视图不延长 C++ 对象的生命周期，销毁或替换原分配会使已有视图失效。空缓冲区不分配存储，禁止解引用。
-
-Python 的 [radix.core](../python/radix/core.py) 提供 `zeros`、`finfo` 和 `constants`。后两者默认使用双精度，显式请求单精度时先在 C++ 端按单精度取值，再用 Python 浮点数表示。非空的 `zeros` 与算法数组结果都由原生缓冲区持有，`array.ctypes.data % core.alignment == 0` 可检查起始地址。切片仍可交给标量内核使用。
-
-| 情形 | C++ 异常 | Python 异常 |
+| 失败原因 | C++ | Python |
 | --- | --- | --- |
-| 维数、步长、矩阵形状、互相关核尺寸或 FFT 长度不合法 | `radix::ShapeError`，继承 `std::invalid_argument` | `core.ShapeError`，继承 `ValueError` |
+| 形状、步长或长度不兼容 | `radix::ShapeError`，继承 `std::invalid_argument` | `core.ShapeError`，继承 `ValueError` |
 | 元素数或字节数超出可表示范围 | `radix::SizeOverflowError`，继承 `std::length_error` | `core.SizeOverflowError`，继承 `OverflowError` |
-| 大小合法但分配失败 | `std::bad_alloc` | `MemoryError` |
+| 分配失败 | `std::bad_alloc` | `MemoryError` |
 
-## 视图与输入转换
+## Python 数组规则
 
-- `Real<T>` 约束为 IEEE 754 的 `float` 与 `double`，内核在各自的翻译单元显式实例化。`Complex<T>` 使用 `std::complex<T>`。调用以只读 span 为参数的模板时，可显式指定类型，例如 `radix::linalg::dot<double>(a, b)`。
-- `VectorView<T>` 为连续只读 span。`Matrix<T>` 持有行主序存储，`MatrixView<T>` 借用内存，调用方负责生命周期。`view()` 禁止在临时矩阵上调用。矩阵构造时检查尺寸溢出，元素访问不重复检查下标。
-- 三参数视图要求存储大小恰好等于行数乘列数。四参数视图允许行间有填充，`row_stride` 的单位是元素，且必须大于等于列数。暂不支持负步长或列间隔。
-- [Python 转换层](../python/radix/_arrays.py) 将列表、元组、NumPy 数组规范为对齐的 C 连续数组。已满足条件的输入借用原内存，非连续切片、非原生字节序和未对齐缓冲区会按需复制。
-- [绑定层](../bindings/python/arrays.hpp) 禁止 pybind11 隐式降精度。数组运算在释放 GIL 后执行，调用期间不要从其他线程修改输入。结果通过 capsule 持有 C++ 容器，切片在原始 Python 对象销毁后仍可使用。
+[转换层](../python/radix/_arrays.py) 处理类型和广播，[绑定层](../bindings/python/elementwise.hpp) 将标量或连续视图交给 C++。纯 Python 的 `int`、`bool`、`float` 走双精度标量路径。NumPy 标量和零维数组先按其格式计算，再转换为 Python `float`。
 
-```cpp
-// 每行有两个有效元素，第一行末尾的 99 是填充。
-const float storage[] = {1, 2, 99, 3, 4};
-const radix::MatrixView<float> a(storage, 2, 2, 3);
-auto result = radix::linalg::matmul(a, a);  // [[7,10],[15,22]]
-```
+| 输入组合 | 运算与数组返回精度 |
+| --- | --- |
+| 所有输入为 `float16` 或 `float32` | `float32` |
+| 含 `float64`、更宽实数、布尔或整数 | `float64` |
+| 含复数、字符串或对象数组 | 抛出 `TypeError` |
 
-| Python 输入 | 实数计算接口的输入和输出精度 | FFT 输出 |
-| --- | --- | --- |
-| `float16` 或 `float32` | `float32` | `complex64` |
-| `float64`、整数、布尔值 | `float64` | `complex128` |
-| `complex64`、`complex128` | 拒绝，避免静默丢弃虚部 | 分别保持对应复数精度 |
+整数和更宽的实数转为浮点时可能损失精度。向单精度数组传递 Python 数值标量会提升到双精度，需要保持单精度时可显式传入 `np.float32`。Core 的 `zeros` 仍支持两种复数格式。
 
-双输入运算只在两者都是不超过 32 位的实浮点数组时选单精度。Python 浮点数列表通常推断为双精度。NumPy 更宽的浮点类型会转换为双精度，大整数和更宽的数值可能损失精度。向量归约和标量开方返回 Python `float`，保留所选计算精度的舍入结果。
+已对齐的原生字节序 C 连续输入可借用原存储。单元素输入在 C++ 中重复读取。一般多维广播通过 NumPy 推导形状，必要时将广播视图或非连续切片复制成连续数组。数组运算期间释放 GIL，调用方应避免并发修改输入。返回值通过 capsule 持有原生存储，切片可以独立于原始 Python 对象继续使用。
 
-## 数值约定
+## 数值实现
 
-1. 开方先将有效数归约到 `[1,4)`，指数调整为偶数，再逐位生成 24 或 53 位有效数字，用整数余数确定最终舍入。`sqrt(-0)` 保留负号，负数返回 NaN。
-2. 求和、点积、矩阵乘法和互相关共享 Neumaier 补偿累加器。单精度乘数先提升为双精度并累加，最后转回单精度。双精度用 `std::fma(a,b,-product)` 补偿乘积的舍入残差。乘积溢出、下溢以及极端相消仍可能损失信息。不可开启会重排补偿表达式的 fast-math。
-3. 范数按最大绝对值缩放后再平方。含无穷大的向量返回正无穷大，其余含 NaN 的向量返回 NaN。
-4. 每个矩阵元素沿相同内维度顺序累加。按 32 列分块只改变访存方式。二维互相关以行优先顺序遍历核，复制边界。
-5. FFT 采用位反转与迭代蝶形，旋转因子用标准库正余弦函数计算。正变换不归一化，逆变换除以长度。只接受长度为正的 2 的幂。
+算法假定默认的最近舍入模式，保留次正规数和有符号零。C++ 使用基础算术、位操作与 `frexp`、`ldexp`、`copysign`、`fma` 等浮点原语。编译时关闭会重新排列补偿表达式的快速数学优化。
 
-## 新算法的接入顺序
+### 基础算术
 
-以未来的 `sin` 和 `cos` 为例，先在 `elementary.hpp` 规定输入、输出和特殊值，再在 `src/elementary/` 共享参数约减及逼近代码。把通用计算策略移入内部后端时，保留不依赖特定指令集的参考路径。每个新接口同时提供两种精度的实例化、数组绑定、独立参考验证和性能样本。
+[四则运算](../src/arithmetic/arithmetic.cpp) 使用原生浮点指令。`trunc` 根据指数清除小数位，`floor`、`ceil` 按方向修正，`round` 在半整数处远离零。`fmod` 对规格化的有效数做二进制长除，逐次倍增、消减并恢复符号，避免先求商导致溢出。余数与被除数同号。
 
-未来的基础算术、数值分析、统计、几何与优化模块在首个实际算法落地时增加。通过 CMake 目标表达依赖，避免核心类型反向引用高层算法。`src/` 内部头文件不参与安装。
+### 平方根、指数和对数
 
-## 构建验证
+- [sqrt](../src/elementary/sqrt.cpp) 将有效数归约到 `[1,4)`，再逐位生成 24 或 53 位有效数字，使用整数余数确定最终舍入。
+- [指数内核](../src/elementary/exponential.cpp) 将输入分解为 `k·ln 2 + r`，分段存储 ln 2 以减少抵消误差。用 16 次多项式求 `exp(r) - 1`，再恢复二进制指数。`expm1` 在零附近直接返回小量。
+- 对数将输入分为二进制指数和接近 1 的尾数 m，令 `t = (m-1)/(m+1)`，求奇次级数 `2(t + t³/3 + … + t²⁵/25)`。`log1p` 保留 `1+x` 舍入时丢失的低位。
+- `pow` 对正底数计算 `exp(y·log(x))`，在对数和乘积中保留高低两部分，并用融合乘加求乘法残差。有限负底数要求有限指数为整数，用奇偶性确定结果符号。零、无穷大、NaN 和常用指数有单独分支。
 
-[原生测试](../tests/cpp) 分别链接四个模块，以便发现缺失依赖。[外部示例](../examples/cpp) 通过安装后的 CMake 配置使用 Radix。在仓库根目录完成 README 的安装步骤后，可在 PowerShell 验证。
+### 三角和反三角
+
+[角度归约](../src/elementary/reduction.cpp) 将绝对值分解为 `n·π/2 + r`，保留象限和位于 `[-π/4, π/4]` 的余量。普通输入用分段的 π/2 消减。输入达到 2²⁰ 或消减后的余量小于 2⁻²⁷ 时，改用 1280 位 2/π 定点表和整数乘法。先在定点域计算到最近整数的距离，再转换为浮点，避免极小余量在相减时消失。
+
+[三角内核](../src/elementary/trigonometry.cpp) 在归约区间内按 Horner 法求正弦和余弦多项式，按象限交换函数并修正符号。正切只归约一次。`atan` 和 `atan2` 通过倒数与加角公式缩小参数范围，`asin` 和 `acos` 使用自研平方根计算 `√((1-x)(1+x))`，再调用同一个象限判断内核。除开方外的初等函数内部使用双精度，返回时转换为目标精度。
+
+### 特殊值
+
+| 输入 | 结果 |
+| --- | --- |
+| 非零有限数除以零 | 按符号返回无穷大 |
+| `0/0`、`fmod(x, 0)`、负数开方、负数实对数 | NaN |
+| `log(±0)`、`log1p(-1)` | 负无穷大 |
+| `pow(x, 0)`、`pow(1, y)` | 1，包括另一参数为 NaN 的情况 |
+| `atan2(±0, -0)` | ±π |
+| `sin(±∞)`、`cos(±∞)`、`tan(±∞)`、绝对值大于 1 的反正弦和反余弦 | NaN |
+
+## 安装验证
+
+[原生测试](../tests/cpp) 分别链接三个模块。[外部示例](../examples/cpp) 从已安装的 CMake 配置查找库。在仓库根目录完成 README 的安装步骤后，可在 PowerShell 中验证。
 
 ```powershell
 $prefix = (Resolve-Path build/native/install).Path
@@ -112,4 +103,4 @@ cmake --build build/consumer --config Release
 .\build\consumer\Release\radix_example.exe
 ```
 
-示例输出 `17 39`。不同编译器的构建请放在不同目录，旧版本的安装前缀也应与本版分开。
+示例输出 `2 3 4`。不同编译器或版本请使用不同的安装前缀。

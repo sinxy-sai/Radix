@@ -5,11 +5,65 @@
 #include <cmath>
 #include <cstdint>
 #include <random>
+#include <limits>
+
+namespace el = radix::elementary;
+
+template<radix::Real T>
+bool close(T actual, T expected) {
+    return actual == expected ||
+        std::abs(actual - expected) <= 6 * std::numeric_limits<T>::epsilon() * std::abs(expected);
+}
+
+template<radix::Real T>
+void test_functions() {
+    using L = std::numeric_limits<T>;
+    const T inf = L::infinity(), nan = L::quiet_NaN();
+    check(std::isnan(el::log(T{-1})) && el::log(T{0}) == -inf, "log domain");
+    check(el::exp(-inf) == 0 && el::exp(inf) == inf, "exp infinities");
+    check(el::log1p(-T{1}) == -inf && el::expm1(-inf) == -1, "shifted functions");
+    check(el::pow(nan, T{0}) == 1 && el::pow(T{1}, nan) == 1, "power identities");
+    check(std::isnan(el::pow(T{-2}, T{0.5})) && el::pow(-T{0}, T{-3}) == -inf, "power signs");
+    check(std::signbit(el::sin(-T{0})) && std::signbit(el::atan(-T{0})), "signed zero");
+    check(std::isnan(el::cos(inf)) && std::isnan(el::asin(T{2})), "trig domains");
+    check(el::atan2(-T{0}, -T{0}) == -std::atan2(T{0}, -T{0}), "atan2 signed quadrant");
+    const T x[] = {T{1}, T{2}, T{4}}, y[] = {T{-2}};
+    check(el::pow<T>(x, y)[2] == T{0.0625}, "broadcast pow");
+    check(el::log2<T>(x)[2] == 2 && el::log10(T{100}) == 2, "log bases");
+    check(el::exp2(T{-1}) == T{0.5}, "exp2");
+    // MPFR reference values. Some libm implementations lose the quadrant
+    // for large arguments when the compiler combines sin and cos.
+    const auto trig_case = [](T x, T s, T c, T t) {
+        check(close(el::sin(x), s), "large sine");
+        check(close(el::cos(x), c), "large cosine");
+        check(close(el::tan(x), t), "large tangent");
+    };
+    trig_case(T{1048576}, static_cast<T>(0x1.526ccb2fc8656p-2),
+              static_cast<T>(0x1.e33ada92fe2aep-1), static_cast<T>(0x1.6692e5779206fp-2));
+    if constexpr (std::same_as<T, float>)
+        trig_case(L::max(), -0x1.0b3366p-1f, 0x1.b4bf2cp-1f, -0x1.393d94p-1f);
+    else {
+        trig_case(L::max(), 0x1.452fc98b34e97p-8, -0x1.fffe62ecfab75p-1, -0x1.4530cfe729484p-8);
+        // This representable number is within 7e-19 radians of 29*pi/2.
+        trig_case(0x1.6c6cbc45dc8dep+5, 1., -0x1.6d61b58c99c43p-61, -0x1.66b9ebc4850c6p+60);
+    }
+    for (const T a : {T{0.125}, T{0.5}, T{1}, T{5}, T{100}}) {
+        check(close(el::sin(a), std::sin(a)), "sin reduction");
+        check(close(el::cos(-a), std::cos(-a)), "cos reduction");
+        check(close(el::tan(a), std::tan(a)), "tan reduction");
+        check(close(el::atan(a), std::atan(a)), "atan");
+        check(close(el::log(a), std::log(a)), "log");
+        if (a <= 1) {
+            check(close(el::asin(a), std::asin(a)), "asin");
+            check(close(el::acos(a), std::acos(a)), "acos");
+            check(close(el::exp(a), std::exp(a)), "exp");
+        }
+    }
+}
 
 template<radix::Real T, class UInt>
 void test_sqrt() {
     using Limits = std::numeric_limits<T>;
-    namespace el = radix::elementary;
     check(std::signbit(el::sqrt(-T{0})), "sqrt(-0)");
     check(std::isnan(el::sqrt(T{-1})), "sqrt(-1)");
     check(std::isnan(el::sqrt(Limits::quiet_NaN())), "sqrt(NaN)");
@@ -31,4 +85,6 @@ void test_sqrt() {
 int main() {
     test_sqrt<float, std::uint32_t>();
     test_sqrt<double, std::uint64_t>();
+    test_functions<float>();
+    test_functions<double>();
 }

@@ -4,8 +4,8 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "radix-math"
-version = "0.2.0"
-description = "C++20 elementary functions, linear algebra and signal processing with Python bindings"
+version = "0.3.0"
+description = "C++20 arithmetic and elementary functions with Python bindings"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

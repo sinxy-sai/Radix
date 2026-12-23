@@ -1,6 +1,7 @@
 #include <radix/elementary.hpp>
 #include <radix/core/constants.hpp>
 #include <radix/core/traits.hpp>
+#include "backend/scalar/elementwise.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -42,16 +43,6 @@ T sqrt(T x) noexcept {
     return std::ldexp(static_cast<T>(root), e / 2 - (p - 1));
 }
 
-template<Real T>
-Buffer<T> sqrt(VectorView<T> x) {
-    Buffer<T> out(x.size());
-    for (std::size_t i = 0; i < x.size(); ++i) out[i] = elementary::sqrt(x[i]);
-    return out;
-}
-
-template float sqrt(float) noexcept;
-template double sqrt(double) noexcept;
-template Buffer<float> sqrt(VectorView<float>);
-template Buffer<double> sqrt(VectorView<double>);
+RADIX_UNARY(sqrt);
 
 }  // namespace radix::elementary

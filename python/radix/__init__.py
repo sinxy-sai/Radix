@@ -1,6 +1,6 @@
-"""Modular C++20 numerical kernels with NumPy-compatible inputs."""
+"""C++20 storage, arithmetic and elementary functions for Python."""
 
 from ._core import __version__
-from . import core, elementary, linalg, signal
+from . import core, arithmetic, elementary
 
-__all__ = ["__version__", "core", "elementary", "linalg", "signal"]
+__all__ = ["__version__", "core", "arithmetic", "elementary"]

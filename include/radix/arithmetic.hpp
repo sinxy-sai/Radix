@@ -1,0 +1,31 @@
+#pragma once
+
+#include <radix/core/buffer.hpp>
+
+namespace radix::arithmetic {
+
+// round uses nearest with ties away from zero. fmod takes the sign of x.
+template<Real T> [[nodiscard]] T abs(T x) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> abs(VectorView<T> x);
+template<Real T> [[nodiscard]] T trunc(T x) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> trunc(VectorView<T> x);
+template<Real T> [[nodiscard]] T floor(T x) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> floor(VectorView<T> x);
+template<Real T> [[nodiscard]] T ceil(T x) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> ceil(VectorView<T> x);
+template<Real T> [[nodiscard]] T round(T x) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> round(VectorView<T> x);
+
+// Binary views must have equal lengths or one input of length one.
+template<Real T> [[nodiscard]] T add(T x, T y) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> add(VectorView<T> x, VectorView<T> y);
+template<Real T> [[nodiscard]] T subtract(T x, T y) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> subtract(VectorView<T> x, VectorView<T> y);
+template<Real T> [[nodiscard]] T multiply(T x, T y) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> multiply(VectorView<T> x, VectorView<T> y);
+template<Real T> [[nodiscard]] T divide(T x, T y) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> divide(VectorView<T> x, VectorView<T> y);
+template<Real T> [[nodiscard]] T fmod(T x, T y) noexcept;
+template<Real T> [[nodiscard]] Buffer<T> fmod(VectorView<T> x, VectorView<T> y);
+
+}  // namespace radix::arithmetic

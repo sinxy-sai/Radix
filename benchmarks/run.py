@@ -14,27 +14,47 @@ from functools import partial
 import numpy as np
 
 import radix
-from radix import core, elementary, linalg, signal
+from radix import arithmetic, core, elementary
 
 
 def python_cases(dtype):
-    n, side = 4096, 64
+    n = 4096
     i = np.arange(n)
-    a = ((i * 37) % 257 + 1).astype(dtype) / dtype(127)
-    b = ((i * 79) % 251 - 125).astype(dtype) / dtype(121)
-    z = a + 1j * b
-    image, right = a.reshape(side, side), b.reshape(side, side)
-    value = a[0] if dtype == np.float32 else float(a[0])
+    a = ((i * 37) % 257 + 1).astype(dtype) / dtype(257)
+    b = ((i * 79) % 251 - 125.5).astype(dtype) / dtype(64)
+    wide = b * dtype(4)
     yield "zeros", n, partial(core.zeros, n, dtype)
-    yield "sqrt", 1, partial(elementary.sqrt, value)
-    yield "sqrt_array", n, partial(elementary.sqrt, a)
-    yield "sum", n, partial(linalg.sum, a)
-    yield "dot", n, partial(linalg.dot, a, b)
-    yield "norm", n, partial(linalg.norm, a)
-    yield "matmul", side, partial(linalg.matmul, image, right)
-    yield "correlate2d", side, partial(signal.correlate2d, image, b[:9].reshape(3, 3))
-    yield "fft", n, partial(signal.fft, z)
-    yield "ifft", n, partial(signal.ifft, z)
+    for name, fn, *args in [
+        ("abs", arithmetic.abs, wide),
+        ("trunc", arithmetic.trunc, wide),
+        ("floor", arithmetic.floor, wide),
+        ("ceil", arithmetic.ceil, wide),
+        ("round", arithmetic.round, wide),
+        ("add", arithmetic.add, wide, b),
+        ("subtract", arithmetic.subtract, wide, b),
+        ("multiply", arithmetic.multiply, wide, b),
+        ("divide", arithmetic.divide, wide, b),
+        ("fmod", arithmetic.fmod, wide, b),
+        ("sqrt", elementary.sqrt, a),
+        ("exp", elementary.exp, wide),
+        ("expm1", elementary.expm1, wide),
+        ("exp2", elementary.exp2, wide),
+        ("log", elementary.log, a),
+        ("log1p", elementary.log1p, a),
+        ("log2", elementary.log2, a),
+        ("log10", elementary.log10, a),
+        ("sin", elementary.sin, wide),
+        ("cos", elementary.cos, wide),
+        ("tan", elementary.tan, wide),
+        ("asin", elementary.asin, a),
+        ("acos", elementary.acos, a),
+        ("atan", elementary.atan, wide),
+        ("pow", elementary.pow, a, b),
+        ("atan2", elementary.atan2, wide, b),
+    ]:
+        values = [x[0] if dtype == np.float32 else float(x[0]) for x in args]
+        yield name, 1, partial(fn, *values)
+        yield name + "_array", n, partial(fn, *args)
 
 
 def measure(fn, quick):
@@ -80,6 +100,8 @@ def main():
     previous = {}
     if args.compare:
         prior = json.loads(args.compare.read_text(encoding="utf-8"))
+        if prior["radix"] != radix.__version__:
+            print("Radix versions differ. Check that the benchmark inputs are comparable.")
         if prior["quick"] != args.quick:
             parser.error("use the same --quick setting for both measurements")
         previous = {key(r): r["median_ns"] for r in prior["results"]}
@@ -92,21 +114,17 @@ def main():
     if args.native and [key(r)[1:] for r in rows] != [key(r)[1:] for r in py_rows]:
         raise ValueError("Native and Python cases do not match")
     rows.extend(py_rows)
-    print("layer   bits operation       N   median ns       min ns    calls/s  previous/current")
+    print("layer   bits operation           N   median ns       min ns    calls/s  previous/current")
     for row in rows:
         ns = row["median_ns"]
         if not (0 < row["min_ns"] <= ns):
             raise ValueError(f"invalid timing for {key(row)}")
         row["calls_per_second"] = 1e9 / ns
-        if row["op"] in ("dot", "matmul"):
-            # Conventional nominal FLOP count excludes compensation overhead.
-            size = row["n"] if row["op"] == "dot" else row["n"] ** 3
-            row["nominal_gflops"] = 2 * size / ns
         ratio = "-"
         if key(row) in previous:
             row["speedup"] = previous[key(row)] / ns
             ratio = f"{row['speedup']:.3f}x"
-        print(f"{row['layer']:7} {row['bits']:4} {row['op']:11} {row['n']:5} {ns:11.1f}"
+        print(f"{row['layer']:7} {row['bits']:4} {row['op']:15} {row['n']:5} {ns:11.1f}"
               f" {row['min_ns']:12.1f} {row['calls_per_second']:10.1f}  {ratio}")
     if args.json:
         report = dict(radix=radix.__version__, os=platform.platform(), cpu=platform.processor(),
