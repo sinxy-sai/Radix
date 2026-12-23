@@ -1,7 +1,10 @@
 #include <radix/arithmetic.hpp>
 #include "elementwise.hpp"
 
+void bind_numbers(py::module_ m);
+
 void bind_arithmetic(py::module_ m) {
+    bind_numbers(m);
     using namespace radix;
     binding::unary(m, "abs", arithmetic::abs<double>, arithmetic::abs<float>, arithmetic::abs<double>);
     binding::unary(m, "trunc", arithmetic::trunc<double>, arithmetic::trunc<float>, arithmetic::trunc<double>);

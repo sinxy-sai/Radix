@@ -1,5 +1,6 @@
 #pragma once
 
+#include <radix/core/backend.hpp>
 #include <radix/core/buffer.hpp>
 #include <radix/core/constants.hpp>
 #include <radix/core/error.hpp>

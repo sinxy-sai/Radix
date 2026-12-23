@@ -1,0 +1,23 @@
+#pragma once
+
+#include <radix/core/types.hpp>
+
+namespace radix::backend {
+
+enum class Op { none, abs, trunc, floor, ceil, round, add, subtract, multiply, divide,
+                sqrt, exp, exp2 };
+
+template<Real T> using Unary = T (*)(T);
+
+// Process complete register groups, returning the first index left for scalar code.
+template<Real T>
+std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
+                   Unary<T> fallback = nullptr) noexcept;
+
+namespace avx2 {
+template<Real T>
+std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
+                   Unary<T> fallback) noexcept;
+}
+
+}  // namespace radix::backend

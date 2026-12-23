@@ -1,5 +1,7 @@
 # 精度验证与性能基准
 
+[26 个函数的标准库对照和 AVX2 实测](comparison.md) 提供两种精度的逐项结果、耗时和复测命令。
+
 ## 自动测试
 
 按 [README](../README.md) 的步骤构建 C++，再安装 `python -m pip install -e ".[test,accuracy]"`。下文的 `python` 指该环境的解释器。
@@ -12,6 +14,8 @@ python accuracy/check.py --seed 2026 --samples 4096 --json build/reports/accurac
 
 - [C++ 测试](../tests/cpp) 独立链接 Core、基础算术和初等函数。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。
+- [数值类型测试](../tests/python/test_numbers.py) 对照 Python 原生整数和精确分数，覆盖 6000 位十进制往返、带符号除法、进借位、定点舍入和溢出。
+- [后端测试](../tests/cpp/test_backend.cpp) 将 0 至 129 个元素的批量结果逐项与标量比较，包含偏移地址、非有限数、广播和所有尾部长度。CTest 另启动强制关闭 SIMD 的进程。
 - [验证工具自测](../accuracy/test_check.py) 核对 ULP 距离、特殊值分类、公开函数的覆盖范围，并用 1536 位 MPFR 重算 1280 位 2/π 常量表。
 - [CI](../.github/workflows/ci.yml) 配置了 Windows 和 Linux 上的构建、测试、精度检查和快速基准。共享运行器的耗时不作为通过条件。
 

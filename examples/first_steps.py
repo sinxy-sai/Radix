@@ -7,6 +7,11 @@ from radix import __version__, arithmetic, core, elementary
 
 def main():
     print(f"Radix {__version__}")
+    print("backend      ", core.backend)
+    n = arithmetic.BigInt("18446744073709551616")
+    print("integer      ", n + 1)
+    gain = arithmetic.FixedPoint.from_ratio(3, 2)
+    print("fixed point  ", float(gain * arithmetic.FixedPoint(-2)))
     data = core.zeros((2, 3), np.float32)
     data[:] = [[1, 4, 9], [16, 25, 36]]
     print("aligned      ", data.ctypes.data % core.alignment == 0)

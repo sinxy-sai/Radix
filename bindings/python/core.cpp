@@ -30,6 +30,7 @@ void bind_core(py::module_ m) {
     py::register_local_exception<ShapeError>(m, "ShapeError", PyExc_ValueError);
     py::register_local_exception<SizeOverflowError>(m, "SizeOverflowError", PyExc_OverflowError);
     m.attr("alignment") = memory::alignment;
+    m.attr("backend") = radix::backend::name();
     m.def("finfo", [](const py::dtype& dtype) {
         if (dtype.equal(py::dtype::of<float>())) return float_info<float>();
         if (dtype.equal(py::dtype::of<double>())) return float_info<double>();

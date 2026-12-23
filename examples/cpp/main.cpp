@@ -9,5 +9,12 @@ int main() {
     auto shifted = radix::arithmetic::add<double>(roots, offset);
     const auto exponent = radix::elementary::log2(shifted[2]);
     std::cout << shifted[0] << ' ' << shifted[1] << ' ' << shifted[2] << '\n';
-    return radix::memory::is_aligned(shifted.data()) && exponent == 2 ? 0 : 1;
+    using radix::arithmetic::BigInt;
+    using radix::arithmetic::FixedPoint;
+    const BigInt large("18446744073709551616");
+    const auto gain = FixedPoint::from_ratio(3, 2);
+    std::cout << (large + 1).to_string() << ' ' << gain.to_double() << ' '
+              << radix::backend::name() << '\n';
+    return radix::memory::is_aligned(shifted.data()) && exponent == 2 &&
+           (large / 2).bit_length() == 64 && gain.raw() == 98304 ? 0 : 1;
 }

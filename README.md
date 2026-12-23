@@ -2,22 +2,23 @@
 
 Radix 是用 C++20 实现的底层数学库。Python 通过 pybind11 调用同一套标量和数组内核，NumPy 负责输入转换、形状广播与结果视图。
 
-**v0.3.0 聚焦实数基础运算与初等函数。** 本版移除了 `linalg` 和 `signal`，不提供旧接口的兼容层。Core 保留通用容器、内存管理、类型和常量。
+**0.4.0.dev0 为开发版。** 在 v0.3.0 的 26 个实数函数上新增任意精度整数、二进制定点数和自动选择的 AVX2 数组后端。
 
-[架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
+[与 C++ 标准库对比](docs/comparison.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
 
 ## 运算范围
 
 | 模块 | 用途 | 函数 |
 | --- | --- | --- |
 | `core` | 对齐数组、数值特征、常量 | `zeros`、`finfo`、`constants` |
+| `arithmetic` | 整数和定点数类型 | `BigInt`、`FixedPoint` |
 | `arithmetic` | 四则运算与余数 | `add`、`subtract`、`multiply`、`divide`、`fmod` |
 | `arithmetic` | 绝对值和取整 | `abs`、`trunc`、`floor`、`ceil`、`round` |
 | `elementary` | 平方根和幂 | `sqrt`、`pow` |
 | `elementary` | 指数与对数 | `exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p` |
 | `elementary` | 三角和反三角 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2` |
 
-所有 26 个运算都支持 `float32` 和 `float64`。角度使用弧度，`atan2(y, x)` 先传纵坐标。`round` 在半整数处向远离零的方向舍入，`fmod` 取截断商的余数。定义域外的实数结果通常为 NaN，浮点除零遵循 IEEE 754。
+26 个浮点运算都支持 `float32` 和 `float64`。角度使用弧度，`atan2(y, x)` 先传纵坐标。`round` 在半整数处向远离零的方向舍入，`fmod` 取截断商的余数。定义域外的实数结果通常为 NaN，浮点除零遵循 IEEE 754。
 
 ## Python
 
@@ -51,7 +52,31 @@ print(elementary.sin(core.constants().pi/2))  # 1.0
 print(elementary.expm1(elementary.log1p(1e-20)))  # 1e-20
 ```
 
-Python 数值标量和零维数组得到 Python `float`，其他输入得到 NumPy 数组。只有全部输入都是 `float16` 或 `float32` 时才使用单精度，其余实数输入转为双精度，整数也按浮点数计算。二元运算支持 NumPy 广播，形状冲突会抛出 `core.ShapeError`。详见[类型与特殊值规则](docs/architecture.md)。
+在浮点函数中，Python 数值标量和零维数组得到 Python `float`，其他输入得到 NumPy 数组。只有全部输入都是 `float16` 或 `float32` 时才使用单精度，其余实数输入转为双精度。二元运算支持 NumPy 广播，形状冲突会抛出 `core.ShapeError`。
+
+### 整数与定点数
+
+用下面两个标量类型的运算符保留整数和定点语义。普通 `arithmetic.add` 等函数仍按浮点数计算。
+
+```python
+from radix.arithmetic import BigInt, FixedPoint
+
+n = BigInt("18446744073709551616")
+print(n * n)                       # 340282366920938463463374607431768211456
+print(int(BigInt(-7) // 3))        # -3
+print(int(BigInt(-7) % 3))         # 2
+
+gain = FixedPoint.from_ratio(3, 2) # 默认 16 位小数
+print(gain.raw)                    # 98304
+print(float(gain * FixedPoint(-2)))  # -3.0
+print(gain.rescale(8).raw)         # 384
+```
+
+`BigInt` 使用动态存储，支持带符号的加、减、乘、整数除法、余数、比较和十进制转换。Python 的 `//` 向下取整，C++ 的 `/` 向零截断。定点数用有符号 32 位原始值和 0 至 31 个小数位。格式不同的操作数需先显式 `rescale`。中点向远离零的方向舍入，溢出抛出 `OverflowError`，整数和定点除零抛出 `ZeroDivisionError`。
+
+### SIMD 后端
+
+通过 `radix.core.backend` 或 C++ 的 `radix::backend::name()` 查看可用的数组后端。支持 AVX2 的 x86-64 机器会自动使用 12 个向量化内核。其他架构、未覆盖的函数及数组尾部使用标量路径。启动进程前设置 `RADIX_DISABLE_SIMD=1` 可强制使用标量。构建时指定 `-DRADIX_ENABLE_SIMD=OFF` 可完全排除 AVX2 源文件。
 
 ## 独立构建 C++
 
@@ -67,7 +92,7 @@ cmake --install build/native --config Release --prefix build/native/install
 可以通过 `add_subdirectory(path/to/Radix)` 从源码引入，也可以把新的安装前缀加入 `CMAKE_PREFIX_PATH` 后使用已安装的包。升级时请用新的安装目录，避免旧版头文件残留。
 
 ```cmake
-find_package(Radix 0.3 CONFIG REQUIRED)
+find_package(Radix 0.4 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE radix::radix)
 ```
 

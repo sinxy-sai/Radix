@@ -1,8 +1,8 @@
 #include <radix/elementary.hpp>
 #include <radix/core/constants.hpp>
 #include "backend/scalar/elementwise.hpp"
+#include "backend/exp_coefficients.hpp"
 
-#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -12,18 +12,11 @@ namespace {
 constexpr double inf = constants::infinity<double>;
 constexpr double nan_value = constants::quiet_nan<double>;
 constexpr double ln2 = constants::ln2<double>;
-constexpr double inv_ln2 = 0x1.71547652b82fep+0;
-
-constexpr auto reciprocal_factorials() {
-    std::array<double, 17> c{};
-    c[0] = 1;
-    for (int i = 1; i <= 16; ++i) c[i] = c[i - 1] / i;
-    return c;
-}
+using backend::exp_constants::inv_ln2;
 
 // exp(r) - 1 on [-ln(2)/2, ln(2)/2]. Keep the linear term for tiny r.
 double exp_tail(double r) noexcept {
-    constexpr auto c = reciprocal_factorials();
+    constexpr auto& c = backend::exp_constants::reciprocal_factorials;
     double p = c.back();
     for (int i = 15; i >= 2; --i) p = c[i] + r * p;
     return r + r * r * p;
@@ -40,7 +33,8 @@ double exponential(double x, double low, bool minus_one) noexcept {
     if (x < -746) return minus_one ? -1 : 0;
     const int k = nearest(x * inv_ln2);
     // Split ln(2) so the product with the first term is exact.
-    const double r = (x - k * 0x1.62e42fep-1) + (low - k * 0x1.f473de6af278fp-30);
+    const double r = (x - k * backend::exp_constants::ln2_head)
+                   + (low - k * backend::exp_constants::ln2_tail);
     const double tail = exp_tail(r);
     if (minus_one) {
         if (k == 0) return tail;
@@ -180,9 +174,9 @@ T log10(T x) noexcept {
 
 template<Real T> T pow(T x, T y) noexcept { return static_cast<T>(power(x, y)); }
 
-RADIX_UNARY(exp);
+RADIX_SIMD_UNARY(exp);
 RADIX_UNARY(expm1);
-RADIX_UNARY(exp2);
+RADIX_SIMD_UNARY(exp2);
 RADIX_UNARY(log);
 RADIX_UNARY(log1p);
 RADIX_UNARY(log2);

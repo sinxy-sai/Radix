@@ -13,8 +13,9 @@ from ._core import core as _native
 ShapeError = _native.ShapeError
 SizeOverflowError = _native.SizeOverflowError
 alignment: int = _native.alignment
+backend: str = _native.backend
 
-__all__ = ["ShapeError", "SizeOverflowError", "alignment", "FloatInfo", "Constants",
+__all__ = ["ShapeError", "SizeOverflowError", "alignment", "backend", "FloatInfo", "Constants",
            "finfo", "constants", "zeros"]
 
 

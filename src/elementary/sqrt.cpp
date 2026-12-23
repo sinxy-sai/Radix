@@ -43,6 +43,6 @@ T sqrt(T x) noexcept {
     return std::ldexp(static_cast<T>(root), e / 2 - (p - 1));
 }
 
-RADIX_UNARY(sqrt);
+RADIX_SIMD_UNARY(sqrt);
 
 }  // namespace radix::elementary

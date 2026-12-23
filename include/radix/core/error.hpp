@@ -4,6 +4,11 @@
 
 namespace radix {
 
+class DivisionByZero : public std::domain_error {
+public:
+    using std::domain_error::domain_error;
+};
+
 // Callers can distinguish invalid dimensions from an unrepresentable allocation.
 // Allocation failure itself is reported by std::bad_alloc.
 class ShapeError : public std::invalid_argument {

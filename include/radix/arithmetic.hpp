@@ -1,5 +1,7 @@
 #pragma once
 
+#include <radix/arithmetic/big_int.hpp>
+#include <radix/arithmetic/fixed_point.hpp>
 #include <radix/core/buffer.hpp>
 
 namespace radix::arithmetic {

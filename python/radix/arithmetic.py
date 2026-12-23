@@ -1,11 +1,14 @@
-"""Real arithmetic and rounding."""
+"""Arbitrary-precision integers, binary fixed point and real elementwise arithmetic."""
 
 from numpy.typing import ArrayLike
 
 from ._arrays import RealArray, binary, unary
 from ._core import arithmetic as _native
 
-__all__ = ["abs", "trunc", "floor", "ceil", "round",
+BigInt = _native.BigInt
+FixedPoint = _native.FixedPoint
+
+__all__ = ["BigInt", "FixedPoint", "abs", "trunc", "floor", "ceil", "round",
            "add", "subtract", "multiply", "divide", "fmod"]
 
 

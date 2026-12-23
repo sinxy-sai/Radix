@@ -33,7 +33,7 @@ def test_exact_and_classification_failures():
 
 
 def test_coverage():
-    names = set(arithmetic.__all__) | set(elementary.__all__)
+    names = (set(arithmetic.__all__) - {"BigInt", "FixedPoint"}) | set(elementary.__all__)
     assert names == set(REFERENCES) == set(LIMITS) - {"constants"}
     with np.errstate(all="ignore"):
         generated = [name for name, *_ in cases(np.float64, np.random.default_rng(3), 4)]

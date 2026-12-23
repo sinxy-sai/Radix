@@ -32,6 +32,16 @@ jobs:
         run: python -m pytest -q tests/python accuracy/test_check.py
       - name: MPFR checks
         run: python accuracy/check.py --json build/reports/accuracy.json
+      - name: Verify the scalar fallback
+        env:
+          RADIX_DISABLE_SIMD: "1"
+        run: python -m pytest -q tests/python
+      - name: Compare scalar and array results (Linux)
+        if: runner.os == 'Linux'
+        run: python -m benchmarks.compare --quick --samples 128 --native build/ci/benchmarks/radix_compare --json build/reports/compare.json
+      - name: Compare scalar and array results (Windows)
+        if: runner.os == 'Windows'
+        run: python -m benchmarks.compare --quick --samples 128 --native build/ci/benchmarks/Release/radix_compare.exe --json build/reports/compare.json
       - name: Benchmark smoke test (Linux)
         if: runner.os == 'Linux'
         run: python benchmarks/run.py --quick --native build/ci/benchmarks/radix_bench --json build/reports/benchmark.json

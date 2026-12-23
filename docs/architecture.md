@@ -1,4 +1,4 @@
-# Radix 0.3 架构与算法
+# Radix 架构与算法
 
 ## 依赖关系
 
@@ -12,13 +12,34 @@ C++ 应用 ──────────────┤                ├─�
 | 目标 | 接口与实现 | 职责 |
 | --- | --- | --- |
 | `radix::core` | [core.hpp](../include/radix/core.hpp) · [src/core](../src/core) | 类型、常量、内存、缓冲区、矩阵存储与错误分类 |
-| `radix::arithmetic` | [arithmetic.hpp](../include/radix/arithmetic.hpp) · [src/arithmetic](../src/arithmetic) | 浮点四则运算、绝对值、取整、余数 |
+| `radix::arithmetic` | [arithmetic.hpp](../include/radix/arithmetic.hpp) · [src/arithmetic](../src/arithmetic) | 任意精度整数、定点数、浮点四则运算、绝对值、取整、余数 |
 | `radix::elementary` | [elementary.hpp](../include/radix/elementary.hpp) · [src/elementary](../src/elementary) | 自研开方、幂、指数、对数、三角和反三角内核 |
 | `radix::radix` | [radix.hpp](../include/radix/radix.hpp) | 聚合公共接口及链接依赖 |
 
 两个运算模块独立链接 Core，共享内部的[标量逐元素后端](../src/backend/scalar/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
 
-批量计算在 C++ 中遍历连续内存，逐元素调用对应的标量内核。后端不依赖 Python，不包含专用 SIMD 指令。未来新增算法时，先规定标量的定义域和精度，再实现两种精度的批量入口、绑定、独立参考检查和基准用例。
+批量计算在 C++ 中遍历连续内存。后端独立于 Python。新增算法先规定标量的定义域和精度，再实现两种精度的批量入口、绑定、独立参考检查和基准用例。
+
+### 专用数组后端
+
+[运行时分派](../src/backend/dispatch.cpp) 在第一次使用时检测 CPU 和操作系统对 AVX2 寄存器的支持。只有 [AVX2 翻译单元](../src/backend/avx2.cpp) 使用专用编译选项。设置进程环境变量 `RADIX_DISABLE_SIMD=1` 或构建选项 `RADIX_ENABLE_SIMD=OFF` 可回退。Python 导入时已经读取了后端名称，环境变量须在导入前设置。
+
+| 批量运算 | 实现 |
+| --- | --- |
+| `add`、`subtract`、`multiply`、`divide` | 8 个单精度或 4 个双精度元素一组，支持任一侧单元素广播 |
+| `abs`、`trunc`、`floor`、`ceil`、`round` | 位掩码、向量舍入和中点修正 |
+| `sqrt` | 硬件向量平方根。单个数及不足整组的元素仍走自研逐位开方 |
+| `exp`、`exp2` | 每组用 4 个双精度中间值计算，与标量共享系数和归约常量。任一值非有限、指数函数输入绝对值大于 700 或以 2 为底的指数函数输入绝对值大于 1022 时，该组用标量内核计算 |
+
+从借用视图读取时允许首地址未按向量宽度对齐。向量内核只处理完整组，标量循环接管尾部，其余 14 个浮点运算保留标量实现。新数值类型独立于实数数组后端。
+
+### 大整数与定点数
+
+[BigInt](../include/radix/arithmetic/big_int.hpp) 用独立符号位和低位在前的 32 位字数组表示整数。零没有有效字。十进制输入每组最多 9 位，输出反复除以 10⁹。加减使用进位和借位，乘法逐字累积到 64 位中间值。除数只有一个字时直接长除，多字除数使用二进制恢复除法。大规模输入的乘除开销可达二次量级。Python 整数通过二进制字节转换，避免浮点精度和十进制转换长度限制。
+
+C++ 的 `a.divmod(b)`、`/` 和 `%` 采用向零截断的商。Python 的 `divmod`、`//` 和 `%` 对异号且有余数的情况调整商与余数，保证余数与除数同号。两端都满足 `a = q*b + r`。
+
+[FixedPoint](../include/radix/arithmetic/fixed_point.hpp) 表示 `raw / 2^f`，其中 raw 为有符号 32 位整数，f 取 0 到 31，默认 16。默认范围为 [-32768, 32768 − 2⁻¹⁶]。构造时可传浮点值、通过 `from_raw` 指定原始值、或用 `from_ratio` 从两个 32 位整数直接舍入。乘除和重定标使用 64 位整数中间结果，最接近舍入且中点远离零。算术要求格式相同，比较可以跨格式进行。C++ 溢出抛出 `std::overflow_error`，除零抛出 `radix::DivisionByZero`。
 
 ## Core 与存储
 
@@ -103,4 +124,4 @@ cmake --build build/consumer --config Release
 .\build\consumer\Release\radix_example.exe
 ```
 
-示例输出 `2 3 4`。不同编译器或版本请使用不同的安装前缀。
+示例会输出 `2 3 4`、大整数、定点结果及实际后端名称。不同编译器或版本请使用不同的安装前缀。

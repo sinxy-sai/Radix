@@ -1,0 +1,38 @@
+#include <radix/arithmetic.hpp>
+#include "check.hpp"
+
+#include <cstdint>
+#include <limits>
+
+using radix::arithmetic::BigInt;
+using radix::arithmetic::FixedPoint;
+
+int main() {
+    const BigInt zero("-000");
+    const BigInt a("18446744073709551616"), b("+4294967297");
+    check(zero == 0 && (-zero).to_string() == "0", "canonical zero");
+    check(BigInt(std::numeric_limits<std::uint64_t>::max()) + 1 == a, "carry through two words");
+    check(BigInt(std::numeric_limits<std::int64_t>::min()) * -2 == a, "minimum signed input");
+    check(a.bit_length() == 65 && (a - 1).bit_length() == 64, "borrow");
+    check(b * (b - 2) == a - 1 && (a * a).bit_length() == 129, "multiword product");
+    check((-a) / b == -4294967295LL && (-a) % b == -1, "truncated negative divmod");
+    check(a / (-b) == -4294967295LL && a % (-b) == 1, "negative divisor");
+    check(BigInt::from_bytes(a.magnitude_bytes(), true) == -a, "byte conversion");
+    check((-a).to_string() == "-18446744073709551616", "decimal output");
+    check(-a < -b && a > b && -b < 0, "ordering");
+    expect_error<radix::DivisionByZero>([&] { (void)(a / zero); }, "division by zero");
+    expect_error<std::invalid_argument>([] { BigInt bad("123_4"); }, "invalid decimal");
+
+    using F = FixedPoint;
+    const auto x = F::from_ratio(3, 2), y = F(-2);
+    check(x.raw() == 98304 && (x * y).to_double() == -3, "fixed product");
+    check((x / y).to_double() == -0.75 && (x + y).to_double() == -0.5, "fixed arithmetic");
+    check(x.rescale(8) == x && x.rescale(8).raw() == 384, "exact rescaling");
+    check(F::from_ratio(-1, 2, 0).raw() == -1 && F::from_ratio(-1, -2, 0).raw() == 1, "halfway");
+    check(F::from_raw(-1, 1).rescale(0).raw() == -1, "negative rescaling tie");
+    check(F::from_raw(-2147483648LL, 31).to_double() == -1, "signed fraction endpoint");
+    expect_error<std::overflow_error>([] { (void)-F(-32768); }, "negation overflow");
+    expect_error<std::overflow_error>([] { (void)(F(256) * F(256)); }, "product overflow");
+    expect_error<std::invalid_argument>([&] { (void)(x + y.rescale(12)); }, "mismatched formats");
+    expect_error<radix::DivisionByZero>([&] { (void)(x / F(0)); }, "zero denominator");
+}

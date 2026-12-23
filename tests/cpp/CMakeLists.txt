@@ -3,3 +3,13 @@ foreach(module IN ITEMS core arithmetic elementary)
     target_link_libraries(test_${module} PRIVATE radix::${module})
     add_test(NAME radix.${module} COMMAND test_${module})
 endforeach()
+
+add_executable(test_numbers test_numbers.cpp)
+target_link_libraries(test_numbers PRIVATE radix::arithmetic)
+add_test(NAME radix.numbers COMMAND test_numbers)
+
+add_executable(test_backend test_backend.cpp)
+target_link_libraries(test_backend PRIVATE radix::radix)
+add_test(NAME radix.backend COMMAND test_backend)
+add_test(NAME radix.backend_scalar COMMAND test_backend scalar)
+set_tests_properties(radix.backend_scalar PROPERTIES ENVIRONMENT "RADIX_DISABLE_SIMD=1")

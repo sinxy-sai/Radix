@@ -69,15 +69,15 @@ T fmod(T x, T y) noexcept {
     return std::copysign(std::ldexp(r, ey), x);
 }
 
-RADIX_UNARY(abs);
-RADIX_UNARY(trunc);
-RADIX_UNARY(floor);
-RADIX_UNARY(ceil);
-RADIX_UNARY(round);
-RADIX_BINARY(add);
-RADIX_BINARY(subtract);
-RADIX_BINARY(multiply);
-RADIX_BINARY(divide);
+RADIX_SIMD_UNARY(abs);
+RADIX_SIMD_UNARY(trunc);
+RADIX_SIMD_UNARY(floor);
+RADIX_SIMD_UNARY(ceil);
+RADIX_SIMD_UNARY(round);
+RADIX_SIMD_BINARY(add);
+RADIX_SIMD_BINARY(subtract);
+RADIX_SIMD_BINARY(multiply);
+RADIX_SIMD_BINARY(divide);
 RADIX_BINARY(fmod);
 
 }  // namespace radix::arithmetic
