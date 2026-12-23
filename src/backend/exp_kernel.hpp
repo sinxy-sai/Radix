@@ -55,7 +55,7 @@ RADIX_KERNEL_INLINE Split<V> exp_kernel(const V& x, const V& n, const V& head,
         // If the first term is smaller, it is an exact multiple of
         // ulp(x), much coarser than the low product. Subtracting it
         // from the rounded sum recovers the low product plus its error.
-        r = fast_sum(x - n * (tables::log_hi[64] / 32), n * (-tables::log_lo[64] / 32));
+        r = fast_sum(x - n * (tables::ln2_hi / 32), n * (-tables::ln2_lo / 32));
     }
 
     return exp_reconstruct<Kernel, Ops>(r, head, tail, inverse_scale);

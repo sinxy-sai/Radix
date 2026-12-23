@@ -10,7 +10,7 @@ namespace radix::elementary::detail {
 template<class Ops>
 constexpr Functions kernels() noexcept {
     using backend::Op;
-    return {circular<Ops, false>, circular<Ops, true>, tangent<Ops>,
+    return {circular<Op::sin, Ops>, circular<Op::cos, Ops>, circular<Op::tan, Ops>,
             inverse<Ops, false>, inverse<Ops, true>, arctangent<Ops>, angle<Ops>,
             exponential<Op::exp, Ops>, exponential<Op::exp2, Ops>, exponential<Op::expm1, Ops>,
             logarithm<Op::log, Ops>, log_shifted<Ops>, logarithm<Op::log2, Ops>,

@@ -12,28 +12,29 @@ namespace radix::elementary::detail {
 
 using LogPair = backend::math::Split<double>;
 
-// Here both centers adjacent to 1 give base = extra = delta = 0.
+// Cells 254 and 255 below 1 and cell 0 above it give base = extra = 0.
 // Use exactly the same reduced argument as the generic table path.
 template<class Ops, bool Power = false>
 RADIX_KERNEL_INLINE LogPair log_positive(double x) noexcept {
     if constexpr (!Power) {
-        if (std::abs(x - 1.) <= 0x1p-8)
-            return backend::math::log_reduced<Ops, true>(x - 1., 0., 0., 0.);
+        if (std::abs(x - 1.) < 0x1p-8)
+            return backend::math::log_reduced<Ops, true>(x - 1., 0., 0.);
     }
     int correction = 0;
     if (x < 0x1p-1022) {
         x *= 0x1p54;
         correction = -54;
     }
-    constexpr std::uint64_t one = 0x3ff0000000000000ULL;
+    namespace math = backend::math;
     const auto bits = std::bit_cast<std::uint64_t>(x);
     const int k = static_cast<int>(bits >> 52) - 1023 + correction;
     const std::uint64_t fraction = bits & 0xfffffffffffffULL;
-    const auto i = (fraction + (1ULL << 45)) >> 46;
-    const double m = std::bit_cast<double>(fraction | one);
-    const double c = std::bit_cast<double>(one + (i << 46));
-    return backend::math::log_kernel<Ops, Power>(static_cast<double>(k), m, c,
-        backend::tables::inverse[i], backend::tables::log_hi[i], backend::tables::log_lo[i]);
+    const auto i = fraction >> math::log_shift;
+    const double scaled = std::bit_cast<double>(fraction | math::scaled_one);
+    const double packed = backend::tables::log_packed[i];
+    const double j = std::bit_cast<double>(std::bit_cast<std::uint64_t>(packed) & ~math::log_mask);
+    return math::log_kernel<Ops, Power>(static_cast<double>(k), scaled, j, packed - j,
+                                       backend::tables::log_lo[i]);
 }
 
 template<backend::Op Kernel, class Ops>
@@ -53,7 +54,7 @@ double log_shifted(double x) noexcept {
     // Near zero the residual of 1+x can be comparable to x. Evaluate
     // log1p(x) directly instead of using a linear correction for it.
     if (std::abs(x) <= 0x1p-8)
-        return backend::math::log_reduced<Ops, true>(x, 0., 0., 0.).hi;
+        return backend::math::log_reduced<Ops, true>(x, 0., 0.).hi;
     const auto u = backend::math::sum(1.0, x);
     const auto l = log_positive<Ops>(u.hi);
     return l.hi + (l.lo + u.lo / u.hi);

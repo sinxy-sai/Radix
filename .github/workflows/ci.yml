@@ -54,6 +54,7 @@ jobs:
           build/ci/benchmarks/radix_compare --entry
           python -m benchmarks.interleave build/ci/benchmarks/radix_compare build/ci/benchmarks/radix_compare --mode quick --rounds 1 --out build/reports/paired
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512
+          python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512 --focused
       - name: Check benchmark modes and midpoint cases (Windows)
         if: runner.os == 'Windows'
         run: |
@@ -67,6 +68,8 @@ jobs:
           python -m benchmarks.interleave $exe $exe --mode quick --rounds 1 --out build/reports/paired
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m accuracy.rounding --native build/ci/benchmarks/Release/radix_compare.exe --samples 512
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m accuracy.rounding --native $exe --samples 512 --focused
       - name: Benchmark smoke test (Linux)
         if: runner.os == 'Linux'
         run: python benchmarks/run.py --quick --native build/ci/benchmarks/radix_bench --json build/reports/benchmark.json

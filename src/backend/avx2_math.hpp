@@ -70,26 +70,28 @@ RADIX_KERNEL_INLINE math::Split<D4> log_positive(const D4& x) noexcept {
     const auto encoded = _mm256_or_si256(exponents, _mm256_set1_epi64x(0x4330000000000000LL));
     const D4 k = D4{_mm256_castsi256_pd(encoded)} - (0x1p52 + 1023);
     const auto fraction = _mm256_and_si256(bits, _mm256_set1_epi64x(0xfffffffffffffLL));
-    const D4 m = _mm256_castsi256_pd(_mm256_or_si256(fraction, _mm256_set1_epi64x(0x3ff0000000000000LL)));
-    const auto rounded = _mm256_add_epi64(fraction, _mm256_set1_epi64x(1LL << 45));
-    const auto i = _mm256_srli_epi64(rounded, 46);
-    const auto one = _mm256_set1_epi64x(0x3ff0000000000000LL);
-    const D4 c = _mm256_castsi256_pd(_mm256_add_epi64(one, _mm256_slli_epi64(i, 46)));
-    return math::log_kernel<Ops, Power>(k, m, c, gather(tables::inverse, i),
-                                gather(tables::log_hi, i), gather(tables::log_lo, i));
+    const D4 scaled = _mm256_castsi256_pd(_mm256_or_si256(fraction, _mm256_set1_epi64x(math::scaled_one)));
+    const auto i = _mm256_srli_epi64(fraction, math::log_shift);
+    const D4 packed = gather(tables::log_packed, i);
+    const D4 j = _mm256_andnot_pd(_mm256_castsi256_pd(_mm256_set1_epi64x(math::log_mask)), packed.v);
+    return math::log_kernel<Ops, Power>(k, scaled, j, packed - j, gather(tables::log_lo, i));
 }
 
 template<Op Kernel, class Ops>
 RADIX_KERNEL_INLINE bool logarithmic(const D4& x, const D4& y, D4& result) noexcept {
     math::Split<D4> u{x, 0.0};
+    __m256d small{};
+    D4 direct = 0.;
     if constexpr (Kernel == Op::log1p) {
-        const auto small = _mm256_cmp_pd(magnitude(x), _mm256_set1_pd(0x1p-8), _CMP_LE_OQ);
+        small = _mm256_cmp_pd(magnitude(x), _mm256_set1_pd(0x1p-8), _CMP_LE_OQ);
         if (_mm256_movemask_pd(small)) {
-            if (!all(small)) return false;
-            const auto l = math::log_reduced<Ops, true>(x, D4{0.}, D4{0.}, D4{0.});
+            // Mixed groups stay vectorized. Mask the other lanes before
+            // evaluating the polynomial so even a huge input is safe.
+            const D4 t = _mm256_and_pd(small, x.v);
+            const auto l = math::log_reduced<Ops, true>(t, D4{0.}, D4{0.});
             const auto tiny = _mm256_cmp_pd(magnitude(x), _mm256_set1_pd(0x1p-54), _CMP_LT_OQ);
-            result = select(tiny, x, l.hi);
-            return true;
+            direct = select(tiny, x, l.hi);
+            if (all(small)) { result = direct; return true; }
         }
         u = math::sum(D4{1.0}, x);
     }
@@ -110,7 +112,8 @@ RADIX_KERNEL_INLINE bool logarithmic(const D4& x, const D4& y, D4& result) noexc
     const auto l = log_positive<Ops, Kernel == Op::pow>(u.hi);
     if constexpr (Kernel == Op::log || Kernel == Op::log2 || Kernel == Op::log10)
         result = math::log_result<Kernel, Ops>(l);
-    if constexpr (Kernel == Op::log1p) result = l.hi + (l.lo + u.lo / u.hi);
+    if constexpr (Kernel == Op::log1p)
+        result = select(small, direct, l.hi + (l.lo + u.lo / u.hi));
     if constexpr (Kernel == Op::pow) {
         // Mixed groups with special exponents and the overflow/gradual
         // underflow boundaries use the scalar rules.

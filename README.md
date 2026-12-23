@@ -2,9 +2,9 @@
 
 Radix 是用 C++20 实现的底层数学库。Python 通过 pybind11 调用同一套标量和数组内核，NumPy 负责输入转换、形状广播与结果视图。
 
-**0.4.0.dev5 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。本轮简化标量调用，优化 AVX2 数组内核。三角函数在结果接近舍入中点时可用更长的双字多项式重算，幂函数保留更多对数低位。新增 MPFR 定向舍入验证工具，尚未证明所有输入都能正确舍入。
+**0.4.0.dev6 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。本轮用半周角度表加速标量三角函数，将 AVX2 对数内核的三次查表减到两次。在默认浮点模式下，四个双精度对数函数的误差上界小于 0.502 ULP。部分标量三角路径已建立正确舍入判据，覆盖范围见[舍入误差界](docs/rounding-bounds.md)。
 
-[优化前后与 C++ 标准库对比](docs/comparison-rounding.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
+[优化前后与 C++ 标准库对比](docs/comparison-bounds.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
 
 ## 运算范围
 
@@ -115,6 +115,7 @@ int main() {
 ## 精度与性能
 
 ```powershell
+.\.venv\Scripts\python.exe -m accuracy.bounds
 .\.venv\Scripts\python.exe accuracy/check.py --json build/reports/accuracy.json
 .\.venv\Scripts\python.exe -m benchmarks.compare --native build/native/benchmarks/Release/radix_compare.exe --json build/reports/compare.json
 .\.venv\Scripts\python.exe benchmarks/run.py --native build/native/benchmarks/Release/radix_bench.exe --json build/reports/benchmark.json

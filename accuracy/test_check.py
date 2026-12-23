@@ -9,10 +9,11 @@ import numpy as np
 import pytest
 
 from radix import arithmetic, elementary
+from accuracy.bounds import check_margins, log_bounds, log_cells, trig_bounds, U
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
 from accuracy.compare_polynomials import compare
-from accuracy.generate_tables import (HEADER, MINIMAX, REFINEMENT, approximations, generate,
-                                      generate_minimax, generate_refinement)
+from accuracy.generate_tables import (CIRCULAR, HEADER, MINIMAX, REFINEMENT, approximations,
+                                      generate, generate_circular, generate_minimax, generate_refinement)
 from accuracy.quantize import quantize
 from accuracy.remez import evaluate, remez
 from accuracy.rounding import certified, same
@@ -58,6 +59,47 @@ def test_reduction_table():
 
 def test_log_power_tables():
     assert HEADER.read_text(encoding="utf-8") == generate()
+    assert CIRCULAR.read_text(encoding="utf-8") == generate_circular()
+
+
+def test_analytic_bounds():
+    assert max(log_bounds().values()) < g.mpq(502, 1000)
+    for error, margin in trig_bounds().values():
+        assert error < margin
+    with pytest.raises(ValueError, match="midpoint margin"):
+        check_margins("double rotation_limit = 0x1.ffffp-54;", {"rotation": U / 4096})
+    with pytest.raises(ValueError, match="remainder|head|packing"):
+        broken = HEADER.read_text(encoding="utf-8").replace("0x1.0000000000000p+8", "0x1.fep+7", 1)
+        log_cells(broken)
+
+
+def test_log_cell_edges():
+    # Include both sides of each rounding switch and the normal/subnormal seam.
+    edges = 1 + np.arange(1, 256) / 256
+    x = neighbors(np.concatenate([edges, edges / 2, edges * 2.**-1022,
+                                  edges * 2.**-1023, [1 - 2.**-8, 1., 1 + 2.**-8]]), np.float64)
+    mixed = np.array([-0., .5, -2.**-80, 1.e300, 2.**-8, -.75, -2.**-8, 53., 2.**-54])
+    for name in ("log", "log2", "log10", "log1p"):
+        fn = getattr(elementary, name)
+        args = x if name != "log1p" else np.concatenate([mixed, neighbors(edges - 1, np.float64)])
+        for arg, result in zip(args, fn(args), strict=True):
+            target, _ = certified(name, [arg], 64)
+            assert same(result, target) and same(fn(arg), target), (name, arg)
+
+
+def test_rotation_seams():
+    # All 512 phases near both ends of the fast interval. Probe the
+    # switch to the next cell and the cancellation fallback near the axis.
+    n = np.concatenate([np.arange(1, 513), np.arange(667033, 667545)])
+    angles = n * (math.pi / 512)
+    x = neighbors(np.concatenate([angles, angles + math.pi / 1024, angles - 2.**-27,
+                                  angles + 2.**-27, [2.**-27, 2.**-7, 4096.]]), np.float64)
+    x[::2] *= -1
+    for name in ("sin", "cos", "tan"):
+        fn = getattr(elementary, name)
+        for arg, result in zip(x, fn(x), strict=True):
+            target, _ = certified(name, [arg], 64)
+            assert same(result, target) and same(fn(arg), target), (name, arg)
 
 
 def test_minimax_coefficients():
@@ -154,6 +196,9 @@ def test_refined_rounding():
         ("atan", "0x1.102b680bbe5b8p-1"),
         ("atan2", "0x1.102b680bbe5b8p-1", "0x1p0"),
         ("log1p", "-0x1.7bd44ebcbb068p-53"),
+        ("log", "0x1.fdf3a692dbc29p-1"),
+        ("log2", "0x1.017e7e289cbeep+0"),
+        ("log1p", "-0x1.062cb6921eb80p-8"),
         ("pow", "0x1.78ea43fb2e176p-1", "0x1.836e2e8ae8348p+6"),
         ("pow", "0x1.027851fc5dcbep+0", "0x1.cbe66e2901503p+14"),
     ]

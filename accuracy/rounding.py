@@ -73,11 +73,27 @@ def closest(name, args, bits, count):
     return tuple(a[indices] for a in args)
 
 
-def check(path, samples, count, seed):
+def focused_domains(rng, n):
+    # Keep the whole angle distribution inside the scalar rotation range.
+    # Mix the near-one shortcut with the full logarithm table.
+    positive = rng.uniform(.5, 2., n)
+    positive[::2] = 1 + rng.uniform(-1/128, 1/128, len(positive[::2]))
+    for name in ("log", "log2", "log10"):
+        yield name, positive
+    yield "log1p", positive - 1
+    angles = rng.uniform(-4096., 4096., n)
+    angles[::4] = rng.uniform(-1/128, 1/128, len(angles[::4]))
+    for name in ("sin", "cos", "tan"):
+        yield name, angles
+
+
+def check(path, samples, count, seed, focused=False):
     inputs = {}
-    for bits, dtype in [(32, np.float32), (64, np.float64)]:
+    formats = [(64, np.float64)] if focused else [(32, np.float32), (64, np.float64)]
+    generate = focused_domains if focused else domains
+    for bits, dtype in formats:
         rng = np.random.default_rng([seed, bits])
-        for name, *values in domains(rng, samples):
+        for name, *values in generate(rng, samples):
             args = tuple(a.astype(dtype) for a in values)
             inputs[bits, name] = closest(name, args, bits, count)
 
@@ -111,15 +127,17 @@ def main():
     parser.add_argument("--samples", type=int, default=8192)
     parser.add_argument("--keep", type=int, default=32)
     parser.add_argument("--seed", type=int, default=1701)
+    parser.add_argument("--focused", action="store_true",
+                        help="target binary64 logarithms and the scalar angle-table interval")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     if not 0 < args.keep <= args.samples:
         parser.error("require 0 < keep <= samples")
-    rows = check(args.native, args.samples, args.keep, args.seed)
+    rows = check(args.native, args.samples, args.keep, args.seed, args.focused)
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         report = dict(samples=args.samples, keep=args.keep, seed=args.seed, mpfr=g.mpfr_version(),
-                      results=rows)
+                      focused=args.focused, results=rows)
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for key in ("count", "retries", "radix", "std", "batch", "batch_differences"):
         print(key, sum(row[key] for row in rows))

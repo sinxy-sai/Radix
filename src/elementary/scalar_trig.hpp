@@ -2,6 +2,7 @@
 
 #include <radix/elementary.hpp>
 #include "backend/dispatch.hpp"
+#include "backend/circular_table.hpp"
 #include "backend/trig_kernel.hpp"
 #include "reduction.hpp"
 #include "refine.hpp"
@@ -29,55 +30,109 @@ RADIX_KERNEL_INLINE bool ambiguous(Pair value, double reduced, double guard) noe
     return std::abs(value.lo) >= math::midpoint_limit<Ops>(unit, reduced, guard);
 }
 
-// 2^-27 <= |x| <= 2^-7. Compute the small correction first. Even
-// without FMA its rounding error is suppressed by x^2 <= 2^-14.
-// Reserve 1/512 of a spacing at each midpoint for evaluation and
-// truncation error. Ambiguous inputs use the full compensated kernel.
+// These limits are checked against the error budget in accuracy/bounds.py.
+// The smaller adjacent spacing is unit * 2^-52, including at powers of two.
+inline constexpr double small_limit = 0x1.fep-54;      // reserve 1/512 spacing
+inline constexpr double rotation_limit = 0x1.ff8p-54;  // reserve 1/2048
+inline constexpr double tangent_limit = 0x1.ffp-54;    // reserve 1/1024
+
+inline bool within_limit(Pair v, double limit) noexcept {
+    const auto previous = std::bit_cast<std::uint64_t>(std::abs(v.hi)) - 1;
+    const auto unit = std::bit_cast<double>(previous & 0x7ff0000000000000ULL);
+    return std::abs(v.lo) < limit * unit;
+}
+
+struct ShortSeries { double c0, c1, c2, c3; };
+
+template<backend::Op Kernel>
+constexpr ShortSeries short_series() noexcept {
+    using backend::Op;
+    if constexpr (Kernel == Op::sin) return {-1. / 6, 1. / 120, -1. / 5040, 1. / 362880};
+    if constexpr (Kernel == Op::cos) return {-0.5, 1. / 24, -1. / 720, 1. / 40320};
+    if constexpr (Kernel == Op::tan) return {1. / 3, 2. / 15, 17. / 315, 62. / 2835};
+    if constexpr (Kernel == Op::atan) return {-1. / 3, 1. / 5, -1. / 7, 1. / 9};
+}
+
+// 2^-27 <= |x| <= 2^-7. Rounding errors in the correction are
+// suppressed by x^2 <= 2^-14, even without FMA.
 template<backend::Op Kernel, class Ops>
 RADIX_KERNEL_INLINE bool small_angle(double x, double& value) noexcept {
-    using backend::Op;
-    constexpr bool cosine = Kernel == Op::cos;
-    struct ShortSeries { double c0, c1, c2, c3; };
-    constexpr auto c = []() -> ShortSeries {
-        if constexpr (Kernel == Op::sin) return {-1. / 6, 1. / 120, -1. / 5040, 1. / 362880};
-        if constexpr (Kernel == Op::cos) return {-0.5, 1. / 24, -1. / 720, 1. / 40320};
-        if constexpr (Kernel == Op::tan) return {1. / 3, 2. / 15, 17. / 315, 62. / 2835};
-        if constexpr (Kernel == Op::atan) return {-1. / 3, 1. / 5, -1. / 7, 1. / 9};
-    }();
+    constexpr bool cosine = Kernel == backend::Op::cos;
+    constexpr auto c = short_series<Kernel>();
     const double z = x * x;
     const double p = Ops::madd(z * z, Ops::madd(z, c.c3, c.c2), Ops::madd(z, c.c1, c.c0));
     const auto s = math::fast_sum(cosine ? 1. : x, (cosine ? z : x * z) * p);
-    // At a power of two the smaller spacing is the one below it.
-    const auto previous = std::bit_cast<std::uint64_t>(std::abs(s.hi)) - 1;
-    const auto unit = std::bit_cast<double>(previous & 0x7ff0000000000000ULL);
     value = s.hi;
-    return std::abs(s.lo) < 0x1.fep-54 * unit;
+    return within_limit(s, small_limit);
 }
 
-// The quadrant varies even for adjacent inputs. Select the leading
-// factor and the coefficients without branching on its low bit.
-template<class Ops>
-RADIX_KERNEL_INLINE Pair choose_pair(unsigned bit, Pair a, Pair b) noexcept {
-    if constexpr (Ops::fused)
-        return {Ops::select(bit, a.hi, b.hi), Ops::select(bit, a.lo, b.lo)};
-    else return bit ? a : b;
-}
-
-template<class Ops, bool Cosine>
-double circular(double x) noexcept {
-    if (!(std::abs(x) < inf)) return nan_value;
-    if (std::abs(x) < 0x1p-27) return Cosine ? 1.0 : x;
-    double quick;
-    constexpr auto fn = Cosine ? backend::Op::cos : backend::Op::sin;
-    if (std::abs(x) <= 0x1p-7 && small_angle<fn, Ops>(x, quick)) return quick;
+// Keep the long reduction and double-word polynomials off the common
+// path. Recompute from x, not from a rounded table remainder.
+template<backend::Op Kernel, class Ops>
+double circular_slow(double x) noexcept {
+    using backend::Op;
     const auto [q, r] = detail::reduce_angle(std::abs(x));
-    const unsigned phase = (q + static_cast<unsigned>(Cosine)) & 3u;
+    const unsigned phase = (q + static_cast<unsigned>(Kernel == Op::cos)) & 3u;
     const auto z = math::raw_product<Ops>(r, r);
-    const Pair leading = choose_pair<Ops>(phase & 1u, {1., 0.}, r);
-    auto v = math::circular_series<Ops>(leading, z, phase & 1u);
-    if (ambiguous<Ops>(v, r.hi, math::circular_guard))
+    const auto series = [&](bool cosine) {
+        if (std::abs(x) < 0x1p12)
+            return refine<Ops>(cosine ? Series::cosine : Series::sine, r);
+        return cosine ? math::cosine<Ops>(z) : math::sine<Ops>(r, z);
+    };
+    Pair v = series(phase & 1u);
+    if constexpr (Kernel == Op::tan)
+        v = math::quotient<Ops>(v, series(!(phase & 1u)));
+    if (std::abs(x) >= 0x1p12 && ambiguous<Ops>(v, r.hi, math::circular_guard)) {
         v = refine<Ops>((phase & 1u) ? Series::cosine : Series::sine, r);
-    return toggle_sign(v.hi, Cosine ? 0. : x, phase >> 1);
+        if constexpr (Kernel == Op::tan)
+            v = math::quotient<Ops>(v, refine<Ops>((phase & 1u) ? Series::sine : Series::cosine, r));
+    }
+    return toggle_sign(v.hi, Kernel == Op::cos ? 0. : x, Kernel == Op::tan ? phase & 1u : phase >> 1);
+}
+
+// sin(a+t) = S + C*t + S*(cos(t)-1) + C*(sin(t)-t). Keep the leading
+// multiply-add residual separate from the small nonlinear correction.
+template<class Ops>
+RADIX_KERNEL_INLINE Pair rotate(Pair s, Pair c, double t, double ds, double dc) noexcept {
+    const auto p = math::add_product<Ops>(s.hi, c.hi, t);
+    const double lo = Ops::madd(c.lo, t, s.lo + p.lo);
+    return math::fast_sum(p.hi, Ops::madd(s.hi, dc, Ops::madd(c.hi, ds, lo)));
+}
+
+template<backend::Op Kernel, class Ops>
+double circular(double x) noexcept {
+    using backend::Op;
+    constexpr bool cosine = Kernel == Op::cos;
+    constexpr bool tangent = Kernel == Op::tan;
+    const double ax = std::abs(x);
+    if (!(ax < 0x1p12)) return ax < inf ? circular_slow<Kernel, Ops>(x) : nan_value;
+    if (ax <= 0x1p-7) {
+        if (ax < 0x1p-27) return cosine ? 1. : x;
+        double quick;
+        if (small_angle<Kernel, Ops>(x, quick)) return quick;
+        return circular_slow<Kernel, Ops>(x);
+    }
+
+    // n <= 667544, so the existing three-part reduction also applies to
+    // n/256. The half-turn table is shared by all three functions.
+    const double encoded = ax * (256 * math::two_over_pi) + math::rounding_bias;
+    const double n = encoded - math::rounding_bias;
+    const auto r = math::subtract_quadrants(ax, n * 0x1p-8);
+    if (std::abs(r.hi) < 0x1p-27) return circular_slow<Kernel, Ops>(x);
+    const auto phase = std::bit_cast<std::uint64_t>(encoded) + (cosine ? 256 : 0);
+    const auto& a = backend::tables::rotations[phase & 511];
+    const double t = r.hi, z = t * t;
+    constexpr auto s = short_series<Op::sin>();
+    constexpr auto c = short_series<Op::cos>();
+    const double ds = Ops::madd(t * z, Ops::madd(z, Ops::madd(z, s.c2, s.c1), s.c0), r.lo);
+    const double dc = z * Ops::madd(z, Ops::madd(z, Ops::madd(z, c.c3, c.c2), c.c1), c.c0);
+    auto v = rotate<Ops>(a.sine, a.cosine, t, ds, dc);
+    if constexpr (tangent) {
+        const Pair negative{-a.sine.hi, -a.sine.lo};
+        v = math::quotient<Ops>(v, rotate<Ops>(a.cosine, negative, t, ds, dc));
+    }
+    if (!within_limit(v, tangent ? tangent_limit : rotation_limit)) return circular_slow<Kernel, Ops>(x);
+    return toggle_sign(v.hi, cosine ? 0. : x, tangent ? 0 : phase >> 9);
 }
 
 using math::offset;
@@ -140,24 +195,6 @@ double inverse(double x) noexcept {
     auto v = finish(math::asin_small<Ops>(r));
     if (ambiguous<Ops>(v, r.hi, math::asin_guard)) v = finish(refine<Ops>(Series::arcsine, r));
     return Acos ? v.hi : copy_sign(v.hi, x);
-}
-
-template<class Ops>
-double tangent(double x) noexcept {
-    if (!(std::abs(x) < inf)) return nan_value;
-    if (std::abs(x) < 0x1p-27) return x;
-    double quick;
-    if (std::abs(x) <= 0x1p-7 && small_angle<backend::Op::tan, Ops>(x, quick)) return quick;
-    const auto [q, r] = detail::reduce_angle(std::abs(x));
-    const auto z = math::raw_product<Ops>(r, r);
-    const auto s = math::sine<Ops>(r, z), c = math::cosine<Ops>(z);
-    const auto ratio = [q](Pair a, Pair b) {
-        return math::quotient<Ops>(choose_pair<Ops>(q & 1u, b, a), choose_pair<Ops>(q & 1u, a, b));
-    };
-    auto t = ratio(s, c);
-    if (ambiguous<Ops>(t, r.hi, math::circular_guard))
-        t = ratio(refine<Ops>(Series::sine, r), refine<Ops>(Series::cosine, r));
-    return toggle_sign(t.hi, x, q & 1u);
 }
 
 template<class Ops>
