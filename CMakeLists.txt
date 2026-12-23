@@ -1,39 +1,71 @@
-cmake_minimum_required(VERSION 3.20)
-project(Radix VERSION 0.1.0 LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.21)
+project(Radix VERSION 0.2.0 LANGUAGES CXX)
 
-add_library(radix STATIC
-    src/scalar.cpp
-    src/linalg.cpp
-    src/signal.cpp
-)
-add_library(radix::radix ALIAS radix)
-target_compile_features(radix PUBLIC cxx_std_20)
-target_include_directories(radix PUBLIC
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-    "$<INSTALL_INTERFACE:include>"
-)
-set_target_properties(radix PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_EXTENSIONS OFF)
-if(MSVC)
-    target_compile_options(radix PRIVATE /W4 /fp:precise /utf-8)
-else()
-    target_compile_options(radix PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)
+option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
+option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
+if(PROJECT_IS_TOP_LEVEL AND NOT SKBUILD)
+    include(CTest)
 endif()
 
-if(SKBUILD)
-    find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
+add_library(radix_core INTERFACE)
+add_library(radix::core ALIAS radix_core)
+set_target_properties(radix_core PROPERTIES EXPORT_NAME core)
+target_compile_features(radix_core INTERFACE cxx_std_20)
+target_include_directories(radix_core INTERFACE
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:include>")
+
+function(radix_module name)
+    set(target radix_${name})
+    add_library(${target} STATIC ${ARGN})
+    add_library(radix::${name} ALIAS ${target})
+    set_target_properties(${target} PROPERTIES EXPORT_NAME ${name}
+        POSITION_INDEPENDENT_CODE ON CXX_EXTENSIONS OFF)
+    target_link_libraries(${target} PUBLIC radix::core)
+    target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /fp:precise /utf-8)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)
+    endif()
+endfunction()
+
+radix_module(elementary src/elementary/sqrt.cpp)
+radix_module(linalg src/linalg/vector.cpp src/linalg/matmul.cpp)
+target_link_libraries(radix_linalg PRIVATE radix::elementary)
+radix_module(signal src/signal/fft.cpp src/signal/correlation.cpp)
+
+add_library(radix INTERFACE)
+add_library(radix::radix ALIAS radix)
+target_link_libraries(radix INTERFACE radix::elementary radix::linalg radix::signal)
+
+if(SKBUILD OR RADIX_BUILD_PYTHON)
+    if(SKBUILD AND NOT PROJECT_VERSION VERSION_EQUAL SKBUILD_PROJECT_VERSION)
+        message(FATAL_ERROR "Radix versions in CMake and pyproject.toml must agree")
+    endif()
+    find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
     find_package(pybind11 CONFIG REQUIRED)
-    pybind11_add_module(_core bindings/python.cpp)
+    pybind11_add_module(_core NO_EXTRAS bindings/python/module.cpp
+        bindings/python/elementary.cpp bindings/python/linalg.cpp bindings/python/signal.cpp)
     target_link_libraries(_core PRIVATE radix::radix)
     target_compile_definitions(_core PRIVATE RADIX_VERSION="${PROJECT_VERSION}")
     install(TARGETS _core LIBRARY DESTINATION radix RUNTIME DESTINATION radix)
-elseif(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
-    include(CTest)
-    if(BUILD_TESTING)
-        add_executable(radix_tests tests/native.cpp)
-        target_link_libraries(radix_tests PRIVATE radix::radix)
-        add_test(NAME radix_native COMMAND radix_tests)
-    endif()
-    install(TARGETS radix EXPORT RadixTargets ARCHIVE DESTINATION lib)
+endif()
+
+if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL AND NOT SKBUILD)
+    add_subdirectory(tests/cpp)
+endif()
+if(RADIX_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
+endif()
+
+if(PROJECT_IS_TOP_LEVEL AND NOT SKBUILD)
+    include(CMakePackageConfigHelpers)
+    write_basic_package_version_file(RadixConfigVersion.cmake COMPATIBILITY SameMinorVersion)
+    install(TARGETS radix radix_core radix_elementary radix_linalg radix_signal
+        EXPORT RadixTargets ARCHIVE DESTINATION lib)
     install(DIRECTORY include/ DESTINATION include)
     install(EXPORT RadixTargets NAMESPACE radix:: FILE RadixConfig.cmake DESTINATION lib/cmake/Radix)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/RadixConfigVersion.cmake" DESTINATION lib/cmake/Radix)
+    install(FILES LICENSE DESTINATION share/licenses/Radix)
 endif()

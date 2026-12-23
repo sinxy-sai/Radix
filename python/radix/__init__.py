@@ -1,5 +1,6 @@
-"""Radix numerical kernels. Array inputs can be Python sequences or NumPy arrays."""
+"""Modular C++20 numerical kernels with NumPy-compatible inputs."""
 
-from ._core import __version__, correlate2d, dot, fft, ifft, matmul, norm, sqrt, sum
+from ._core import __version__
+from . import elementary, linalg, signal
 
-__all__ = ["__version__", "sqrt", "sum", "dot", "norm", "matmul", "correlate2d", "fft", "ifft"]
+__all__ = ["__version__", "elementary", "linalg", "signal"]

@@ -1,24 +1,27 @@
-"""Run with the Python interpreter that has radix-math installed."""
+"""Run from a Python environment with radix-math installed."""
 
-import radix
+import numpy as np
+
+from radix import __version__, elementary, linalg, signal
 
 
 def main():
-    print(f"Radix {radix.__version__}")
-    print("sqrt(2)      ", radix.sqrt(2))
-    print("sum          ", radix.sum([1e16, 1, -1e16]))
-    print("dot          ", radix.dot([1, 2, 3], [4, 5, 6]))
-    print("norm         ", radix.norm([3, 4]))
-    print("matmul\n", radix.matmul([[1, 2], [3, 4]], [[5], [6]]))
+    print(f"Radix {__version__}")
+    print("sqrt(2)       ", elementary.sqrt(2))
+    print("sqrt(float32) ", elementary.sqrt(np.array([1, 4, 9], dtype=np.float32)))
+    x, ones = [1e16, 1, -1e16], [1, 1, 1]
+    print("sum           ", linalg.sum(x))
+    print("dot           ", linalg.dot(x, ones))
+    print("matmul        ", linalg.matmul([x], [[1], [1], [1]])[0, 0])
+    print("correlation   ", signal.correlate2d([x], [ones])[0, 1])
+    print("norm          ", linalg.norm([3, 4]))
 
-    # The 3x3 neighborhood from the pixel demo. Keep signed responses.
     image = [[110, 165, 165], [110, 110, 175], [110, 110, 110]]
     edges = [[0, -1, 0], [-1, 4, -1], [0, -1, 0]]
-    print("edge response", radix.correlate2d(image, edges)[1, 1])
-
-    spectrum = radix.fft([1, 2, 3, 4])
-    print("fft          ", spectrum)
-    print("ifft (real)  ", radix.ifft(spectrum).real)
+    print("edge response ", signal.correlate2d(image, edges)[1, 1])
+    spectrum = signal.fft([1, 2, 3, 4])
+    print("fft           ", spectrum)
+    print("ifft (real)   ", signal.ifft(spectrum).real)
 
 
 if __name__ == "__main__":

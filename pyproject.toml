@@ -1,11 +1,11 @@
 [build-system]
-requires = ["scikit-build-core>=0.10,<1", "pybind11>=2.13,<4"]
+requires = ["scikit-build-core>=0.12,<1", "pybind11>=2.13,<4"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "radix-math"
-version = "0.1.0"
-description = "Native C++ numerical kernels with a Python interface"
+version = "0.2.0"
+description = "C++20 elementary functions, linear algebra and signal processing with Python bindings"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -17,12 +17,13 @@ Repository = "https://github.com/sinxy-sai/Radix"
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
+accuracy = ["gmpy2>=2.2,<3"]
 
 [tool.scikit-build]
-cmake.version = ">=3.20"
+cmake.version = ">=3.21"
 wheel.packages = ["python/radix"]
 build-dir = "build/python/{wheel_tag}"
-sdist.include = ["LICENSE", "CMakeLists.txt", "include/**", "src/**", "bindings/**", "python/**", "tests/**", "examples/**"]
+sdist.exclude = ["/build/**", "/dist/**", "/.venv/**", "**/__pycache__/**", "*.pyc"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests/python"]

@@ -1,0 +1,40 @@
+name: Radix checks
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Configure native targets
+        run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DRADIX_BUILD_BENCHMARKS=ON
+      - name: Build native targets
+        run: cmake --build build/ci --config Release
+      - name: Native tests
+        run: ctest --test-dir build/ci -C Release --output-on-failure
+      - name: Install the Python package
+        run: python -m pip install ".[test,accuracy]"
+      - name: Python and accuracy harness tests
+        run: python -m pytest -q tests/python accuracy/test_check.py
+      - name: MPFR checks
+        run: python accuracy/check.py --json build/reports/accuracy.json
+      - name: Benchmark smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: python benchmarks/run.py --quick --native build/ci/benchmarks/radix_bench --json build/reports/benchmark.json
+      - name: Benchmark smoke test (Windows)
+        if: runner.os == 'Windows'
+        run: python benchmarks/run.py --quick --native build/ci/benchmarks/Release/radix_bench.exe --json build/reports/benchmark.json

@@ -1,104 +1,93 @@
 # Radix
 
-Radix 是一个可以从 Python 调用的 C++20 数学库。平方根、向量归约、矩阵乘法、二维互相关和基 2 FFT 都在本仓库的 C++ 源码中实现。核心库仅依赖 C++ 标准库，可独立使用。Python 通过 pybind11 调用同一套内核，NumPy 负责数组存储和类型转换。
+Radix 是一个自研的 C++20 数学库，提供初等函数、线性代数和信号处理三个模块。C++ 核心只依赖标准库，Python 通过 pybind11 调用同一套内核，NumPy 负责数组存储与转换。
 
-## 在 Python 中使用
+**v0.2.0 是一次破坏性更新。** Python 改用 `radix.elementary`、`radix.linalg` 和 `radix.signal`。C++ 统一入口为 `<radix/radix.hpp>`。旧的顶层函数和 `math.hpp` 已移除。
 
-首次安装需要 Git、Python 3.10 或更高版本，以及支持 C++20 的编译器。Windows 可用 Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载。在 PowerShell 中运行以下命令。
+[架构与扩展约定](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
+
+## 用 Python 运行
+
+需要 Python 3.10 以上和支持 C++20 的编译器。Windows 可安装 Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载。以下命令在源码根目录执行。
 
 ```powershell
-git clone https://github.com/sinxy-sai/Radix.git
-Set-Location Radix
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[test]"
+.\.venv\Scripts\python.exe -m pip install -e ".[test,accuracy]"
+.\.venv\Scripts\python.exe examples/first_steps.py
+.\.venv\Scripts\python.exe -m pytest -q tests/python accuracy/test_check.py
 ```
 
-已有项目环境时，在仓库根目录运行示例和测试。
-
-```powershell
-.\.venv\Scripts\python.exe .\examples\first_steps.py
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-Linux 和 macOS 可用 `.venv/bin/python` 替换上述解释器路径。在编辑器中选择这个项目的虚拟环境。安装包名为 `radix-math`，导入名为 `radix`。修改 C++ 代码后，需要重新运行安装命令来编译扩展。
+Linux 和 macOS 将解释器路径换为 `.venv/bin/python`。只需要运行库时可安装 `python -m pip install .`，无需安装 pytest 和 MPFR。修改 C++ 后请重新编译安装扩展。
 
 ```python
-import radix
+import numpy as np
+from radix import elementary, linalg, signal
 
-print(radix.sqrt(2))                        # 1.4142135623730951
-print(radix.sum([1e16, 1, -1e16]))         # 1.0
-print(radix.dot([1, 2, 3], [4, 5, 6]))     # 32.0
-print(radix.norm([3, 4]))                   # 5.0
-print(radix.matmul([[1, 2]], [[3], [4]]))  # [[11.]]
+print(elementary.sqrt(2))                          # 1.4142135623730951
+print(elementary.sqrt(np.array([1, 4, 9], dtype=np.float32)))
+print(linalg.norm([3, 4]))                         # 5.0
 
-x = [1, 2, 3, 4]
-spectrum = radix.fft(x)
-print(radix.ifft(spectrum).real)            # [1. 2. 3. 4.]
+x = [1e16, 1, -1e16]
+print(linalg.sum(x))                               # 1.0
+print(linalg.dot(x, [1, 1, 1]))                    # 1.0
+print(linalg.matmul([x], [[1], [1], [1]])[0, 0])   # 1.0
+print(signal.correlate2d([x], [[1, 1, 1]])[0, 1])  # 1.0
+
+spectrum = signal.fft([1, 2, 3, 4])
+print(signal.ifft(spectrum).real)                  # [1. 2. 3. 4.]
 ```
 
-## 从点积到图像滤波
+| 接口 | 输入与行为 |
+| --- | --- |
+| `elementary.sqrt` | 实数标量或任意形状的实数组。保留有符号零，负数返回 NaN |
+| `linalg.sum`、`linalg.dot` | 一维实向量，点积要求等长。空向量的结果为零 |
+| `linalg.norm` | 先缩放再计算欧氏范数。空向量的结果为零 |
+| `linalg.matmul` | 二维实矩阵，形状 `(m,k)` 和 `(k,n)` 得到 `(m,n)` |
+| `signal.correlate2d` | 二维互相关。核高和宽均为正奇数，核不翻转，边缘复制，输出同尺寸，保留符号 |
+| `signal.fft`、`signal.ifft` | 一维实数或复数，长度为正的 2 的幂。正变换为负指数，逆变换除以长度 |
 
-下面这个例子对每个位置取 3×3 邻域，逐项乘以权重再求和。中心像素的响应为 `4 × 110 − 165 − 110 − 175 − 110 = −120`。如果要显示边缘强度，可以在显示时再取绝对值。
+实数数组支持 `float32` 和 `float64`。Python 整数列表按双精度处理，向量归约返回 Python `float`。FFT 返回 `complex64` 或 `complex128`。类型提升、内存布局及精度限制见[架构文档](docs/architecture.md)。
 
-```python
-import radix
+## 独立构建 C++
 
-gray = [[110, 165, 165],
-        [110, 110, 175],
-        [110, 110, 110]]
-kernel = [[ 0, -1,  0],
-          [-1,  4, -1],
-          [ 0, -1,  0]]
-response = radix.correlate2d(gray, kernel)
-print(response[1, 1])  # -120.0
+需要 CMake 3.21 或更高版本。以下流程不依赖 Python。
+
+```sh
+cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DRADIX_BUILD_BENCHMARKS=ON
+cmake --build build/native --config Release
+ctest --test-dir build/native -C Release --output-on-failure
+cmake --install build/native --config Release --prefix build/native/install
 ```
 
-## 计算规则与源码
+接入 CMake 项目时，可以用 `add_subdirectory(path/to/Radix)` 从源码引入。使用安装版本时，将安装目录加入 `CMAKE_PREFIX_PATH` 并调用 `find_package(Radix 0.2 CONFIG REQUIRED)`。
 
-| Python 接口 | 行为 | C++ 实现 |
-| --- | --- | --- |
-| `sqrt(x)` | 标量平方根。保留负零，负数返回 NaN | [逐位开方](src/scalar.cpp) |
-| `sum(x)`、`dot(a, b)` | 一维向量。使用 Neumaier 补偿求和，点积要求等长 | [向量归约](src/linalg.cpp) |
-| `norm(x)` | 欧氏范数。先按最大绝对值缩放，再平方、累加、开方 | [向量归约](src/linalg.cpp) |
-| `matmul(a, b)` | 二维矩阵相乘，形状为 `(m,k)` 和 `(k,n)`，返回 `(m,n)` | [按行遍历](src/linalg.cpp) |
-| `correlate2d(image, kernel)` | 二维单通道互相关。核的高和宽均为正奇数，保持核方向，边界复制最近像素，输出尺寸不变 | [二维滤波](src/linalg.cpp) |
-| `fft(x)`、`ifft(x)` | 一维实数或复数输入，长度为 1、2、4、8 等 2 的幂。正变换使用负指数，逆变换除以长度 | [位反转与蝶形运算](src/signal.cpp) |
-
-实数向量和矩阵按 `float64` 计算。FFT 使用 `complex128`，旋转因子由标准库的 `sin` 和 `cos` 产生。大整数转换为双精度浮点数可能丢失精度。补偿求和可减少累加误差，乘法本身仍受浮点精度和范围限制。
-
-绑定接受列表、元组和 NumPy 数组。类型、对齐和行主序布局符合要求的数组可直接读取，其余输入按需转换。计算期间会释放 Python GIL，请勿在其他线程中同时改写输入数组。函数不会就地修改输入，矩阵和频谱结果以 NumPy 数组返回。
-
-## 单独使用 C++
-
-需要 CMake 3.20 以上。此构建路径无需安装 Python、NumPy 或 pybind11。
-
-```powershell
-cmake -S . -B build/msvc -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/msvc --config Release
-ctest --test-dir build/msvc -C Release --output-on-failure
-cmake --install build/msvc --config Release --prefix build/install
+```cmake
+target_link_libraries(my_app PRIVATE radix::radix)
 ```
 
-在自己的 CMake 项目中用 `add_subdirectory(path/to/Radix)` 引入，或在配置时设置 `CMAKE_PREFIX_PATH` 为安装目录并调用 `find_package(Radix CONFIG REQUIRED)`。两种方式都通过 `target_link_libraries(my_app PRIVATE radix::radix)` 链接。
+也可以按需链接 `radix::core`、`radix::elementary`、`radix::linalg` 或 `radix::signal`。
 
 ```cpp
-#include <radix/math.hpp>
-#include <iostream>
+#include <radix/radix.hpp>
 
 int main() {
     const double a[] = {1, 2, 3, 4};
     const double b[] = {5, 6};
-    const auto c = radix::matmul({a, 2, 2}, {b, 2, 1});
-    std::cout << c(0, 0) << ' ' << c(1, 0);  // 17 39
+    auto result = radix::linalg::matmul<double>({a, 2, 2}, {b, 2, 1});
+    return result(0, 0) == 17 && result(1, 0) == 39 ? 0 : 1;
 }
 ```
 
-[公共头文件](include/radix/math.hpp) 中的 `VectorView` 和 `MatrixView` 只借用连续内存，数据的生命周期应覆盖整个调用。矩阵按行主序存放，元素下标从零开始且不做越界检查。计算返回的 `Matrix` 持有结果，可以通过 `.view()` 传给下一步运算。
+## 验证与基准
 
-## 如何验证
+在已安装 `.[test,accuracy]` 的环境中运行以下命令。性能基准使用上面编译的 Release 可执行文件。
 
-- [C++ 测试](tests/native.cpp) 将自写平方根与 `std::sqrt` 逐值比较，覆盖极值、次正规数和 50,000 个随机位模式，同时验证向量、矩阵、滤波及频谱结果。
-- [Python 测试](tests/test_radix.py) 使用标准库和 NumPy 作为参考，覆盖 2 的幂附近的舍入、极端数量级、非连续输入、空矩阵、结果内存生命周期、错误参数和 FFT 往返。
+```powershell
+.\.venv\Scripts\python.exe accuracy/check.py --json build/reports/accuracy.json
+.\.venv\Scripts\python.exe benchmarks/run.py --native build/native/benchmarks/Release/radix_bench.exe --json build/reports/benchmark.json
+```
+
+单配置生成器通常将基准程序放在 `build/native/benchmarks/radix_bench`。只测 Python 时省略 `--native`。参数、判定阈值和结果解读见[验证指南](docs/validation.md)。
 
 ## 许可证
 

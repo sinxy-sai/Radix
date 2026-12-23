@@ -1,0 +1,5 @@
+foreach(module IN ITEMS core elementary linalg signal)
+    add_executable(test_${module} test_${module}.cpp)
+    target_link_libraries(test_${module} PRIVATE radix::${module})
+    add_test(NAME radix.${module} COMMAND test_${module})
+endforeach()
