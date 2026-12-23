@@ -1,137 +1,170 @@
-# Radix
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/radix/Radix-Horizontal-Dark.svg">
+    <img src="./assets/radix/Radix-Horizontal.svg" width="260" height="88" alt="Radix">
+  </picture>
+</p>
 
-Radix 是用 C++20 实现的底层数学库。Python 通过 pybind11 调用同一套标量和数组内核，NumPy 负责输入转换、形状广播与结果视图。
+<p align="center"><strong>面向 C++20 和 Python 的基础数学库</strong></p>
 
-**0.4.0.dev9 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。15 个双精度标量函数使用自适应舍入，覆盖三角、反三角、指数、对数和幂。支持 FMA3 时，指数、对数和幂先检查[误差区间的两个端点](docs/fused-rounding.md)。难以判定的输入继续用[双字、六字及 BigInt 区间](docs/multiword-rounding.md)重算。
+<p align="center">
+  <a href="examples/first_steps.py">Python 示例</a> ·
+  <a href="examples/cpp">C++ 示例</a> ·
+  <a href="docs/architecture.md">架构与算法</a> ·
+  <a href="docs/validation.md">验证指南</a> ·
+  <a href="docs/comparison-fused.md">性能实测</a>
+</p>
 
-[与 dev7、dev8 及 C++ 标准库对比](docs/comparison-fused.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
+Radix 用同一套 C++ 内核计算标量和数组。你可以直接链接原生库，也可以在 Python 中传入数值、列表或 NumPy 数组。原生库只依赖 C++ 标准库。
 
-## 运算范围
+- **浮点运算**　26 个实数函数支持 `float32` 和 `float64`。其中 15 个双精度初等函数采用自适应舍入，在结果接近舍入中点时按需提高计算精度。
+- **数组计算**　Python 接口支持 NumPy 广播。在支持 AVX2 和 FMA3 的 x86-64 处理器上，Radix 会自动选择对应内核。其他平台使用标量实现。
+- **整数与定点数**　`BigInt` 提供任意精度整数运算，`FixedPoint` 用 32 位有符号整数表示二进制定点数。
 
-| 模块 | 用途 | 函数 |
-| --- | --- | --- |
-| `core` | 对齐数组、数值特征、常量 | `zeros`、`finfo`、`constants` |
-| `arithmetic` | 整数和定点数类型 | `BigInt`、`FixedPoint` |
-| `arithmetic` | 四则运算与余数 | `add`、`subtract`、`multiply`、`divide`、`fmod` |
-| `arithmetic` | 绝对值和取整 | `abs`、`trunc`、`floor`、`ceil`、`round` |
-| `elementary` | 平方根和幂 | `sqrt`、`pow` |
-| `elementary` | 指数与对数 | `exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p` |
-| `elementary` | 三角和反三角 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2` |
+## Python 快速上手
 
-26 个浮点运算都支持 `float32` 和 `float64`。角度使用弧度，`atan2(y, x)` 先传纵坐标。`round` 在半整数处向远离零的方向舍入，`fmod` 取截断商的余数。定义域外的实数结果通常为 NaN，浮点除零遵循 IEEE 754。
+从源码安装需要 Python 3.10 或更高版本和支持 C++20 的编译器。Windows 可使用 Visual Studio 2022 的“使用 C++ 的桌面开发”工作负载。在已激活的虚拟环境中运行以下命令。
 
-## Python
-
-需要 Python 3.10 以上和支持 C++20 的编译器。Windows 可安装 Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载。在源码根目录运行以下命令。
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[test,accuracy]"
-.\.venv\Scripts\python.exe examples/first_steps.py
-.\.venv\Scripts\python.exe -m pytest -q tests/python accuracy/test_check.py
+```sh
+git clone https://github.com/sinxy-sai/Radix.git
+cd Radix
+python -m pip install .
 ```
 
-Linux 和 macOS 将解释器路径换为 `.venv/bin/python`。只需使用库时可安装 `python -m pip install .`。修改 C++ 后需要重新构建扩展。
+安装包名为 `radix-math`，导入名为 `radix`。下面的例子对两行数据分别开方，再给每一列加上不同的偏移量。
 
 ```python
 import numpy as np
-from radix import arithmetic, core, elementary
+from radix import arithmetic, elementary
 
-x = core.zeros((2, 3), np.float32)
-x[:] = [[1, 4, 9], [16, 25, 36]]
-roots = elementary.sqrt(x)
-print(arithmetic.add(roots, np.array([1, 2, 3], np.float32)))
+x = np.array([[1, 4, 9], [16, 25, 36]], dtype=np.float32)
+offset = np.array([1, 2, 3], dtype=np.float32)
+print(arithmetic.add(elementary.sqrt(x), offset))
 # [[2. 4. 6.]
 #  [5. 7. 9.]]
-
-print(arithmetic.round([-1.5, 1.5]))         # [-2.  2.]
-print(arithmetic.fmod(-7, 3))               # -1.0
-print(elementary.pow(-2, 3))                # -8.0
-print(elementary.log2(1024))                # 10.0
-print(elementary.sin(core.constants().pi/2))  # 1.0
-print(elementary.expm1(elementary.log1p(1e-20)))  # 1e-20
 ```
 
-在浮点函数中，Python 数值标量和零维数组得到 Python `float`，其他输入得到 NumPy 数组。只有全部输入都是 `float16` 或 `float32` 时才使用单精度，其余实数输入转为双精度。二元运算支持 NumPy 广播，形状冲突会抛出 `core.ShapeError`。
+标量和零维数组返回 Python `float`。其他输入返回 NumPy 数组。只有所有输入都是 `float16` 或 `float32` 时，结果才使用单精度。例如，给 `float32` 数组加上 Python 整数会得到 `float64` 数组。形状无法广播时会抛出 `radix.core.ShapeError`。
+
+### 保留微小变化
+
+当 `x` 很小时，先计算 `1 + x` 可能已经丢掉了增量。`log1p` 和 `expm1` 可以直接处理这类输入。
+
+```python
+from radix import elementary
+
+x = 1e-20
+print(elementary.log(1 + x))                  # 0.0
+print(elementary.log1p(x))                    # 1e-20
+print(elementary.expm1(elementary.log1p(x)))  # 1e-20
+```
 
 ### 整数与定点数
 
-用下面两个标量类型的运算符保留整数和定点语义。普通 `arithmetic.add` 等函数仍按浮点数计算。
+需要保留整数或定点语义时，直接使用对应类型的运算符。`arithmetic.add` 等逐元素函数会把输入转换为浮点数。
 
 ```python
 from radix.arithmetic import BigInt, FixedPoint
 
 n = BigInt("18446744073709551616")
-print(n * n)                       # 340282366920938463463374607431768211456
-print(int(BigInt(-7) // 3))        # -3
-print(int(BigInt(-7) % 3))         # 2
+print(n + 1)                           # 18446744073709551617
 
-gain = FixedPoint.from_ratio(3, 2) # 默认 16 位小数
-print(gain.raw)                    # 98304
-print(float(gain * FixedPoint(-2)))  # -3.0
-print(gain.rescale(8).raw)         # 384
+gain = FixedPoint.from_ratio(3, 2)     # 默认有 16 个小数位
+print(gain.raw)                        # 98304
+print(float(gain * FixedPoint(-2)))    # -3.0
+print(gain.rescale(8).raw)             # 384
 ```
 
-`BigInt` 使用动态存储，支持带符号的加、减、乘、整数除法、余数、比较和十进制转换。Python 的 `//` 向下取整，C++ 的 `/` 向零截断。定点数用有符号 32 位原始值和 0 至 31 个小数位。格式不同的操作数需先显式 `rescale`。中点向远离零的方向舍入，溢出抛出 `OverflowError`，整数和定点除零抛出 `ZeroDivisionError`。
+`BigInt` 在 Python 中用 `//` 向下取整，在 C++ 中用 `/` 向零截断。`FixedPoint` 支持 0 至 31 个小数位，格式不同时需先用 `rescale` 统一。定点运算在中点处向远离零的方向舍入，溢出时抛出异常。
 
-### SIMD 和 FMA
+## C++ 集成
 
-通过 `radix.core.backend` 或 C++ 的 `radix::backend::name()` 查看可用的数组后端。支持 AVX2 的 x86-64 构建可对除 `fmod` 外的 25 个浮点运算使用向量内核。特殊输入所在的分组、数组尾部和其他架构使用标量路径。启动进程前设置 `RADIX_DISABLE_SIMD=1` 可强制使用标量。构建时指定 `-DRADIX_ENABLE_SIMD=OFF` 可完全排除 AVX2 源文件。
-
-在支持 AVX2 和 FMA3 的 x86-64 机器上，Radix 会自动启用融合乘加。通过 `radix.core.fma_enabled` 或 C++ 的 `radix::backend::fma_enabled()` 可查询实际状态。启动前设置 `RADIX_DISABLE_FMA=1` 可以保留 AVX2 并单独关闭 FMA。构建时也可指定 `-DRADIX_ENABLE_FMA=OFF`。关闭 SIMD 会同时关闭 FMA。
-
-## 独立构建 C++
-
-需要 CMake 3.21 或更高版本，原生库只依赖 C++ 标准库。
+独立构建需要 CMake 3.21 或更高版本，无需安装 Python。在仓库根目录运行以下命令，将头文件、静态库和 CMake 配置安装到本地目录。
 
 ```sh
 cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DRADIX_BUILD_BENCHMARKS=ON
 cmake --build build/native --config Release
-ctest --test-dir build/native -C Release --output-on-failure
 cmake --install build/native --config Release --prefix build/native/install
 ```
 
-可以通过 `add_subdirectory(path/to/Radix)` 从源码引入，也可以把新的安装前缀加入 `CMAKE_PREFIX_PATH` 后使用已安装的包。升级时请用新的安装目录，避免旧版头文件残留。
+在应用的 `CMakeLists.txt` 中链接 Radix。配置应用时，将 `CMAKE_PREFIX_PATH` 指向上一步安装目录的绝对路径。
 
 ```cmake
 find_package(Radix 0.4 CONFIG REQUIRED)
+add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE radix::radix)
 ```
 
-可独立链接 `radix::core`、`radix::arithmetic` 或 `radix::elementary`。批量调用接受只读视图并返回拥有存储的 `Buffer<T>`。
+数组入口接收只读视图，返回持有结果内存的 `Buffer<T>`。二元运算要求两个输入等长，或其中一个长度为 1。
 
 ```cpp
 #include <radix/radix.hpp>
+#include <iostream>
 
 int main() {
     const double x[] = {1, 4, 9};
     const double offset[] = {1};
     auto roots = radix::elementary::sqrt<double>(x);
     auto y = radix::arithmetic::add<double>(roots, offset);
-    return radix::elementary::log2(y[2]) == 2 ? 0 : 1;
+    std::cout << y[0] << ' ' << y[1] << ' ' << y[2] << '\n';  // 2 3 4
 }
 ```
 
+也可通过 `add_subdirectory` 引入源码，按需链接 `radix::core`、`radix::arithmetic` 或 `radix::elementary`。完整工程见 [examples/cpp](examples/cpp)。
+
+## API 速查
+
+| 模块 | 用途 | 接口 |
+| --- | --- | --- |
+| `core` | 对齐数组、数值特征与常量 | `zeros`、`finfo`、`constants` |
+| `arithmetic` | 整数与定点数 | `BigInt`、`FixedPoint` |
+| `arithmetic` | 四则运算与余数 | `add`、`subtract`、`multiply`、`divide`、`fmod` |
+| `arithmetic` | 绝对值与取整 | `abs`、`trunc`、`floor`、`ceil`、`round` |
+| `elementary` | 平方根与幂 | `sqrt`、`pow` |
+| `elementary` | 指数与对数 | `exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p` |
+| `elementary` | 三角与反三角 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2` |
+
+角度使用弧度，`atan2(y, x)` 先传纵坐标。`round` 在半整数处向远离零的方向舍入。`fmod` 使用向零截断的商，例如 `fmod(-7, 3)` 返回 `-1.0`。
+
 ## 精度与性能
 
-安装测试依赖并完成上面的 Release 构建后，按需选择一个级别。默认运行快速检查，完整压力测试只在 `full` 中执行。
+Radix 先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
-```powershell
-.\.venv\Scripts\python.exe -m accuracy.verify
-.\.venv\Scripts\python.exe -m accuracy.verify focus
-.\.venv\Scripts\python.exe -m accuracy.verify full
+开发版 **0.4.0.dev9** 在 1,472,000 个双精度压力样本中，标量和数组结果均与 MPFR 参考值一致。该结果仅覆盖测试样本，无法证明所有输入都能正确舍入。
+
+在 Ryzen 7 7840HS、MSVC Release、AVX2 和 FMA3 环境中，15 项常规双精度运算的数组耗时比 C++ 标准库循环低 46.2%，标量耗时高 36.1%。数组长度为 4,096，汇总取各函数耗时比的几何平均。[完整对照报告](docs/comparison-fused.md)列出了逐项数据、输入范围和复测方法。
+
+<details>
+<summary>查看或切换 SIMD 与 FMA 后端</summary>
+
+| 操作 | SIMD | FMA |
+| --- | --- | --- |
+| Python 查询 | `radix.core.backend` | `radix.core.fma_enabled` |
+| C++ 查询 | `radix::backend::name()` | `radix::backend::fma_enabled()` |
+| 启动进程前禁用 | `RADIX_DISABLE_SIMD=1` | `RADIX_DISABLE_FMA=1` |
+| 配置 CMake 时禁用 | `-DRADIX_ENABLE_SIMD=OFF` | `-DRADIX_ENABLE_FMA=OFF` |
+
+关闭 SIMD 会同时关闭 FMA。单独关闭 FMA 后仍可使用 AVX2。
+
+</details>
+
+## 开发与测试
+
+完成上面的 C++ 构建后，在仓库根目录安装测试依赖并运行快速检查。修改原生代码后，需要重新编译 C++ 目标并重新安装 Python 扩展。
+
+```sh
+python -m pip install -e ".[test,accuracy]"
+python -m accuracy.verify
 ```
 
-以下命令可以分别检查误差预算、生成精度报告和测量耗时。
+| 场景 | 命令 |
+| --- | --- |
+| 日常检查，覆盖 CTest、Python 接口和 186 个固定边界 | `python -m accuracy.verify` |
+| 指数、对数与幂专项 | `python -m accuracy.verify focus` |
+| 三角与反三角专项 | `python -m accuracy.verify focus --group trig` |
+| 完整验证，包含 MPFR 压力测试和关闭 FMA 的对照 | `python -m accuracy.verify full` |
 
-```powershell
-.\.venv\Scripts\python.exe -m accuracy.bounds
-.\.venv\Scripts\python.exe accuracy/check.py --json build/reports/accuracy.json
-.\.venv\Scripts\python.exe -m benchmarks.compare --native build/native/benchmarks/Release/radix_compare.exe --json build/reports/compare.json
-.\.venv\Scripts\python.exe benchmarks/run.py --native build/native/benchmarks/Release/radix_bench.exe --json build/reports/benchmark.json
-```
-
-单配置生成器通常将原生基准程序放在 `build/native/benchmarks/radix_bench`。误差阈值、输入选取和耗时范围见[验证指南](docs/validation.md)。
+数据集、精度阈值和基准命令见[验证指南](docs/validation.md)。
 
 ## 许可证
 
