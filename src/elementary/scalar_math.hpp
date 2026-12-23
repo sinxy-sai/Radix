@@ -2,6 +2,7 @@
 
 #include "functions.hpp"
 #include "scalar_exp.hpp"
+#include "scalar_log.hpp"
 #include "scalar_trig.hpp"
 
 namespace radix::elementary::detail {
@@ -11,7 +12,9 @@ constexpr Functions kernels() noexcept {
     using backend::Op;
     return {circular<Ops, false>, circular<Ops, true>, tangent<Ops>,
             inverse<Ops, false>, inverse<Ops, true>, arctangent<Ops>, angle<Ops>,
-            exponential<Op::exp, Ops>, exponential<Op::exp2, Ops>, exponential<Op::expm1, Ops>};
+            exponential<Op::exp, Ops>, exponential<Op::exp2, Ops>, exponential<Op::expm1, Ops>,
+            logarithm<Op::log, Ops>, log_shifted<Ops>, logarithm<Op::log2, Ops>,
+            logarithm<Op::log10, Ops>, power<Ops>};
 }
 
 }  // namespace radix::elementary::detail

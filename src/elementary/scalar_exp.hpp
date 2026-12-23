@@ -23,6 +23,12 @@ inline double subnormal(backend::math::Split<double> m, int k) noexcept {
     return std::bit_cast<double>(integer);
 }
 
+RADIX_KERNEL_INLINE double scale_result(backend::math::Split<double> value, int k) noexcept {
+    if (k < -1022 || (k == -1022 && value.hi < 1)) return subnormal(value, k);
+    if (k > 1023) return std::ldexp(value.hi, k);
+    return value.hi * binary_scale(k);
+}
+
 template<backend::Op Kernel, class Ops>
 double exponential(double x) noexcept {
     using backend::Op;
@@ -33,7 +39,13 @@ double exponential(double x) noexcept {
         return minus_one ? -1. : 0.;
     }
     if (x >= (two ? 1024. : 710.)) return constants::infinity<double>;
+    if constexpr (!two) {
+        if (x == backend::math::exp_halfway<Kernel>) return backend::math::exp_successor<Kernel>;
+    }
     if (std::abs(x) < 0x1p-55) return minus_one ? x : 1.;
+    // n is zero on this whole interval. Bypass the table and scaling.
+    if (std::abs(x) <= (two ? 0x1p-6 : 0x1p-7))
+        return backend::math::exp_kernel<Kernel, Ops>(x, 0., 1., 0., 1.).hi;
 
     const double step = x * (two ? 32. : 32 * backend::exp_constants::inv_ln2);
     const double encoded = step + backend::math::rounding_bias;
@@ -43,9 +55,7 @@ double exponential(double x) noexcept {
     const double inverse = minus_one && k <= 1022 ? binary_scale(-k) : 0.; // k >= -55 for expm1
     const auto value = backend::math::exp_kernel<Kernel, Ops>(
         x, n, table::exp_hi[i], table::exp_lo[i], inverse);
-    if (k < -1022 || (k == -1022 && value.hi < 1)) return subnormal(value, k);
-    if (k > 1023) return std::ldexp(value.hi, k);
-    return value.hi * binary_scale(k);
+    return scale_result(value, k);
 }
 
 }  // namespace radix::elementary::detail

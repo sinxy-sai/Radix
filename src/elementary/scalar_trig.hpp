@@ -1,15 +1,15 @@
 #pragma once
 
 #include <radix/elementary.hpp>
+#include "backend/dispatch.hpp"
 #include "backend/trig_kernel.hpp"
 #include "reduction.hpp"
 #include "scalar_sign.hpp"
+#include "sqrt_kernel.hpp"
 
+#include <bit>
 #include <cmath>
-
-#if defined(__x86_64__) || defined(_M_X64)
-#include <emmintrin.h>
-#endif
+#include <cstdint>
 
 namespace radix::elementary::detail {
 
@@ -20,10 +20,38 @@ inline constexpr double half_pi = math::half_pi;
 inline constexpr double nan_value = constants::quiet_nan<double>;
 inline constexpr double inf = constants::infinity<double>;
 
+// 2^-27 <= |x| <= 2^-7. Compute the small correction first. Even
+// without FMA its rounding error is suppressed by x^2 <= 2^-14.
+// Reserve 1/512 of a spacing at each midpoint for evaluation and
+// truncation error. Ambiguous inputs use the full compensated kernel.
+template<backend::Op Kernel, class Ops>
+RADIX_KERNEL_INLINE bool small_angle(double x, double& value) noexcept {
+    using backend::Op;
+    constexpr bool cosine = Kernel == Op::cos;
+    struct Series { double c0, c1, c2, c3; };
+    constexpr auto c = []() -> Series {
+        if constexpr (Kernel == Op::sin) return {-1. / 6, 1. / 120, -1. / 5040, 1. / 362880};
+        if constexpr (Kernel == Op::cos) return {-0.5, 1. / 24, -1. / 720, 1. / 40320};
+        if constexpr (Kernel == Op::tan) return {1. / 3, 2. / 15, 17. / 315, 62. / 2835};
+        if constexpr (Kernel == Op::atan) return {-1. / 3, 1. / 5, -1. / 7, 1. / 9};
+    }();
+    const double z = x * x;
+    const double p = Ops::madd(z * z, Ops::madd(z, c.c3, c.c2), Ops::madd(z, c.c1, c.c0));
+    const auto s = math::fast_sum(cosine ? 1. : x, (cosine ? z : x * z) * p);
+    // At a power of two the smaller spacing is the one below it.
+    const auto previous = std::bit_cast<std::uint64_t>(std::abs(s.hi)) - 1;
+    const auto unit = std::bit_cast<double>(previous & 0x7ff0000000000000ULL);
+    value = s.hi;
+    return std::abs(s.lo) < 0x1.fep-54 * unit;
+}
+
 template<class Ops, bool Cosine>
 double circular(double x) noexcept {
     if (!(std::abs(x) < inf)) return nan_value;
     if (std::abs(x) < 0x1p-27) return Cosine ? 1.0 : x;
+    double quick;
+    constexpr auto fn = Cosine ? backend::Op::cos : backend::Op::sin;
+    if (std::abs(x) <= 0x1p-7 && small_angle<fn, Ops>(x, quick)) return quick;
     const auto [q, r] = detail::reduce_angle(std::abs(x));
     const unsigned phase = (q + static_cast<unsigned>(Cosine)) & 3u;
     const auto z = math::raw_product<Ops>(r, r);
@@ -77,11 +105,7 @@ double inverse(double x) noexcept {
     // 1-|x| is exact here. Carry the square root residual into the
     // half-angle series, especially for acos near its zero at +1.
     const double t = (1 - ax) * 0.5;
-#if defined(__x86_64__) || defined(_M_X64)
-    const double s = _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(t)));
-#else
-    const double s = elementary::sqrt(t);
-#endif
+    const double s = scalar_sqrt(t);
     const auto a = math::asin_small<Ops>(math::corrected_root<Ops>(t, s));
     const Pair minus_twice{-2 * a.hi, -2 * a.lo};
     if constexpr (Acos) return x < 0 ? offset(2, minus_twice).hi : 2 * a.hi;
@@ -92,6 +116,8 @@ template<class Ops>
 double tangent(double x) noexcept {
     if (!(std::abs(x) < inf)) return nan_value;
     if (std::abs(x) < 0x1p-27) return x;
+    double quick;
+    if (std::abs(x) <= 0x1p-7 && small_angle<backend::Op::tan, Ops>(x, quick)) return quick;
     const auto [q, r] = detail::reduce_angle(std::abs(x));
     const auto z = math::raw_product<Ops>(r, r);
     const auto s = math::sine<Ops>(r, z), c = math::cosine<Ops>(z);
@@ -103,6 +129,8 @@ template<class Ops>
 double arctangent(double x) noexcept {
     const double a = std::abs(x);
     if (!(a >= 0x1p-27)) return x;  // Includes NaN and signed zero.
+    double quick;
+    if (a <= 0x1p-7 && small_angle<backend::Op::atan, Ops>(x, quick)) return quick;
     if (a <= 1) return copy_sign(atan_unit<Ops>(a, 1).hi, x);
     const auto t = atan_unit<Ops>(1, a);
     return copy_sign(offset(1, Pair{-t.hi, -t.lo}).hi, x);

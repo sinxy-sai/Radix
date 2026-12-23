@@ -85,11 +85,6 @@ std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
         case Op::multiply: return loop<Op::multiply>(a, b, out);
         case Op::divide: return loop<Op::divide>(a, b, out);
         case Op::sqrt: return loop<Op::sqrt>(a, b, out);
-        case Op::log: return math_prefix<Op::log, math::Portable>(a, b, out, fallback, binary);
-        case Op::log2: return math_prefix<Op::log2, math::Portable>(a, b, out, fallback, binary);
-        case Op::log10: return math_prefix<Op::log10, math::Portable>(a, b, out, fallback, binary);
-        case Op::log1p: return math_prefix<Op::log1p, math::Portable>(a, b, out, fallback, binary);
-        case Op::pow: return math_prefix<Op::pow, math::Portable>(a, b, out, fallback, binary);
         default:
 #ifdef RADIX_HAS_FMA
             if (fma_enabled()) return fused_prefix(op, a, b, out, fallback, binary);

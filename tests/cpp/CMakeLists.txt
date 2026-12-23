@@ -3,6 +3,7 @@ foreach(module IN ITEMS core arithmetic elementary)
     target_link_libraries(test_${module} PRIVATE radix::${module})
     add_test(NAME radix.${module} COMMAND test_${module})
 endforeach()
+target_include_directories(test_elementary PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
 add_executable(test_numbers test_numbers.cpp)
 target_link_libraries(test_numbers PRIVATE radix::arithmetic)

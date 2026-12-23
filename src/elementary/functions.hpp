@@ -9,6 +9,8 @@ struct Functions {
     Unary sin, cos, tan, asin, acos, atan;
     double (*atan2)(double, double) noexcept;
     Unary exp, exp2, expm1;
+    Unary log, log1p, log2, log10;
+    double (*pow)(double, double) noexcept;
 };
 
 extern const Functions portable;

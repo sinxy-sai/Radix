@@ -1,5 +1,6 @@
 #include <radix/elementary.hpp>
 #include "check.hpp"
+#include "elementary/sqrt_kernel.hpp"
 
 #include <bit>
 #include <cmath>
@@ -47,6 +48,8 @@ void test_functions() {
         check(el::exp(1.) == 0x1.5bf0a8b145769p+1, "exp one");
         check(el::exp2(.5) == 0x1.6a09e667f3bcdp+0, "exp2 half");
         check(el::expm1(0x1.fffffffffffffp-2) == 0x1.4c2531c3c0d37p-1, "expm1 below half");
+        check(el::exp(0x1p-53) == 0x1.0000000000001p0, "exp at the first midpoint");
+        check(el::expm1(0x1p-52) == 0x1.0000000000001p-52, "expm1 at the first midpoint");
         check(el::exp2(-1075.) == 0 &&
               el::exp2(std::nextafter(-1075., 0.)) == L::denorm_min(), "exp2 underflow");
         check(el::expm1(-L::denorm_min()) == -L::denorm_min() &&
@@ -100,7 +103,10 @@ void test_sqrt() {
     for (int i = 0; i < 50000; ++i) {
         const auto bits = static_cast<UInt>(static_cast<UInt>(rng()) >> 1);
         const T x = std::bit_cast<T>(bits);
-        if (std::isfinite(x)) check(el::sqrt(x) == std::sqrt(x), "sqrt random bits");
+        if (std::isfinite(x)) {
+            const T exact = el::detail::digit_sqrt(x);
+            check(exact == std::sqrt(x) && el::sqrt(x) == exact, "sqrt random bits");
+        }
     }
 }
 

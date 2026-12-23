@@ -32,12 +32,36 @@ inline __m256d magnitude(const D4& x) noexcept {
 
 inline bool all(__m256d mask) noexcept { return _mm256_movemask_pd(mask) == 15; }
 
-inline D4 gather(const double* table, __m128i i) noexcept {
-    return _mm256_i32gather_pd(table, i, 8);
+inline D4 gather(const double* table, __m256i i) noexcept {
+    return _mm256_i64gather_pd(table, i, 8);
 }
+
+// For a rounded step n = 32*k+i the low five bits give i. Clearing
+// them and shifting by 47 produces the exponent increment for 2^k.
+struct ExpStep {
+    D4 n;
+    __m256i i, increment;
+
+    explicit ExpStep(const D4& step) noexcept {
+        const D4 encoded = step + math::rounding_bias;
+        const auto bits = _mm256_castpd_si256(encoded.v);
+        n = encoded - math::rounding_bias;
+        i = _mm256_and_si256(bits, _mm256_set1_epi64x(31));
+        increment = _mm256_slli_epi64(_mm256_xor_si256(bits, i), 52 - 5);
+    }
+
+    D4 scale() const noexcept {
+        return _mm256_castsi256_pd(_mm256_add_epi64(_mm256_set1_epi64x(0x3ff0000000000000LL), increment));
+    }
+
+    D4 inverse() const noexcept {
+        return _mm256_castsi256_pd(_mm256_sub_epi64(_mm256_set1_epi64x(0x3ff0000000000000LL), increment));
+    }
+};
 
 // The exponent bits become the low bits of a double in [2^52, 2^52+2048).
 // Subtract the bias and 2^52 to convert all four exponents exactly.
+template<class Ops>
 inline math::Split<D4> log_positive(const D4& x) noexcept {
     const auto bits = _mm256_castpd_si256(x.v);
     const auto exponents = _mm256_srli_epi64(bits, 52);
@@ -45,13 +69,15 @@ inline math::Split<D4> log_positive(const D4& x) noexcept {
     const D4 k = D4{_mm256_castsi256_pd(encoded)} - (0x1p52 + 1023);
     const auto fraction = _mm256_and_si256(bits, _mm256_set1_epi64x(0xfffffffffffffLL));
     const D4 m = _mm256_castsi256_pd(_mm256_or_si256(fraction, _mm256_set1_epi64x(0x3ff0000000000000LL)));
-    const auto i = _mm256_cvttpd_epi32(((m - 1.) * 64. + 0.5).v);
-    const D4 c = 1. + D4{_mm256_cvtepi32_pd(i)} * 0x1p-6;
-    return math::log_kernel(k, m, c, gather(tables::inverse, i),
-                            gather(tables::log_hi, i), gather(tables::log_lo, i));
+    const auto rounded = _mm256_add_epi64(fraction, _mm256_set1_epi64x(1LL << 45));
+    const auto i = _mm256_srli_epi64(rounded, 46);
+    const auto one = _mm256_set1_epi64x(0x3ff0000000000000LL);
+    const D4 c = _mm256_castsi256_pd(_mm256_add_epi64(one, _mm256_slli_epi64(i, 46)));
+    return math::log_kernel<Ops>(k, m, c, gather(tables::inverse, i),
+                                gather(tables::log_hi, i), gather(tables::log_lo, i));
 }
 
-template<Op Kernel>
+template<Op Kernel, class Ops>
 bool logarithmic(const D4& x, const D4& y, D4& result) noexcept {
     math::Split<D4> u{x, 0.0};
     if constexpr (Kernel == Op::log1p) u = math::sum(D4{1.0}, x);
@@ -69,12 +95,9 @@ bool logarithmic(const D4& x, const D4& y, D4& result) noexcept {
             if (e == 0.) { result = 1.; return true; }
         }
     }
-    const auto l = log_positive(u.hi);
-    if constexpr (Kernel == Op::log) result = l.hi;
-    if constexpr (Kernel == Op::log2)
-        result = math::multiply(l, {exp_constants::inv_ln2, 0x1.777d0ffda0d24p-56}).hi;
-    if constexpr (Kernel == Op::log10)
-        result = math::multiply(l, {0x1.bcb7b1526e50ep-2, 0x1.95355baaafad3p-57}).hi;
+    const auto l = log_positive<Ops>(u.hi);
+    if constexpr (Kernel == Op::log || Kernel == Op::log2 || Kernel == Op::log10)
+        result = math::log_result<Kernel, Ops>(l);
     if constexpr (Kernel == Op::log1p) {
         const auto zero = _mm256_cmp_pd(x.v, _mm256_setzero_pd(), _CMP_EQ_OQ);
         result = select(zero, x, l.hi + (l.lo + u.lo / u.hi));
@@ -88,16 +111,11 @@ bool logarithmic(const D4& x, const D4& y, D4& result) noexcept {
             _mm256_or_pd(_mm256_cmp_pd(y.v, _mm256_set1_pd(0.5), _CMP_EQ_OQ),
                          _mm256_cmp_pd(y.v, _mm256_set1_pd(2.), _CMP_EQ_OQ)));
         if (_mm256_movemask_pd(simple)) return false;
-        const auto p = math::multiply(l, {y, 0.});
+        const auto p = math::log_times<Ops>(l, y);
         if (!all(_mm256_cmp_pd(magnitude(p.hi), _mm256_set1_pd(700.), _CMP_LE_OQ))) return false;
-        const D4 step = p.hi * (32 * exp_constants::inv_ln2);
-        const auto half = _mm256_or_pd(_mm256_and_pd(step.v, _mm256_set1_pd(-0.0)), _mm256_set1_pd(0.5));
-        const auto n = _mm256_cvttpd_epi32((step + half).v);
-        const auto i = _mm_and_si128(n, _mm_set1_epi32(31));
-        const auto k = _mm_add_epi32(_mm_srai_epi32(n, 5), _mm_set1_epi32(1023));
-        const D4 scale = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_cvtepi32_epi64(k), 52));
-        result = scale * math::pow_kernel(p, D4{_mm256_cvtepi32_pd(n)},
-                                           gather(tables::exp_hi, i), gather(tables::exp_lo, i));
+        const ExpStep step(p.hi * (32 * exp_constants::inv_ln2));
+        result = step.scale() * math::pow_kernel<Ops>(p, step.n,
+            gather(tables::exp_hi, step.i), gather(tables::exp_lo, step.i)).hi;
     }
     return true;
 }
@@ -109,21 +127,16 @@ bool exponential(const D4& x, D4& result) noexcept {
         return false;
     if constexpr (minus_one)
         if (!all(_mm256_cmp_pd(x.v, _mm256_set1_pd(-38.), _CMP_GT_OQ))) return false;
-    const D4 step = x * (two ? 32. : 32 * exp_constants::inv_ln2);
-    const D4 encoded = step + math::rounding_bias;
-    const auto bits = _mm256_castpd_si256(encoded.v);
-    const auto i = _mm256_and_si256(bits, _mm256_set1_epi64x(31));
-    // The encoded step is n = 32*k + i plus a multiple of 2^17.
-    // Clear i and shift k into the binary64 exponent field in each lane.
-    const auto k = _mm256_slli_epi64(_mm256_xor_si256(bits, i), 52 - 5);
-    const auto bias = _mm256_castpd_si256(_mm256_set1_pd(1.));
-    D4 inverse = 0.;
-    if constexpr (minus_one) inverse = _mm256_castsi256_pd(_mm256_sub_epi64(bias, k));
-    const auto m = math::exp_kernel<Kernel, Ops>(x, encoded - math::rounding_bias,
-        D4{_mm256_i64gather_pd(tables::exp_hi, i, 8)}, D4{_mm256_i64gather_pd(tables::exp_lo, i, 8)}, inverse);
-    result = D4{_mm256_castsi256_pd(_mm256_add_epi64(bias, k))} * m.hi;
+    const ExpStep step(x * (two ? 32. : 32 * exp_constants::inv_ln2));
+    const auto m = math::exp_kernel<Kernel, Ops>(x, step.n,
+        gather(tables::exp_hi, step.i), gather(tables::exp_lo, step.i), minus_one ? step.inverse() : D4{0.});
+    result = step.scale() * m.hi;
     if constexpr (minus_one)
         result = select(_mm256_cmp_pd(magnitude(x), _mm256_set1_pd(0x1p-55), _CMP_LT_OQ), x, result);
+    if constexpr (!two) {
+        const auto halfway = _mm256_cmp_pd(x.v, _mm256_set1_pd(math::exp_halfway<Kernel>), _CMP_EQ_OQ);
+        result = select(halfway, math::exp_successor<Kernel>, result);
+    }
     return true;
 }
 
@@ -230,7 +243,7 @@ std::size_t math_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out,
         else if constexpr (Kernel == Op::exp || Kernel == Op::exp2 || Kernel == Op::expm1)
             complete = exponential<Kernel, Ops>(x, result);
         else
-            complete = logarithmic<Kernel>(x, y, result);
+            complete = logarithmic<Kernel, Ops>(x, y, result);
         if (!complete) {
             for (std::size_t j = i; j < i + 4; ++j) {
                 if constexpr (two_inputs)
@@ -260,6 +273,11 @@ std::size_t elementary_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span
         case Op::exp: return math_prefix<Op::exp, Ops>(a, b, out, fallback, binary);
         case Op::expm1: return math_prefix<Op::expm1, Ops>(a, b, out, fallback, binary);
         case Op::exp2: return math_prefix<Op::exp2, Ops>(a, b, out, fallback, binary);
+        case Op::log: return math_prefix<Op::log, Ops>(a, b, out, fallback, binary);
+        case Op::log2: return math_prefix<Op::log2, Ops>(a, b, out, fallback, binary);
+        case Op::log10: return math_prefix<Op::log10, Ops>(a, b, out, fallback, binary);
+        case Op::log1p: return math_prefix<Op::log1p, Ops>(a, b, out, fallback, binary);
+        case Op::pow: return math_prefix<Op::pow, Ops>(a, b, out, fallback, binary);
         default: return 0;
     }
 }

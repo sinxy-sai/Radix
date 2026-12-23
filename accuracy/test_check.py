@@ -12,6 +12,7 @@ from radix import arithmetic, elementary
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
 from accuracy.compare_polynomials import compare
 from accuracy.generate_tables import HEADER, MINIMAX, approximations, generate, generate_minimax
+from accuracy.quantize import quantize
 from accuracy.remez import evaluate, remez
 
 
@@ -64,9 +65,20 @@ def test_minimax_coefficients():
 def test_equal_degree_comparison():
     with g.context(precision=256, round=g.RoundToNearest):
         for spec in approximations():
-            taylor, minimax, taylor64, minimax64 = compare(*spec, intervals=256)
+            taylor, minimax, taylor64, minimax64, plain, refined = compare(*spec, intervals=1024)
             assert 0 < minimax < taylor, spec[0]
             assert 0 < minimax64 < taylor64, spec[0]
+            assert 0 < refined < plain, spec[0]
+
+
+def test_binary64_search_grid():
+    # The optimum of this linear tail already lies on the coefficient grid.
+    with g.context(precision=256, round=g.RoundToNearest):
+        line = lambda x: 1 + x
+        for size in (31, 32):
+            assert quantize(line, g.mpfr(-1), g.mpfr(1), [1., 1.], size) == [1., 1.]
+        with pytest.raises(ValueError):
+            quantize(line, g.mpfr(-1), g.mpfr(1), [1., 1.], 0)
 
 
 def test_minimax_error():
@@ -81,7 +93,7 @@ def test_minimax_error():
             assert all(a * b < 0 for a, b in zip(peaks, peaks[1:])), name
             peak = max(map(abs, peaks))
             assert peak / min(map(abs, peaks)) - 1 < g.exp2(-43), name
-            rounded = [float(c) for c in poly]
+            rounded = quantize(fn, lo, hi, poly)
             for i in range(1025):
                 x = lo + (hi - lo) * i / 1024
                 truth = fn(x)
@@ -110,6 +122,44 @@ def test_compensated_rounding():
             fn = getattr(elementary, name)
             assert fn(*args) == target, name
             assert np.all(fn(*(np.full(5, x) for x in args)) == target), name
+
+
+def test_fast_paths():
+    """Compare scalar shortcuts and full vector kernels on the same inputs."""
+    rng = np.random.default_rng(404)
+    transitions = [s * 2.**i for s in (-1, 1) for i in (-55, -54, -53, -52, -27, -8, -7, -6)]
+    edge = neighbors([*transitions, -0., 0.], np.float64)
+    x = np.concatenate([edge, rng.uniform(-1/128, 1/128, 2048)])
+    one = np.concatenate([1 + x, neighbors([1 - 1/256, 1., 1 + 1/256], np.float64)])
+    with g.context(precision=256, round=g.RoundToNearest):
+        for name in ("sin", "cos", "tan", "atan", "exp", "expm1", "exp2", "log", "log2", "log10", "log1p", "pow"):
+            fn = getattr(elementary, name)
+            args = [one] if name in ("log", "log2", "log10", "pow") else [x]
+            if name == "pow":
+                args.append(rng.uniform(-4, 4, len(one)))
+            batch = fn(*args)
+            for value, *inputs in zip(batch, *args, strict=True):
+                scalar = fn(*inputs)
+                reference = REFERENCES[name](*(g.mpfr(float(t)) for t in inputs))
+                assert scalar == value and np.signbit(scalar) == np.signbit(value), (name, inputs)
+                assert ulps(value, float(reference), 64) <= LIMITS[name], (name, inputs)
+
+
+def test_power_rounding():
+    # Ordinary and extreme products that previously rounded one step away.
+    pairs = [
+        ("0x1.7c5f153af7b10p+2", "-0x1.5f24f8e2544e6p+1"),
+        ("0x1.000000a9f294ep+0", "-0x1.5918dfa4cdd82p+32"),
+        ("0x1.03aa27c5a3c1ap+0", "-0x1.584fa293983a7p+15"),
+        ("0x1.ff05df53af88cp-1", "-0x1.6ae06b0a785edp+18"),
+        ("0x1.01520c2ced914p+0", "0x1.0d72bc865e53bp+17"),
+    ]
+    with g.context(precision=256, round=g.RoundToNearest):
+        for a, b in pairs:
+            x, y = float.fromhex(a), float.fromhex(b)
+            expected = float(g.mpfr(x)**g.mpfr(y))
+            assert elementary.pow(x, y) == expected
+            assert np.all(elementary.pow(np.full(5, x), y) == expected)
 
 
 def test_stress_suite():

@@ -9,6 +9,35 @@
 
 namespace radix::backend::math {
 
+// At the first positive half-ULP of 1+x or x+x^2/2, respectively,
+// the next Taylor term is positive but too small to survive addition
+// to the residual. The exact result rounds to the successor.
+template<Op Kernel>
+inline constexpr double exp_halfway = Kernel == Op::expm1 ? 0x1p-52 : 0x1p-53;
+
+template<Op Kernel>
+inline constexpr double exp_successor =
+    (Kernel == Op::expm1 ? exp_halfway<Kernel> : 1.) * 0x1.0000000000001p0;
+
+template<Op Kernel, class Ops, class V>
+RADIX_KERNEL_INLINE Split<V> exp_reconstruct(const Split<V>& r, const V& head,
+                                            const V& tail, const V& inverse_scale) noexcept {
+    // |r| <= ln(2)/64. The quadratic term is much larger than the
+    // remaining tail, so include it in the compensated reconstruction.
+    const V a = r.hi, z = a * a;
+    const V small = a * z * polynomial<Ops>(tables::exp_tail, a);
+
+    Split<V> base{head, 0.};
+    if constexpr (Kernel == Op::expm1) base = sum(head, 0. - inverse_scale);
+    // Reuse the rounded linear increment in the quadratic term. Fold
+    // its own error back in with a factor of (1 + a/2).
+    const auto first = add_product<Ops>(base.hi, head, a);
+    const auto second = add_product<Ops>(first.hi, first.hi - base.hi, a * 0.5);
+    const V low = Ops::madd(first.lo, V{1.} + a * 0.5, second.lo + base.lo);
+    const V extra = Ops::madd(Ops::madd(head, r.lo, tail), V{1.} + a + z * 0.5, low);
+    return fast_sum(second.hi, Ops::madd(head, small, extra));
+}
+
 // n = 32*k + j. Compute 2^(j/32) * exp(r), optionally minus 2^-k.
 // Keep the low word through reconstruction. It decides which subnormal
 // to return when scaling a rounded significand would round a second time.
@@ -24,20 +53,7 @@ RADIX_KERNEL_INLINE Split<V> exp_kernel(const V& x, const V& n, const V& head,
         r = sum(x - n * (tables::log_hi[64] / 32), n * (-tables::log_lo[64] / 32));
     }
 
-    // |r| <= ln(2)/64. The quadratic term is much larger than the
-    // remaining tail, so include it in the compensated reconstruction.
-    const V a = r.hi, z = a * a;
-    const V small = a * z * polynomial<Ops>(tables::exp_tail, a);
-
-    Split<V> base{head, 0.};
-    if constexpr (Kernel == Op::expm1) base = sum(head, 0. - inverse_scale);
-    // Reuse the rounded linear increment in the quadratic term. Fold
-    // its own error back in with a factor of (1 + a/2).
-    const auto first = add_product<Ops>(base.hi, head, a);
-    const auto second = add_product<Ops>(first.hi, first.hi - base.hi, a * 0.5);
-    const V low = Ops::madd(first.lo, V{1.} + a * 0.5, second.lo + base.lo);
-    const V extra = Ops::madd(Ops::madd(head, r.lo, tail), V{1.} + a + z * 0.5, low);
-    return fast_sum(second.hi, Ops::madd(head, small, extra));
+    return exp_reconstruct<Kernel, Ops>(r, head, tail, inverse_scale);
 }
 
 }  // namespace radix::backend::math

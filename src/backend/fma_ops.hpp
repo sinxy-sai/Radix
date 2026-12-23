@@ -2,14 +2,17 @@
 
 // Included only from the two translation units compiled for AVX2 + FMA3.
 #include <immintrin.h>
+#include <cmath>
 
 namespace radix::backend::math {
 
 struct Fused {
     static constexpr bool fused = true;
 
+    // In a translation unit targeting FMA3, scalar fma lowers directly
+    // to the hardware instruction without assembling three XMM values.
     static inline double madd(double a, double b, double c) noexcept {
-        return _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(c)));
+        return std::fma(a, b, c);
     }
 
     template<class V>
@@ -20,7 +23,7 @@ struct Fused {
     // The rounded product p is computed separately. Fused subtraction
     // recovers a*b-p in one instruction without rounding a*b again.
     static inline double residual(double a, double b, double p) noexcept {
-        return _mm_cvtsd_f64(_mm_fmsub_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(p)));
+        return std::fma(a, b, -p);
     }
 
     template<class V>
@@ -29,7 +32,7 @@ struct Fused {
     }
 
     static inline double difference(double x, double a, double b) noexcept {
-        return _mm_cvtsd_f64(_mm_fnmadd_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(x)));
+        return std::fma(-a, b, x);
     }
 
     template<class V>

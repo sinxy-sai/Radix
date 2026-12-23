@@ -78,6 +78,10 @@ def test_exponential_boundaries_and_near_one():
     assert elementary.exp2(-1075) == 0
     assert elementary.exp2(1024) == math.inf
     assert elementary.log2(tiny) == -1074
+    for fn, midpoint, lead in ((elementary.exp, 2.**-53, 1.), (elementary.expm1, 2.**-52, 2.**-52)):
+        expected = math.nextafter(lead, math.inf)
+        assert fn(midpoint) == expected
+        assert np.all(fn(np.full(5, midpoint)) == expected)
     for x in [-tiny, tiny, -1e-20, 1e-20]:
         assert elementary.expm1(x) == x
         assert elementary.log1p(x) == x
