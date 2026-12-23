@@ -1,10 +1,23 @@
 # 精度验证与性能基准
 
-[0.4.0.dev7 对照报告](comparison-adaptive.md) 包含标量三角、反三角和其余初等函数的计时与 MPFR 误差对照。历史结果见 [dev6 三角与对数](comparison-bounds.md)、[dev5 舍入与调度](comparison-rounding.md)、[dev4 系数量化](comparison-quantized.md)、[dev3 极小极大逼近](comparison-minimax.md)、[dev2 融合乘加](comparison-fma.md) 和 [dev1 对数与幂](comparison-0.4.md)。
+[0.4.0.dev9 对照报告](comparison-fused.md) 给出指数、对数、幂及数组与 dev7、dev8、C++ 标准库的同机对照。历史结果见 [dev8 多字浮点](comparison-multiword.md)、[dev7 自适应舍入](comparison-adaptive.md)、[dev6 三角与对数](comparison-bounds.md)、[dev5 舍入与调度](comparison-rounding.md)、[dev4 系数量化](comparison-quantized.md)、[dev3 极小极大逼近](comparison-minimax.md)、[dev2 融合乘加](comparison-fma.md) 和 [dev1 对数与幂](comparison-0.4.md)。
 
 ## 自动测试
 
 按 [README](../README.md) 的步骤构建 C++，再安装 `python -m pip install -e ".[test,accuracy]"`。下文的 `python` 指该环境的解释器。
+
+从仓库根目录运行[分级验证](../accuracy/verify.py)。修改原生代码后，先重新编译 C++ 目标并重新安装 Python 扩展，以便测试同一份代码。
+
+| 级别 | 命令 | 覆盖范围 |
+| --- | --- | --- |
+| 日常 | `python -m accuracy.verify` | CTest、Python 接口、186 个固定舍入边界 |
+| 专项 | `python -m accuracy.verify focus` | 指数、对数和幂，含解析预算、分段边界、129 个固定输入和 256 个筛选难例 |
+| 三角专项 | `python -m accuracy.verify focus --group trig` | 三角和反三角，含归约、端点、57 个固定输入和 224 个筛选难例 |
+| 完整 | `python -m accuracy.verify full` | 全部自测、禁用 SIMD 的接口测试、两类固定边界与 1,920 个筛选难例、常规及完整压力组、关闭 FMA 的边界及另一种子的 376,832 个压力结果 |
+
+各级可独立运行。专项每个函数从 8,192 个候选中取 32 个，完整验证从 131,072 个候选中取 128 个。完整验证会检查标量和数组对参考值的偏差数，在固定的常规和压力样本上要求保持 dev8 的零偏差记录。通用精度阈值仍见下表。输出按级别放在 `build/reports` 中，重复运行覆盖同名报告。用 `--build` 和 `--out` 指定构建目录和报告根目录。常规 CI 另保留验证工具自测、缩小的无 FMA 压力检查和基准冒烟测试，可在 GitHub Actions 手动选择完整验证。
+
+也可以独立运行下列组件。
 
 ```sh
 ctest --test-dir build/native -C Release --output-on-failure
@@ -14,7 +27,7 @@ python accuracy/check.py --stress --seed 728 --samples 32000 --json build/report
 ```
 
 - [C++ 测试](../tests/cpp) 独立链接 Core、基础算术和初等函数。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
-- [自适应舍入测试](../tests/cpp/test_adaptive.cpp) 直接调用整数区间核，核对 35 组定向 MPFR 参考值，分别从 32 和 128 位开始，强制覆盖多轮加精。另测 `atan2` 次正规中点两侧和零的符号。
+- [自适应舍入测试](../tests/cpp/test_adaptive.cpp) 直接调用多字浮点区间和整数区间，强制覆盖多轮加精，检查 `atan2` 极小比值、幂的精确中点、指数的上下溢和对数的相消。另用 [BigInt 独立核对多字浮点运算](../tests/cpp/test_multiword.cpp)，覆盖 512 组随机有效数、相消、对齐丢位、倒数、次正规中点及溢出判定。
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。
 - [数值类型测试](../tests/python/test_numbers.py) 对照 Python 原生整数和精确分数，覆盖 6000 位十进制往返、带符号除法、进借位、定点舍入和溢出。
 - [后端测试](../tests/cpp/test_backend.cpp) 将 0 至 129 个元素的批量结果逐项与标量比较，包含偏移地址、非有限数、广播和所有尾部长度。CTest 还分别启动关闭 FMA 和关闭全部 SIMD 的进程。
@@ -38,7 +51,7 @@ NaN 检查分类，无穷大检查符号。目标结果为零时，实际结果�
 
 ## 解析误差界
 
-运行 `python -m accuracy.bounds`。它使用 MPFR 定向舍入检查 256 个对数分段、512 组角度常数和反三角分段系数，再用精确有理数累计多项式截断、系数量化、浮点运算和结果重构的误差。对数输出为相对实数真值的 ULP 上界，三角函数输出为判定前误差与预留量。若不等式不成立，检查会失败。公式、适用条件和暂未覆盖的路径见[对数推导](rounding-bounds.md)和[三角与反三角自适应舍入](adaptive-rounding.md)。
+运行 `python -m accuracy.bounds`。它使用 MPFR 定向舍入检查 FMA 路径的 1,024 个对数分段和 512 个指数分段、通用路径的 256 个对数分段和 32 个指数分段、512 组角度常数、反三角分段系数及多字常量，再用精确有理数复核误差预算。不等式不成立时检查会失败。公式和适用条件见 [FMA 端点判定](fused-rounding.md)及[多字浮点与自适应舍入](multiword-rounding.md)。
 
 ## 舍入中点专项检查
 
@@ -56,13 +69,15 @@ python -m accuracy.rounding --native build/native/benchmarks/Release/radix_compa
 
 `--edges` 固定检查 57 项。用级数的首个修正项构造七个函数各三个相邻输入，核对真值到最近中点的距离小于 2⁻⁴⁰ 个浮点间距。另有 36 个 `atan2` 极小比值用例，覆盖次正规中点两侧。该模式同样要求逐项匹配，忽略随机搜索参数。
 
+`--power --samples 131072 --keep 128 --seed 1747` 从八个指数、对数和幂函数各自的候选集中选取 128 个靠近舍入中点的输入。底数覆盖 1 两侧，指数包含普通、极小和接近上下溢的值。`--power-edges` 固定检查 129 项，包含正负底数、整数与分数指数、精确中点、溢出、下溢和相邻的可表示输入。两个模式都要求标量与数组逐项匹配参考值。
+
 每个保留项都单独用 [MPFR 的向下和向上舍入](https://www.mpfr.org/mpfr-current/mpfr.html#Rounding) 计算上下界，再将两端按目标 IEEE 格式舍入到最近值，中点取偶数。如果不一致，就从 64 位工作精度开始逐次翻倍，最多 4096 位，仍无法判定则报错。结果区分正负零，NaN 按类别判断。`retries` 记录需要提高 MPFR 精度的输入数，与 C++ 内核二次计算的次数无关。
 
 程序逐项比较 Radix 标量、标准库与 Radix 数组，分别报告偏离参考值的项数。Radix 的有限结果偏差超过 1 ULP、特殊值错误或标量与数组不一致都会报错。历史误差样本在 [回归测试](../accuracy/test_check.py) 中另行要求逐位匹配。
 
 ## 与标准库对比
 
-`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录原生程序实际选中的路径。具体构建方式和结果解读见 [dev7 报告](comparison-adaptive.md)。
+`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录原生程序实际选中的路径。具体构建方式和结果解读见 [dev8 报告](comparison-multiword.md)。
 
 `radix_compare --elementary` 仅测双精度的 16 个初等函数。`radix_compare --entry` 只测 9 个有短路径的标量入口。除 `pow(x, 1)` 外，测试输入按 2⁻⁸⁰ 缩小，函数能在少量判断后返回。这项测量包括驱动的间接调用、实参读取、分派、内核判断和结果写入，不单独计量某条指令。
 

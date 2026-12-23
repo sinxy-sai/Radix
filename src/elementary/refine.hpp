@@ -24,9 +24,10 @@ RADIX_KERNEL_INLINE Pair step(Pair c, Pair x, Pair y) noexcept {
 
 // Two independent chains shorten the dependency on the previous product.
 // Both the coefficients and intermediate results retain their low words.
-template<class Ops, std::size_t N>
-Pair evaluate(Pair z, const Pair (&c)[N]) noexcept {
-    static_assert(N >= 2);
+template<class Ops, std::size_t Count = 0, std::size_t Size>
+Pair evaluate(Pair z, const Pair (&c)[Size]) noexcept {
+    constexpr std::size_t N = Count ? Count : Size;
+    static_assert(N >= 2 && N <= Size);
     const auto w = math::multiply<Ops>(z, z);
     constexpr auto pairs = N / 2;
     Pair odd = c[2 * pairs - 2], even = c[2 * pairs - 1];
@@ -49,6 +50,18 @@ template<class Ops>
     using refinement::evaluate;
     using backend::math::multiply;
     const auto z = multiply<Ops>(x, x);
+    if (z.hi <= 0x1p-14) {
+        switch (series) {
+            case Series::cosine: return evaluate<Ops, 6>(z, cos_extended);
+            case Series::arcsine: return multiply<Ops>(x, evaluate<Ops, 6>(z, asin_extended));
+            case Series::arctangent: return multiply<Ops>(x, evaluate<Ops, 6>(z, atan_extended));
+            default: return multiply<Ops>(x, evaluate<Ops, 6>(z, sin_extended));
+        }
+    }
+    if (z.hi <= 0x1p-4) {
+        if (series == Series::arcsine) return multiply<Ops>(x, evaluate<Ops, 22>(z, asin_extended));
+        if (series == Series::arctangent) return multiply<Ops>(x, evaluate<Ops, 22>(z, atan_extended));
+    }
     switch (series) {
         case Series::cosine: return evaluate<Ops>(z, cos_extended);
         case Series::arcsine: return multiply<Ops>(x, evaluate<Ops>(z, asin_extended));

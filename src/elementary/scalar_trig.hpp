@@ -6,6 +6,7 @@
 #include "backend/inverse_table.hpp"
 #include "adaptive.hpp"
 #include "backend/trig_kernel.hpp"
+#include "backend/rounding.hpp"
 #include "reduction.hpp"
 #include "refine.hpp"
 #include "scalar_sign.hpp"
@@ -30,12 +31,8 @@ inline constexpr double small_limit = 0x1.ff4p-54;     // reserve 3/4096 spacing
 inline constexpr double rotation_limit = 0x1.ff8p-54;  // reserve 1/2048
 inline constexpr double tangent_limit = 0x1.ffp-54;    // reserve 1/1024
 
-RADIX_KERNEL_INLINE bool within_limit(Pair v, double limit) noexcept {
-    const auto previous = std::bit_cast<std::uint64_t>(std::abs(v.hi)) - 1;
-    const auto exponent = previous & 0x7ff0000000000000ULL;
-    const auto bound = exponent + std::bit_cast<std::uint64_t>(limit) - 0x3ff0000000000000ULL;
-    return std::bit_cast<std::uint64_t>(std::abs(v.lo)) < bound;
-}
+using math::within_limit;
+using math::refined_limit;
 
 struct ShortSeries { double c0, c1, c2, c3; };
 
@@ -63,12 +60,8 @@ RADIX_KERNEL_INLINE bool small_angle(double x, double& value) noexcept {
     return within_limit(s, small_limit);
 }
 
-// The second pass uses a split Taylor series. The high word must
-// stay at least 2^-24 of the smaller spacing away from the midpoint.
-inline constexpr double refined_limit = 0x1.fffffcp-54;
-
 template<backend::Op Kernel, class Ops>
-double circular_slow(double x) noexcept {
+RADIX_COLD double circular_slow(double x) noexcept {
     using backend::Op;
     const double ax = std::abs(x);
     auto [q, r] = detail::reduce_angle(ax);
@@ -91,22 +84,21 @@ double circular_slow(double x) noexcept {
 template<class Ops>
 RADIX_KERNEL_INLINE Pair rotate(Pair s, Pair c, double t, double ds, double dc) noexcept {
     const auto p = math::add_product<Ops>(s.hi, c.hi, t);
-    const double lo = Ops::madd(c.lo, t, s.lo + p.lo);
-    return math::fast_sum(p.hi, Ops::madd(s.hi, dc, Ops::madd(c.hi, ds, lo)));
+    const double lo = Ops::madd(c.lo, t, s.lo);
+    const double correction = Ops::madd(s.hi, dc, p.lo) + Ops::madd(c.hi, ds, lo);
+    return math::fast_sum(p.hi, correction);
 }
 
-// n has at most 20 bits. The leading product and first subtraction are
-// exact. For |t| >= 2^-21, |n*b| < |t|/2 so first-t is also exact.
+// The fused difference is exact: a is a multiple of 2^-57 and the
+// residue fits in 53 bits on even the finest nonzero cell grid (2^-61).
 template<class Ops>
 RADIX_KERNEL_INLINE Pair table_remainder(double x, double n) noexcept {
     if constexpr (Ops::fused) {
-        constexpr double a = 0x1.921fb544p-8;
-        constexpr double b = 0x1.0b4611a626331p-42;
-        constexpr double c = 0x1.1701b839a2520p-96;
-        const double first = x - n*a;
+        constexpr double a = 0x1.921fb54442d18p-8;
+        constexpr double b = 0x1.1a62633145c07p-62;
+        const double first = Ops::madd(-n, a, x);
         const double t = Ops::madd(-n, b, first);
-        const double lo = Ops::madd(-n, b, first-t);
-        return {t, Ops::madd(-n, c, lo)};
+        return {t, Ops::madd(-n, b, first-t)};
     } else {
         return math::subtract_quadrants(x, n * 0x1p-8);
     }
@@ -137,6 +129,12 @@ RADIX_KERNEL_INLINE double table_result(double x, Pair r, std::uint64_t index) n
 // reduction. Only a tiny remainder or an ambiguous result needs Taylor.
 template<backend::Op Kernel, class Ops>
 double large_angle(double x) noexcept {
+    if (std::abs(x) >= 0x1p20) {
+        const auto [index, f] = table_fraction(std::abs(x));
+        const auto r = math::multiply<Ops>(f, {half_pi / 256, math::half_pi_low / 256});
+        if (std::abs(r.hi) < 0x1p-27) return circular_slow<Kernel, Ops>(x);
+        return table_result<Kernel, Ops>(x, r, index);
+    }
     const auto [q, a] = reduce_angle(std::abs(x));
     const double encoded = a.hi * (256 * math::two_over_pi) + math::rounding_bias;
     const auto t = table_remainder<Ops>(a.hi, encoded - math::rounding_bias);
@@ -151,7 +149,8 @@ double circular(double x) noexcept {
     using backend::Op;
     constexpr bool cosine = Kernel == Op::cos;
     const double ax = std::abs(x);
-    if (!(ax < 0x1p12)) return ax < inf ? large_angle<Kernel, Ops>(x) : nan_value;
+    if (!(ax < (Ops::fused ? 0x1p20 : 0x1p12)))
+        return ax < inf ? large_angle<Kernel, Ops>(x) : nan_value;
     if (ax <= 0x1p-7) {
         if (ax < 0x1p-27) return cosine ? 1. : x;
         double quick;
@@ -159,19 +158,19 @@ double circular(double x) noexcept {
         return circular_slow<Kernel, Ops>(x);
     }
 
-    // n <= 667544, so the existing three-part reduction also applies to
-    // n/256. The half-turn table is shared by all three functions.
+    // Without FMA keep n <= 667544 for exact split products.
     const double encoded = ax * (256 * math::two_over_pi) + math::rounding_bias;
     const double n = encoded - math::rounding_bias;
     const auto r = table_remainder<Ops>(ax, n);
-    if (std::abs(r.hi) < (Ops::fused ? 0x1p-21 : 0x1p-27)) return circular_slow<Kernel, Ops>(x);
+    if (std::abs(r.hi) < 0x1p-18 && (ax >= 0x1p12 || std::abs(r.hi) < 0x1p-27))
+        return circular_slow<Kernel, Ops>(x);
     return table_result<Kernel, Ops>(x, r, std::bit_cast<std::uint64_t>(encoded));
 }
 
 // The index is taken from the high word, even on a cell boundary.
 // In cell zero the center is zero to preserve relative accuracy.
 template<bool Asin, class Ops, bool Shift = false>
-RADIX_KERNEL_INLINE Pair inverse_cell(Pair x, double sign = 0.) noexcept {
+RADIX_KERNEL_INLINE Pair inverse_cell(Pair x, std::uint64_t phase = 0) noexcept {
     // Halve the cell width whenever the distance to 1 halves.
     const auto index = Asin
         ? (0x3ff0000000000000ULL - std::bit_cast<std::uint64_t>(1. - x.hi)) >> 46
@@ -179,8 +178,8 @@ RADIX_KERNEL_INLINE Pair inverse_cell(Pair x, double sign = 0.) noexcept {
     const auto& cell = (Asin ? backend::tables::asin_cells : backend::tables::atan_cells)[index];
     const double t = x.hi - cell.center;
     const double y = t + x.lo;
-    const auto& base = Shift ? backend::tables::acos_values[2*index + (std::bit_cast<std::uint64_t>(sign)>>63)]
-                             : cell.value;
+    const auto& base = !Asin ? backend::tables::atan_values[4*index + phase]
+                     : Shift ? backend::tables::acos_values[2*index + phase] : cell.value;
     const auto p = math::add_product<Ops>(base.hi, cell.slope.hi, t);
     const double low = Ops::madd(cell.slope.lo, t, Ops::madd(cell.slope.hi, x.lo, base.lo));
     const double tail = math::polynomial<Ops>(cell.tail, y);
@@ -189,46 +188,49 @@ RADIX_KERNEL_INLINE Pair inverse_cell(Pair x, double sign = 0.) noexcept {
 
 inline constexpr double inverse_limit = 0x1.ffp-54;  // reserve 1/1024
 
+template<bool Acos>
+inline Pair from_half(Pair a, double x) noexcept {
+    if constexpr (Acos) return x < 0 ? math::offset(2, Pair{-2*a.hi, -2*a.lo})
+                                    : Pair{2*a.hi, 2*a.lo};
+    else return math::offset(1, Pair{-2*a.hi, -2*a.lo});
+}
+
 template<class Ops, bool Acos>
-double inverse(double x) noexcept {
-    using backend::Op;
+RADIX_COLD double inverse_slow(double x) noexcept {
     const double ax = std::abs(x);
-    if (!(ax <= 1)) return nan_value;
-    if (ax == 1) return Acos ? (x < 0 ? pi : 0) : copy_sign(half_pi, x);
-    if (ax < (Acos ? 0x1p-55 : 0x1p-27)) return Acos ? half_pi : x;
-    const bool small = ax <= 0.9375;
     Pair r{ax, 0};
-    if (!small) {
+    if (ax > 0.5) {
         const double t = (1 - ax) * 0.5;
         r = math::corrected_root<Ops>(t, scalar_sqrt(t));
     }
-    const auto finish_half = [&](Pair a) {
-        if constexpr (Acos) return x < 0 ? math::offset(2, Pair{-2*a.hi, -2*a.lo})
-                                       : Pair{2*a.hi, 2*a.lo};
-        else return math::offset(1, Pair{-2*a.hi, -2*a.lo});
-    };
-    if (small) {
-        const auto a = inverse_cell<true, Ops, Acos>(r, x);
-        if (within_limit(a, inverse_limit))
-            return Acos ? toggle_sign(a.hi, x, 1) : copy_sign(a.hi, x);
-    } else {
-        const auto a = finish_half(inverse_cell<true, Ops>(r));
+    if (ax > 0.9375) {
+        const auto a = from_half<Acos>(inverse_cell<true, Ops>(r), x);
         if (within_limit(a, inverse_limit)) return Acos ? a.hi : copy_sign(a.hi, x);
     }
-    // Re-establish |r| <= 1/2 before using the long series at zero.
-    if (small && ax > 0.5) {
-        const double t = (1 - ax) * 0.5;
-        r = math::corrected_root<Ops>(t, scalar_sqrt(t));
-    }
     const auto a = refine<Ops>(Series::arcsine, r);
-    const auto v = ax > 0.5 ? finish_half(a)
+    const auto v = ax > 0.5 ? from_half<Acos>(a, x)
         : (Acos ? math::offset(1, x < 0 ? a : Pair{-a.hi, -a.lo}) : a);
-    if (!within_limit(v, refined_limit)) return exact_trig(Acos ? Op::acos : Op::asin, x);
+    if (!within_limit(v, refined_limit))
+        return exact_trig(Acos ? backend::Op::acos : backend::Op::asin, x);
     return Acos ? v.hi : copy_sign(v.hi, x);
 }
 
+template<class Ops, bool Acos>
+double inverse(double x) noexcept {
+    const double ax = std::abs(x);
+    if (!(ax <= 0.9375)) {
+        if (ax < 1) return inverse_slow<Ops, Acos>(x);
+        if (ax == 1) return Acos ? (x < 0 ? pi : 0) : copy_sign(half_pi, x);
+        return nan_value;
+    }
+    if (ax < (Acos ? 0x1p-55 : 0x1p-27)) return Acos ? half_pi : x;
+    const auto v = inverse_cell<true, Ops, Acos>({ax,0}, std::bit_cast<std::uint64_t>(x)>>63);
+    if (!within_limit(v, inverse_limit)) return inverse_slow<Ops, Acos>(x);
+    return Acos ? toggle_sign(v.hi, x, 1) : copy_sign(v.hi, x);
+}
+
 template<class Ops, bool Binary>
-double angle_refined(double y, double x, double n, double d, bool swap, bool negative) noexcept {
+RADIX_COLD double angle_refined(double y, double x, double n, double d, bool swap, bool negative) noexcept {
     const bool shift = n > 0.5 * d;
     double units = shift ? 0.5 : 0.;
     if (swap) units = 1. - units;
@@ -250,15 +252,20 @@ double arctangent(double x) noexcept {
     double quick;
     if (a <= 0x1p-7 && small_angle<backend::Op::atan, Ops>(x, quick)) return quick;
     const bool swap = a > 1;
-    Pair r{a, 0};
-    if (swap) {
-        const double q = 1. / a;
-        r = {q, Ops::difference(1., q, a) * q};
+    double n, d, q;
+    if constexpr (Ops::fused) {
+        n = Ops::minimum(a, 1.);
+        d = Ops::maximum(a, 1.);
+        q = Ops::minimum(a, 1./a);
+    } else {
+        n = swap ? 1. : a;
+        d = swap ? a : 1.;
+        q = n / d;
     }
-    auto v = inverse_cell<false, Ops>(r);
-    if (swap) v = math::offset(1, Pair{-v.hi, -v.lo});
+    const double w = q;  // q is the reciprocal when d != 1, otherwise the residual is zero.
+    const auto v = inverse_cell<false, Ops>({q, Ops::difference(n,q,d)*w}, swap);
     if (!within_limit(v, inverse_limit))
-        return angle_refined<Ops, false>(x, 1., swap ? 1. : a, swap ? a : 1., swap, false);
+        return angle_refined<Ops, false>(x, 1., n, d, swap, false);
     return copy_sign(v.hi, x);
 }
 
@@ -270,7 +277,14 @@ double angle(double y, double x) noexcept {
     const double ax = std::abs(x), ay = std::abs(y);
     if (ax == ay) return copy_sign(x < 0 ? 3 * (pi / 4) : pi / 4, y);
     const bool swap = ay > ax;
-    double n = swap ? ax : ay, d = swap ? ay : ax;
+    double n, d;
+    if constexpr (Ops::fused) {
+        n = Ops::minimum(ax, ay);
+        d = Ops::maximum(ax, ay);
+    } else {
+        n = swap ? ax : ay;
+        d = swap ? ay : ax;
+    }
     if (d == inf || n <= d * 0x1p-56) {
         if (swap) return copy_sign(half_pi, y);
         return copy_sign(x < 0 ? pi : tiny_ratio(n, d), y);
@@ -279,10 +293,9 @@ double angle(double y, double x) noexcept {
     if (d < 0x1p-500) { n *= 0x1p600; d *= 0x1p600; }
     const double w = 1. / d, q = n*w;
     const Pair r{q, Ops::difference(n, q, d)*w};
-    const auto a = inverse_cell<false, Ops>(r);
     const bool negative = x < 0;
-    const double units = swap ? 1. : static_cast<double>(std::bit_cast<std::uint64_t>(x) >> 63)*2.;
-    const auto v = math::offset(units, Pair{toggle_sign(a.hi, x, swap), toggle_sign(a.lo, x, swap)});
+    const auto phase = 2*(std::bit_cast<std::uint64_t>(x) >> 63) + swap;
+    const auto v = inverse_cell<false, Ops>(r, phase);
     if (!within_limit(v, inverse_limit)) return angle_refined<Ops, true>(y, x, n, d, swap, negative);
     return copy_sign(v.hi, y);
 }

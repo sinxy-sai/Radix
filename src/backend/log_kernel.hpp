@@ -68,23 +68,19 @@ RADIX_KERNEL_INLINE Split<V> log_kernel(const V& k, const V& scaled, const V& j,
     else return log_reduced<Ops>(r, base, extra);
 }
 
-// Only the high word of a change of base is needed.
+// Keep the change-of-base residual for the rounding test.
 template<Op Kernel, class Ops, class V>
-RADIX_KERNEL_INLINE V log_result(const Split<V>& l) noexcept {
+RADIX_KERNEL_INLINE Split<V> log_result(const Split<V>& l) noexcept {
     if constexpr (Kernel == Op::log) {
-        return l.hi;
+        return l;
     } else {
         static_assert(Kernel == Op::log2 || Kernel == Op::log10);
         constexpr bool two = Kernel == Op::log2;
         const V hi{two ? exp_constants::inv_ln2 : 0x1.bcb7b1526e50ep-2};
         const V lo{two ? 0x1.777d0ffda0d24p-56 : 0x1.95355baaafad3p-57};
-        if constexpr (Ops::fused) {
-            // Fold the low words into the final, once-rounded product.
-            return Ops::madd(l.hi, hi, Ops::madd(l.hi, lo, l.lo * hi));
-        } else {
-            const V p = l.hi * hi;
-            return p + ((l.lo * hi + l.hi * lo) + Ops::residual(l.hi, hi, p));
-        }
+        const V p = l.hi * hi;
+        const V tail = Ops::madd(l.hi, lo, l.lo * hi);
+        return fast_sum(p, tail + Ops::residual(l.hi, hi, p));
     }
 }
 

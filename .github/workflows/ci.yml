@@ -1,6 +1,14 @@
 name: Radix checks
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run the full MPFR release suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,19 +32,23 @@ jobs:
         run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DRADIX_BUILD_BENCHMARKS=ON
       - name: Build native targets
         run: cmake --build build/ci --config Release
-      - name: Native tests
-        run: ctest --test-dir build/ci -C Release --output-on-failure
       - name: Install the Python package
         run: python -m pip install ".[test,accuracy]"
-      - name: Python and accuracy harness tests
-        run: python -m pytest -q tests/python accuracy/test_check.py
+      - name: Native, Python and rounding boundary tests
+        run: python -m accuracy.verify ${{ inputs.full && 'full' || 'quick' }} --build build/ci
+      - name: Accuracy harness tests
+        if: ${{ !inputs.full }}
+        run: python -m pytest -q accuracy/test_check.py
       - name: MPFR checks
+        if: ${{ !inputs.full }}
         run: python accuracy/check.py --json build/reports/accuracy.json
       - name: Stress boundary cases without FMA
+        if: ${{ !inputs.full }}
         env:
           RADIX_DISABLE_FMA: "1"
         run: python accuracy/check.py --stress --seed 728 --samples 256
       - name: Verify the scalar fallback
+        if: ${{ !inputs.full }}
         env:
           RADIX_DISABLE_SIMD: "1"
         run: python -m pytest -q tests/python
@@ -56,7 +68,7 @@ jobs:
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512 --focused
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512 --trig
-          python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --edges
+          python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --power --samples 512
           build/ci/benchmarks/radix_compare --large
           build/ci/benchmarks/radix_compare --midpoint
       - name: Check benchmark modes and midpoint cases (Windows)
@@ -77,7 +89,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m accuracy.rounding --native $exe --samples 512 --trig
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m accuracy.rounding --native $exe --edges
+          python -m accuracy.rounding --native $exe --power --samples 512
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $exe --large
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

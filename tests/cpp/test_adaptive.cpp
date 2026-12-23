@@ -8,6 +8,9 @@
 int main() {
     using radix::backend::Op;
     using radix::elementary::detail::adaptive_trig;
+    using radix::elementary::detail::adaptive_positive;
+    using radix::elementary::detail::wide_positive;
+    using radix::elementary::detail::wide_trig;
     struct Example { Op op; double y, x, expected; };
     // MPFR downward and upward results agree after rounding to binary64.
     constexpr Example cases[]{
@@ -52,6 +55,9 @@ int main() {
         const auto v = adaptive_trig(c.op, c.y, c.x, 32);
         check(v.bits > 32 && v.value == c.expected, "adaptive interval rounding");
         check(adaptive_trig(c.op, c.y, c.x).value == c.expected, "default interval rounding");
+        const auto wide = wide_trig(c.op, c.y, c.x);
+        if (wide) check(*wide == c.expected, "multiword trig rounding");
+        if (std::abs(c.y) < 0x1p40) check(wide.has_value(), "multiword trig coverage");
         repeated |= v.bits >= 128;
     }
     check(repeated, "at least two precision increases");
@@ -60,6 +66,7 @@ int main() {
     // 1.5 * tiny by about 2^-3222, beyond a 2048-bit fixed-point grid.
     const auto deep = adaptive_trig(Op::atan2, 3*tiny, 2.);
     check(deep.value == tiny && deep.bits > 2048, "deep interval refinement");
+    check(!wide_trig(Op::atan2, 3*tiny, 2.), "multiword refuses unresolved midpoint");
     for (const double sign : {1., -1.}) {
         for (int i = 1; i < 32; i += 2) {
             const auto r = radix::elementary::atan2(sign*i*tiny, 2.);
@@ -68,4 +75,42 @@ int main() {
     }
     const double epsilon = std::numeric_limits<double>::epsilon();
     check(radix::elementary::atan2(3*tiny, 2.-epsilon) == 2*tiny, "above subnormal midpoint");
+
+    constexpr Example positive[]{
+        {Op::exp, 0x1p-53, 1., 0x1.0000000000001p0},
+        {Op::exp, -745., 1., 0x1p-1074},
+        {Op::exp, 709.78, 1., 0x1.fe9ce5c4c52b4p+1023},
+        {Op::exp2, -1074.5, 1., 0x1p-1074},
+        {Op::expm1, 0x1p-52, 1., 0x1.0000000000001p-52},
+        {Op::expm1, -37., 1., -0x1.fffffffffffffp-1},
+        {Op::expm1, 709.75, 1., 0x1.ef85a11e73f2dp+1023},
+        {Op::log, 0x1.fffffffffffffp-1, 1., -0x1p-53},
+        {Op::log1p, -0x1p-52, 1., -0x1.0000000000001p-52},
+        {Op::log1p, -0x1.fffffffffffffp-1, 1., -0x1.25e4f7b2737fap+5},
+        {Op::log2, 0x1.0000000000001p0, 1., 0x1.71547652b82fdp-52},
+        {Op::log10, 0x1p-1074, 1., -0x1.434e6420f4374p+8},
+        {Op::pow, 0x1.0000000000001p0, 0x1p61, 0x1.9476504ba839ap+738},
+        {Op::pow, 2., -1074.9, 0x1p-1074},
+        {Op::pow, .5, -1023.99, 0x1.fc769e9b9c396p+1023},
+    };
+    bool doubled = false;
+    for (const auto& c : positive) {
+        const auto v = adaptive_positive(c.op, c.y, c.x);
+        doubled |= v.bits > 128;
+        check(v.value == c.expected, "expandable power/log/exp grid");
+        check(wide_positive(c.op, c.y, c.x) == c.expected, "multiword power/log/exp");
+    }
+    check(doubled, "positive grid must increase precision");
+    constexpr Example ties[]{
+        {Op::pow, 3., 34., 0x1.d9fe779881944p+53},
+        {Op::pow, 25., 11.5, 0x1.52d02c7e14af6p+53},
+        {Op::pow, 262143., 3., 0x1.fffe800060000p+53},
+        {Op::pow, 0x1.8p-214, 5., 0x1.e8p-1068},
+        {Op::pow, 2., -1075., 0.},
+    };
+    for (const auto& c : ties) {
+        const auto v = adaptive_positive(c.op, c.y, c.x);
+        check(v.bits == 0 && v.value == c.expected, "exact dyadic power midpoint");
+        check(radix::elementary::pow(c.y, c.x) == c.expected, "public power midpoint");
+    }
 }

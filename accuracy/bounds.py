@@ -87,7 +87,7 @@ def log_cells(header):
     return radius
 
 
-def log_bounds(src=SRC):
+def log_bounds(src=SRC, far=False):
     backend = src / "backend"
     r = log_cells((backend / "log_tables.hpp").read_text(encoding="utf-8"))
     coeffs = array((backend / "minimax.hpp").read_text(encoding="utf-8"), "log_tail")
@@ -99,13 +99,16 @@ def log_bounds(src=SRC):
     extra = Q(1, 2**25)
     require(extra*(1+U) + 2*r/(1-r) + 9*U < Q(1, 50), "first sum near log")
     require(Q(98, 100) - 2*r*(1+U) - 10*U > Q(96, 100), "second sum near log")
-    low = 4*r*r*a*(1+gamma(16)) + extra*(1+gamma(2)) + 2*r*U + 19*U
+    # A far high word >= 1/8 implies |ln x| >= 0.124. The
+    # unconverted natural logarithm selects the guard for both bases.
+    cubic = r**3 / Q(124, 1000) if far else 4*r*r
+    low = cubic*a*(1+gamma(16)) + extra*(1+gamma(2)) + 2*r*U + 19*U
     require(low*(1+gamma(6)) < Q(1, 100), "last FastTwoSum")
-    beta = (4*r*r*(d + gamma(16)*a) + (U + gamma(2))*extra + gamma(6)*low)
+    beta = (cubic*(d + gamma(16)*a) + (U + gamma(2))*extra + gamma(6)*low)
     # Change of base. Read each binary64 word from the actual kernels.
     kernel = (backend / "log_kernel.hpp").read_text(encoding="utf-8")
     inv2 = constant((backend / "exp_coefficients.hpp").read_text(encoding="utf-8"), "inv_ln2")
-    inv10, low2, low10 = words(kernel.split("const V hi{two ?", 1)[1].split("if constexpr", 1)[0])
+    inv10, low2, low10 = words(kernel.split("const V hi{two ?", 1)[1].split("const V p =", 1)[0])
     for n, hi, lo in ((2, inv2, low2), (10, inv10, low10)):
         truth = [1/x for x in enclose(lambda: g.log(g.mpfr(n)))]
         require(abs(lo) <= 2*U*hi and distance(truth, hi+lo) <= 2*U**2*hi, f"1/log({n})")
@@ -205,6 +208,8 @@ def inverse_bounds(header):
     pi = enclose(g.const_pi)
     shifted = words(header.split("acos_values[] {", 1)[1].split("};", 1)[0])
     require(len(shifted) == 4*257, "acos cell count")
+    quadrants = words(header.split("atan_values[] {", 1)[1].split("};", 1)[0])
+    require(len(quadrants) == 8*129, "atan cell count")
     for arc, name, count in ((True, "asin", 257), (False, "atan", 129)):
         table = words(header.split(name + "_cells[] {", 1)[1].split("};", 1)[0])
         require(len(table) == count*13, f"{name} cell count")
@@ -225,6 +230,13 @@ def inverse_bounds(header):
                     require(abs(a) > Q(1, 3) and abs(a) > 4*slope/128, "acos linear dominance")
             else:
                 d = [1/(1+h*h)]
+                for j, units in enumerate((0, -1, -2, 1)):
+                    a, b = quadrants[8*i+2*j:8*i+2*j+2]
+                    target = [v + units*w/2 for v in truth for w in pi]
+                    require(abs(b) <= 2*U*abs(a) and distance(target, a+b) <= 2*U**2*abs(a),
+                            f"atan shifted split {i},{j}")
+                    if j:
+                        require(abs(a) > Q(3,4), "atan shifted dominance")
             for target, a, b in ((truth, lo, hi), (d, slope, slope_low)):
                 require(abs(b) <= 2*U*abs(a) and distance(target, a+b) <= 2*U**2*abs(a),
                         f"{name} split {i}")
@@ -258,22 +270,20 @@ def inverse_bounds(header):
 def fused_reduction(source, radius):
     """For the FMA pass, the residual is deliberately left unnormalized."""
     part = source.split("Pair table_remainder(", 1)[1].split("} else", 1)[0]
-    a, b, c = words(part)
-    n = 667544
+    a, b = words(part)
     pi = enclose(g.const_pi)
-    err = distance([v/512 for v in pi], a+b+c)
-    require(a.numerator.bit_length() + n.bit_length() <= 53, "leading product")
-    require(0 < n*b < Q(1, 2**22) and 0 < c, "first-t exact subtraction")
-    require(pi[1]*(HALF+2**21*U)/512 + n*(b+c+err) < Q(1, 256), "first subtraction")
-    require((pi[1]*(HALF+2**21*U)/512 + n*(c+err))*(1+U) < radius, "FMA radius")
-    require(n*c*2**21 < U/4, "FMA low word")
-    # One rounding of the error-free product difference and one for the
-    # correction, relative to |t| >= 2^-21. Both sums stay normal.
-    require(n*err*2**21 + 5*U**2 < Q(1, 2**79), "FMA residual")
-    # For the second reduction n can be 0 or +/-1. In the latter case
-    # the first subtraction is exact even at the cell edge.
-    require(pi[0]*(HALF-4*U)/512 > a/2, "small first subtraction")
-    require((pi[1]*(HALF + 512*U)/512 + 4*U)*(1+U) < radius, "large angle radius")
+    err = distance([v/512 for v in pi], a+b)
+    require((a*2**57).denominator == 1, "FMA cell grid")
+    for xmax, minimum in ((4096, 27), (2**20, 18)):
+        step = HALF + 2**29*U
+        n = xmax*512/pi[0] + step
+        require(n*b*2**minimum < HALF, "first-t exact subtraction")
+        require(pi[1]*step/512 + n*(b+err) < Q(1, 256), "FMA first difference")
+        require((pi[1]*step/512 + n*err)*(1+U) < radius, "FMA radius")
+        require(n*err*2**minimum + 5*U**2 < Q(1, 2**70), "FMA residual")
+    # A nonzero rounded index implies x >= 2^-9 even at the cell edge.
+    require(pi[0]*(HALF-4*U)/512 > Q(1, 512), "small first subtraction")
+
 
 
 def refinement_bound(src):
@@ -315,6 +325,14 @@ def refinement_bound(src):
             "fixed-point reduction")
     require((Q(1, 2**94)+8*U**2)*2**17 + Q(1, 2**78) < Q(1, 2**70),
             "large angle rotation residual")
+    for exponent in range(21, 1025):
+        original = 1280+53-exponent-8
+        skip = (original-176)//64
+        point = original-64*skip
+        require(0 <= skip <= 17 and 176 <= point <= 239, "64-bit window")
+        require(0 <= point-128 and point+10 <= 256, "table fraction bits")
+    frac = Q(1, 2**123)+Q(1, 2**249)+Q(1, 2**96)+128*U**2
+    require((frac*pi[1]/512+128*U**2)*2**27 < Q(1, 2**70), "table fraction error")
     table = (src / "backend/refinement.hpp").read_text(encoding="utf-8")
     tails = []
     for name, values in refinement_polynomials():
@@ -331,6 +349,9 @@ def refinement_bound(src):
             # The quotient can be slightly over 1/2 due to a rounded threshold.
             t = Q(501, 1000)
             tails.append(t**(2*k) / ((2*k+1)*(1-t*t)))
+    for k, x in ((7, Q(1,128)), (23, Q(1,4))):
+        t = x*(1+16*U)
+        tails.append(t**(2*k)/((2*k+1)*(1-t*t)))
     require(max(tails) < Q(1, 2**93), "Taylor remainders")
     # See docs/adaptive-rounding.md for the Horner step, reconstruction
     # and conditioning constants. All comparisons precede the final rounding.
@@ -342,6 +363,7 @@ def trig_bounds(src=SRC):
     source = (src / "elementary/scalar_trig.hpp").read_text(encoding="utf-8")
     series = series_coefficients(source)
     radius = angle_reduction((src / "backend/trig_kernel.hpp").read_text(encoding="utf-8"))
+    radius += Q(1, 2**30)
     fused_reduction(source, radius)
     rotation_table((src / "backend/circular_table.hpp").read_text(encoding="utf-8"), radius)
     t = Q(1, 320)
@@ -362,7 +384,168 @@ def trig_bounds(src=SRC):
     bounds = {"small": small_bound(series), "rotation": rotation, "tangent": tangent}
     bounds["inverse"] = inverse_bounds((src / "backend/inverse_table.hpp").read_text(encoding="utf-8"))
     bounds["refined"] = refinement_bound(src)
-    return check_margins(source, bounds)
+    limits = (src / "backend/rounding.hpp").read_text(encoding="utf-8")
+    return check_margins(source+limits, bounds)
+
+
+def power_bounds(src=SRC):
+    """Unscaled exp reconstruction and error amplification in y*ln(x)."""
+    backend = src / "backend"
+    tables = (backend / "log_tables.hpp").read_text(encoding="utf-8")
+    extra = (backend / "power_refinement.hpp").read_text(encoding="utf-8")
+    limits = (backend / "rounding.hpp").read_text(encoding="utf-8")
+    r = log_cells(tables)
+    residual = array(extra, "log_residual")
+    require(len(residual) == 256, "log residuals")
+    for i, (p, l, e) in enumerate(zip(array(tables, "log_packed"), array(tables, "log_lo"), residual)):
+        truth = [-x for x in enclose(lambda: g.log(g.mpfr(int(p))/256))]
+        require(distance(truth, p-int(p)+l+e) < Q(1, 2**140), f"log cell residual {i}")
+    hi, lo = array(tables, "exp_hi"), array(tables, "exp_lo")
+    require(len(hi) == len(lo) == 32, "exp table")
+    for j, (h,l) in enumerate(zip(hi,lo)):
+        truth = enclose(lambda: g.exp2(g.mpfr(j)/32))
+        require(abs(l) <= U*h and distance(truth, h+l) <= 2*U**2*h, f"exp cell {j}")
+    ln = enclose(lambda: g.log(g.mpfr(2)))
+    inv = constant((backend / "exp_coefficients.hpp").read_text(encoding="utf-8"), "inv_ln2")
+    require(distance([1/x for x in ln], inv) <= U*inv, "exp multiplier")
+    t = Q(11, 1000)
+    require(ln[1]*(HALF+2**20*U)/32 < t, "exp radius")
+    require(ln[0]/64-2**15*U > Q(1,94), "expm1 first nonzero cell")
+    # exp tail in absolute units. Use the coefficients actually stored.
+    c = array((backend / "minimax.hpp").read_text(encoding="utf-8"), "exp_tail")
+    require(len(c) == 6, "exp degree")
+    mag = sum(abs(x)*t**(j+3) for j,x in enumerate(c))
+    diff = sum(abs(x-Q(1,factorial(j+3)))*t**(j+3) for j,x in enumerate(c))
+    diff += t**9/(factorial(9)*(1-t))
+    reduction = 4096*U/2**37
+    exp = (diff + gamma(24)*mag + 2*U*t**3 + reduction + 2048*U**2)/(1-t)
+    # Conditioning for subtracting 1 outside the zero cell. Inside
+    # that cell every term has a factor |x|, so substitute t for |x|
+    # after removing the factor.
+    expm1 = 100*exp + 2048*U**2
+    # The cubic is compensated. Higher terms begin at degree four.
+    higher = sum(r**(j-4)/j for j in range(4,12))
+    power_log = (4*r**3*gamma(28)*higher + 4*r**11/(12*(1-r))
+                 + 12*U/2**25 + 2048*U**2)
+    for name, degree, radius in (("log",14,r), ("exp",12,t)):
+        coeff = words(extra.split(f" {name}_extended[] {{",1)[1].split("};",1)[0])
+        require(len(coeff) == 2*(degree-1), f"refined {name} degree")
+        for j in range(2,degree+1):
+            h,l = coeff[2*j-4:2*j-2]
+            value = Q((-1)**(j+1),j) if name == "log" else Q(1,factorial(j))
+            require(abs(h+l-value) <= 2*U**2*abs(h), f"refined {name} coefficient {j}")
+        divisor = degree+1 if name == "log" else factorial(degree+1)
+        require(radius**degree/(divisor*(1-radius)) < 4*U**2, f"refined {name} remainder")
+    bounds = {"log": (max(log_bounds(src).values())-HALF)*U*(1+8*U),
+              "far_log": (max(log_bounds(src, far=True).values())-HALF)*U*(1+8*U),
+              "exp": exp, "expm1": expm1,
+              "power": exp + 9*power_log, "large_power": exp + 750*power_log,
+              "refined": (750+100)*2**16*U**2}
+    return check_margins(limits, bounds)
+
+
+def fused_bounds(src=SRC):
+    """Bounds for the FMA endpoint test. See docs/fused-rounding.md."""
+    backend = src / "backend"
+    table = (backend / "fused_tables.hpp").read_text(encoding="utf-8")
+    kernel = (backend / "fused_power.hpp").read_text(encoding="utf-8")
+    packed, tails = array(table, "packed"), array(table, "tails")
+    require(len(packed) == len(tails) == 1024 and int(packed[-1]) == 512, "FMA log table")
+    h, l = packed[-1]-512, tails[-1]
+    floor = constant(kernel, "relative_floor")
+    radius = Q(12, 10000)
+    require(radius < Q(1, 512) and floor >= Q(1, 2**28), "FMA remainder grid")
+    for name, expected in (("c", [Q((-1)**(i+1), i) for i in range(2, 8)]),
+                           ("log_c", [Q((-1)**(i+1), i) for i in range(3, 9)]),
+                           ("exp_c", [Q(1, factorial(i)) for i in range(3, 9)])):
+        row = kernel.split(f"double {name}[]", 1)[1].split("}", 1)[0]
+        require([Q(int(a), int(b)) for a, b in re.findall(r"(-?\d+)\./(\d+)", row)] == expected,
+                f"FMA coefficients {name}")
+    # log_bounds checks the portable conversion words against MPFR.
+    legacy = (backend / "log_kernel.hpp").read_text(encoding="utf-8")
+    require(words(kernel.split("const V h{two ?", 1)[1].split("const V p =", 1)[0])
+            == words(legacy.split("const V hi{two ?", 1)[1].split("const V p =", 1)[0]),
+            "FMA base conversion")
+    for i, (p, t) in enumerate(zip(packed, tails)):
+        j, head = int(p), p-int(p)
+        require(512 <= j <= 1024 and 0 <= head <= h and (head*2**40).denominator == 1,
+                f"FMA log packing {i}")
+        truth = enclose(lambda: g.log(g.mpfr(1024)/j))
+        require(abs(t) <= Q(1, 2**41) and distance(truth, head+t) <= U/2**41, f"FMA tail {i}")
+        for m in (1024+i, 1025+i):
+            r = Q(j*m, 1024**2)-1
+            require(abs(r) <= radius, f"FMA remainder {i}")
+            # |k| >= 2 is bounded by the smaller base at k = -2.
+            for k in (-2, -1, 0, 1, 2):
+                base = k*h + head
+                if not base:
+                    require(k*l+t == 0 and (k, j) in ((0, 1024), (-1, 512)), "exact unit")
+                    continue
+                require(abs(base) >= abs(r), f"FMA FastTwoSum {i}")
+                require(Q(abs(k)+1, 2**41) < floor*abs(base+r)/2, f"FMA table correction {i}")
+
+    # Bound the z coefficient, where z is the squared log remainder.
+    # The other component includes table terms and the 1+x correction.
+    a = sum(radius**(j-2)/j for j in range(2, 8))
+    z_error = gamma(14)*a + radius**6/(8*(1-radius))
+    h_error = gamma(10)/2 + (64*2**12)*U**2/floor
+    require(max(z_error, h_error) < 8*U, "FMA log before conversion")
+    log_error = Q(145, 100)*max(z_error, h_error) + 128*U**2/floor
+    direct = constant(kernel, "direct_limit")
+    require(direct == Q(1, 2**8), "FMA direct interval")
+    # The absolute Taylor coefficients of expm1 are dominated by
+    # log1p at each degree. The quadratic FMA leaves cubic errors.
+    direct_error = Q(145, 100)*(gamma(16)*direct**2 / (3*(1-direct))
+                                 + direct**8/(9*(1-direct))) + 128*U**2
+
+    powers, errors = array(table, "powers"), array(table, "errors")
+    require(len(powers) == len(errors) == 512, "FMA power table")
+    for i, (head, tail) in enumerate(zip(powers, errors)):
+        truth = enclose(lambda: g.exp2(g.mpfr(i)/512))
+        require(1 <= head < 2 and abs(tail) <= U*head and distance(truth, head+tail) <= 4*U**2,
+                f"FMA exp cell {i}")
+    high, low = constant(table, "step_hi"), constant(table, "step_lo")
+    step = [x/512 for x in enclose(lambda: g.log(g.mpfr(2)))]
+    require((high*2**41).denominator == 1 and high < Q(1, 512)
+            and abs(low) <= Q(1, 2**42) and distance(step, high+low) <= U/2**42, "FMA exp step")
+    # n has at most 19 bits, so n*high is exact. The two steps of
+    # ordinary range reduction cover both fused and separate indexing.
+    small = Q(68, 100000)
+    large = Q(15, 10000)
+    require(step[1]*(HALF+2**23*U) + Q(1, 2**22) < small, "FMA exp radius")
+    # With D = z*|y|, |y| <= 1024, the unnormalized correction to
+    # y*log(x) increases the radius by at most .51*D plus the floor.
+    slope = Q(51, 100)
+    require(a*(1+gamma(14)) < slope and small+slope*radius**2*1024 < large, "FMA pow radius")
+    require(2**19*abs(low)+Q(4096, 2**41)+700*gamma(4) < Q(1, 2**22), "FMA low terms")
+    # Separate the fixed cost from the coefficient of D using the
+    # maximal derivative on the larger interval, including the tail.
+    fixed = 2*(gamma(18)*small**2 + gamma(6)/2**22 + gamma(6)/2**28
+               + small**6/(factorial(6)*(1-small)) + 2048*U**2) + 32*2**26*U**2
+    linear = 2*(8*U + slope*(gamma(6) + 2*gamma(18)*large
+                             + large**5/(factorial(5)*(1-large))))
+    pow_guard = constant(kernel, "pow_guard")
+    checks = {"grid_log": (log_error, constant(kernel, "log_guard")),
+              "grid_direct": (direct_error, constant(kernel, "direct_guard")),
+              "grid_exp": (fixed, constant(kernel, "exp_guard")),
+              "grid_pow": (linear, pow_guard),
+              "grid_floor": (fixed, pow_guard*constant(kernel, "pow_floor"))}
+    for name, (error, guard) in checks.items():
+        require(error < (1-gamma(4))*guard, name)
+    return checks
+
+
+def wide_constants(src=SRC):
+    source = (src / "elementary/wide.cpp").read_text(encoding="utf-8")
+    for name, fn in (("pi_half", lambda: g.const_pi()/2), ("log2_value", lambda: g.log(g.mpfr(2))),
+                     ("log10_value", lambda: g.log(g.mpfr(10)))):
+        line = source.split(f"constexpr N {name}{{{{",1)[1].split("};",1)[0]
+        digits, exponent = line.split("}, ")
+        limbs = [int(x,0) for x in digits.split(", ")]
+        value = sum(x << (32*i) for i,x in enumerate(limbs))
+        lo, hi = enclose(fn)
+        scale = Q(2)**(32*int(exponent))
+        require(len(limbs) == 6 and value*scale <= lo <= hi <= (value+1)*scale, name)
 
 
 def check_margins(source, bounds):
@@ -380,7 +563,12 @@ def upper(value):
 
 
 if __name__ == "__main__":
+    wide_constants()
     for name, bound in log_bounds().items():
         print(f"{name:12} final error <= {upper(bound)} ULP")
     for name, (error, margin) in trig_bounds().items():
         print(f"{name:12} pre-rounding error / (u*|hi|) <= {upper(error)} < {margin}")
+    for name, (error, margin) in power_bounds().items():
+        print(f"{name:12} pre-rounding error / (u*|hi|) <= {upper(error)} < {margin}")
+    for name, (error, guard) in fused_bounds().items():
+        print(f"{name:12} endpoint budget / guard <= {upper(error/guard)} < 1")

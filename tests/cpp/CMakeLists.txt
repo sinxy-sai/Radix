@@ -10,6 +10,13 @@ target_include_directories(test_adaptive PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(test_adaptive PRIVATE radix::elementary)
 add_test(NAME radix.adaptive COMMAND test_adaptive)
 set_tests_properties(radix.adaptive PROPERTIES TIMEOUT 60)
+add_test(NAME radix.adaptive_no_fma COMMAND test_adaptive)
+set_tests_properties(radix.adaptive_no_fma PROPERTIES ENVIRONMENT "RADIX_DISABLE_FMA=1" TIMEOUT 60)
+
+add_executable(test_multiword test_multiword.cpp)
+target_include_directories(test_multiword PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(test_multiword PRIVATE radix::arithmetic)
+add_test(NAME radix.multiword COMMAND test_multiword)
 
 find_package(Threads REQUIRED)
 add_executable(test_dispatch test_dispatch.cpp)

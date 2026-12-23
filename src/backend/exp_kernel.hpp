@@ -9,16 +9,6 @@
 
 namespace radix::backend::math {
 
-// At the first positive half-ULP of 1+x or x+x^2/2, respectively,
-// the next Taylor term is positive but too small to survive addition
-// to the residual. The exact result rounds to the successor.
-template<Op Kernel>
-inline constexpr double exp_halfway = Kernel == Op::expm1 ? 0x1p-52 : 0x1p-53;
-
-template<Op Kernel>
-inline constexpr double exp_successor =
-    (Kernel == Op::expm1 ? exp_halfway<Kernel> : 1.) * 0x1.0000000000001p0;
-
 template<Op Kernel, class Ops, class V>
 RADIX_KERNEL_INLINE Split<V> exp_reconstruct(const Split<V>& r, const V& head,
                                             const V& tail, const V& inverse_scale) noexcept {
@@ -31,7 +21,16 @@ RADIX_KERNEL_INLINE Split<V> exp_reconstruct(const Split<V>& r, const V& head,
     Split<V> base{head, 0.};
     if constexpr (Kernel == Op::expm1) base = sum(head, 0. - inverse_scale);
     // The square and its residual are independent of the linear term.
-    const auto first = add_product<Ops>(base.hi, head, a);
+    Split<V> first;
+    if constexpr (Kernel == Op::expm1) {
+        // In the first nonzero cell head*a can exceed half the
+        // magnitude of head-1. Do not assume exact FMA recovery there.
+        const V p = head*a;
+        first = sum(base.hi, p);
+        first.lo = first.lo + Ops::residual(head,a,p);
+    } else {
+        first = add_product<Ops>(base.hi, head, a);
+    }
     const auto second = add_product<Ops>(first.hi, head, z * 0.5);
     const V low = first.lo + (second.lo + base.lo);
     const V extra = Ops::madd(Ops::madd(head, r.lo, tail), (V{1.} + a) + z * 0.5, low);

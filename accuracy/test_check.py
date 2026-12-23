@@ -9,15 +9,16 @@ import numpy as np
 import pytest
 
 from radix import arithmetic, elementary
-from accuracy.bounds import check_margins, log_bounds, log_cells, trig_bounds, U
+from accuracy.bounds import (check_margins, fused_bounds, log_bounds, log_cells, power_bounds,
+                             trig_bounds, wide_constants, U)
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
 from accuracy.compare_polynomials import compare
 from accuracy.generate_tables import (CIRCULAR, HEADER, INVERSE, MINIMAX, REFINEMENT, approximations,
                                       generate, generate_circular, generate_inverse, generate_minimax,
-                                      generate_refinement)
+                                      generate_refinement, generate_power, POWER, FUSED, generate_fused)
 from accuracy.quantize import quantize
 from accuracy.remez import evaluate, remez
-from accuracy.rounding import certified, same, trig_edges
+from accuracy.rounding import certified, same, trig_edges, power_edges
 
 
 @pytest.mark.parametrize("bits,dtype", [(32, np.float32), (64, np.float64)])
@@ -62,11 +63,14 @@ def test_log_power_tables():
     assert HEADER.read_text(encoding="utf-8") == generate()
     assert CIRCULAR.read_text(encoding="utf-8") == generate_circular()
     assert INVERSE.read_text(encoding="utf-8") == generate_inverse()
+    assert POWER.read_text(encoding="utf-8") == generate_power()
+    assert FUSED.read_text(encoding="utf-8") == generate_fused()
 
 
 def test_analytic_bounds():
+    wide_constants()
     assert max(log_bounds().values()) < g.mpq(502, 1000)
-    for error, margin in trig_bounds().values():
+    for error, margin in (*trig_bounds().values(), *power_bounds().values(), *fused_bounds().values()):
         assert error < margin
     with pytest.raises(ValueError, match="midpoint margin"):
         check_margins("double rotation_limit = 0x1.ffffp-54;", {"rotation": U / 4096})
@@ -77,7 +81,7 @@ def test_analytic_bounds():
 
 def test_log_cell_edges():
     # Include both sides of each rounding switch and the normal/subnormal seam.
-    edges = 1 + np.arange(1, 256) / 256
+    edges = 1 + np.arange(1, 1024) / 1024
     x = neighbors(np.concatenate([edges, edges / 2, edges * 2.**-1022,
                                   edges * 2.**-1023, [1 - 2.**-8, 1., 1 + 2.**-8]]), np.float64)
     mixed = np.array([-0., .5, -2.**-80, 1.e300, 2.**-8, -.75, -2.**-8, 53., 2.**-54])
@@ -89,13 +93,55 @@ def test_log_cell_edges():
             assert same(result, target) and same(fn(arg), target), (name, arg)
 
 
+def test_fused_power_seams():
+    # All new exp cells, the normal-scale limits and both sides of
+    # the direct series. Include the exact and adjacent pow cutoffs.
+    cuts = (np.arange(-512, 512) + .5)/512
+    switches = [-1022., -700., -18., -2.**-8, -2.**-11, -0., 2.**-11, 2.**-8, 700., 1022.]
+    for name in ("exp", "exp2", "expm1", "log1p"):
+        fn = getattr(elementary, name)
+        scale = 1. if name == "exp2" else math.log(2.)
+        x = neighbors(np.concatenate((cuts*scale, switches)), np.float64)
+        if name == "log1p":
+            x = x[x > -1]
+        for arg, value in zip(x, fn(x), strict=True):
+            target, _ = certified(name, [arg], 64)
+            assert same(fn(arg), target) and same(value, target), (name, arg)
+
+    # The low part of y*log(x) can exceed half a cell. Probe the
+    # widest log reductions on both sides of 1 at the largest fast y.
+    x = np.concatenate((1 + np.arange(1024)/1024, .5 + np.arange(1024)/2048))
+    for y in (1024., -1024., math.nextafter(1024., math.inf)):
+        for base, value in zip(x, elementary.pow(x, y), strict=True):
+            target, _ = certified("pow", [base, y], 64)
+            assert same(elementary.pow(base, y), target) and same(value, target), (base, y)
+
+
+def test_power_lane_repair():
+    # Shift each difficult input through every AVX2 position. Neighbors
+    # must survive partial scalar repair, including in a short final group.
+    for name, difficult in (("expm1", [-0., 2.**-52, -37., 709.75]),
+                            ("exp", [2.**-53, -745., 709.78]),
+                            ("log1p", [-0., -2.**-52, 2.**-11])):
+        fn = getattr(elementary, name)
+        for value in difficult:
+            for lane in range(4):
+                args = np.array([.17, -.75, 1.5, .375, value])
+                args[lane] = value
+                for x, actual in zip(args, fn(args), strict=True):
+                    target, _ = certified(name, [x], 64)
+                    assert same(actual, target) and same(fn(x), target), (name, lane, x)
+
+
 def test_rotation_seams():
     # All 512 phases near both ends of the fast interval. Probe the
     # switch to the next cell and the cancellation fallback near the axis.
-    n = np.concatenate([np.arange(1, 513), np.arange(667033, 667545)])
+    end = int(2**20 * 512 / math.pi)
+    n = np.concatenate([np.arange(1, 513), np.arange(667033, 667545), np.arange(end-511, end+1)])
     angles = n * (math.pi / 512)
     x = neighbors(np.concatenate([angles, angles + math.pi / 1024, angles - 2.**-27,
-                                  angles + 2.**-27, [2.**-27, 2.**-7, 4096.]]), np.float64)
+                                  angles + 2.**-27, angles - 2.**-18, angles + 2.**-18,
+                                  [2.**-27, 2.**-7, 4096., 2.**20]]), np.float64)
     x[::2] *= -1
     for name in ("sin", "cos", "tan"):
         fn = getattr(elementary, name)
@@ -151,6 +197,24 @@ def test_trig_midpoints():
             assert same(fn(*values), target), (name, values)
             batch = fn(*(np.full(5, x) for x in values))
             assert all(same(v, target) for v in batch), (name, values)
+
+
+def test_power_midpoints():
+    for (_, name), args in power_edges().items():
+        fn = getattr(elementary, name)
+        with np.errstate(all="ignore"):
+            results = fn(*args)
+        for values, result in zip(zip(*args, strict=True), results, strict=True):
+            target, _ = certified(name, values, 64)
+            assert same(fn(*values), target) and same(result, target), (name, values)
+    for i in range(1, 32, 2):
+        # Odd powers on a half-step of the subnormal grid exercise both
+        # possible even neighbors and restoration of the sign of zero.
+        for sign in (-1., 1.):
+            x = sign*i*2.**-215
+            target, _ = certified("pow", (x, 5.), 64)
+            assert same(elementary.pow(x,5.), target)
+            assert all(same(v,target) for v in elementary.pow(np.full(5,x),5.))
 
 
 def test_extreme_angle_ratios():

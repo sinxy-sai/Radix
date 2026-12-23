@@ -1,5 +1,7 @@
 # 三角与反三角函数的自适应舍入
 
+本文记录 dev7 的推导。dev8 对归约、反正切表、双字级数和区间重算的更新见[多字浮点与自适应舍入](multiword-rounding.md)。
+
 Radix 0.4.0.dev7 的目标是将七个标量函数的快速判定和高精度重算连在一起。这里给出计算模型、每一级接受结果的条件和复核方法。主实现位于 [scalar_trig.hpp](../src/elementary/scalar_trig.hpp)、[refine.hpp](../src/elementary/refine.hpp) 与 [adaptive.cpp](../src/elementary/adaptive.cpp)。
 
 ## 范围与复核

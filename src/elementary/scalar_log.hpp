@@ -12,6 +12,18 @@ namespace radix::elementary::detail {
 
 using LogPair = backend::math::Split<double>;
 
+template<class Ops>
+RADIX_KERNEL_INLINE grid::Log<double> grid_log(double x) noexcept {
+    const auto bits = std::bit_cast<std::uint64_t>(x);
+    const int k = static_cast<int>(bits >> 52) - 1023;
+    const auto fraction = bits & 0xfffffffffffffULL;
+    const auto i = fraction >> grid::log_shift;
+    const double scaled = std::bit_cast<double>(fraction | grid::scaled_one);
+    const double packed = grid::packed[i];
+    const double j = Ops::clear_bits(packed, grid::log_mask);
+    return grid::logarithm<Ops>(static_cast<double>(k), scaled, j, packed-j, grid::tails[i]);
+}
+
 // Cells 254 and 255 below 1 and cell 0 above it give base = extra = 0.
 // Use exactly the same reduced argument as the generic table path.
 template<class Ops, bool Power = false>
@@ -38,43 +50,91 @@ RADIX_KERNEL_INLINE LogPair log_positive(double x) noexcept {
 }
 
 template<backend::Op Kernel, class Ops>
-double logarithm(double x) noexcept {
+double general_log(double x) noexcept {
     if (!(x > 0 && x < constants::infinity<double>)) {
         if (x == 0) return -constants::infinity<double>;
         return x < 0 ? constants::quiet_nan<double> : x;
     }
-    return backend::math::log_result<Kernel, Ops>(log_positive<Ops>(x));
+    if (x == 1.) return 0.;
+    namespace math = backend::math;
+    const auto l = log_positive<Ops>(x);
+    const auto v = math::log_result<Kernel, Ops>(l);
+    const double limit = std::abs(l.hi) >= .125 ? math::far_log_limit : math::log_limit;
+    if (math::within_limit(v, limit)) return v.hi;
+    return refinement::refined_log<Kernel, Ops>(x);
+}
+
+inline bool positive_normal(double x) noexcept {
+    const auto bits = std::bit_cast<std::uint64_t>(x);
+    return bits - 0x0010000000000000ULL < 0x7fe0000000000000ULL;
+}
+
+template<backend::Op Kernel, class Ops>
+double logarithm(double x) noexcept {
+    if constexpr (Ops::fused) {
+        // Use the same bit pattern as exponent extraction. Only the
+        // direct path needs x-1; the subtraction there is exact.
+        constexpr auto first = std::bit_cast<std::uint64_t>(1. - grid::direct_limit);
+        constexpr auto last = std::bit_cast<std::uint64_t>(1. + grid::direct_limit);
+        if (std::bit_cast<std::uint64_t>(x) - first <= last - first) {
+            const auto bounds = grid::direct<Kernel, Ops>(x-1.);
+            if (bounds.lower == bounds.upper) return bounds.lower;
+            return refinement::refined_log<Kernel, Ops>(x);
+        }
+        if (positive_normal(x)) {
+            const auto l = grid_log<Ops>(x);
+            const auto bounds = grid::finish_log<Kernel, Ops>(l, std::abs(l.value.hi));
+            if (bounds.lower == bounds.upper) return bounds.lower;
+            return refinement::refined_log<Kernel, Ops>(x);
+        }
+    }
+    return general_log<Kernel, Ops>(x);
 }
 
 template<class Ops>
-double log_shifted(double x) noexcept {
+double general_log1p(double x) noexcept {
     if (x == -1) return -constants::infinity<double>;
     if (x < -1) return constants::quiet_nan<double>;
     if (!(std::abs(x) >= 0x1p-54) || x == constants::infinity<double>) return x;
     // Near zero the residual of 1+x can be comparable to x. Evaluate
     // log1p(x) directly instead of using a linear correction for it.
-    if (std::abs(x) <= 0x1p-8)
-        return backend::math::log_reduced<Ops, true>(x, 0., 0.).hi;
-    const auto u = backend::math::sum(1.0, x);
-    const auto l = log_positive<Ops>(u.hi);
-    return l.hi + (l.lo + u.lo / u.hi);
-}
-
-// A rounded significand of 1 at exponent -1075 is exactly halfway
-// between zero and denorm_min. Decide before the second rounding.
-inline bool above_half_min(double base, double y, LogPair p) noexcept {
-    int exponent;
-    if (std::frexp(base, &exponent) == 0.5) {
-        // The exact power-of-two tie rounds to even (zero).
-        const auto z = backend::math::multiply(LogPair{static_cast<double>(exponent - 1), 0}, {y, 0});
-        return (z.hi + 1075) + z.lo > 0;
+    namespace math = backend::math;
+    LogPair v;
+    if (std::abs(x) <= 0x1p-8) {
+        v = math::log_reduced<Ops, true>(x, 0., 0.);
+    } else {
+        const auto u = math::sum(1.0, x);
+        const auto l = log_positive<Ops>(u.hi);
+        v = math::fast_sum(l.hi, l.lo + u.lo / u.hi);
     }
-    const auto boundary = backend::math::multiply(LogPair{-1075, 0}, {constants::ln2<double>, 0x1.abc9e3b39803fp-56});
-    return (p.hi - boundary.hi) + (p.lo - boundary.lo) > 0;
+    if (math::within_limit(v, std::abs(v.hi) >= .125 ? math::far_log_limit : math::log_limit))
+        return v.hi;
+    return refinement::refined_log<backend::Op::log1p, Ops>(x);
 }
 
 template<class Ops>
-double power(double x, double y) noexcept {
+double log_shifted(double x) noexcept {
+    if constexpr (Ops::fused) {
+        if (std::abs(x) <= grid::direct_limit) {
+            if (std::abs(x) < 0x1p-54) return x;
+            const auto bounds = grid::direct<backend::Op::log1p, Ops>(x);
+            if (bounds.lower == bounds.upper) return bounds.lower;
+            return refinement::refined_log<backend::Op::log1p, Ops>(x);
+        }
+        if (x > -1. && x < constants::infinity<double>) {
+            const auto u = backend::math::sum(1., x);
+            auto l = grid_log<Ops>(u.hi);
+            l.value.lo += u.lo / u.hi;
+            const auto bounds = grid::finish_log<backend::Op::log1p, Ops>(l, std::abs(l.value.hi));
+            if (bounds.lower == bounds.upper) return bounds.lower;
+            return refinement::refined_log<backend::Op::log1p, Ops>(x);
+        }
+    }
+    return general_log1p<Ops>(x);
+}
+
+template<class Ops>
+double general_power(double x, double y) noexcept {
     constexpr double infinity = constants::infinity<double>;
     if (y == 0 || x == 1) return 1;
     const double ax = std::abs(x), ay = std::abs(y);
@@ -104,12 +164,18 @@ double power(double x, double y) noexcept {
     if (y == 0.5) return scalar_sqrt(x);
     // For any other binary64 base, such a large exponent must saturate.
     if (ay >= 0x1p64) return (ax > 1) == (y > 0) ? infinity : 0;
+    // |log(ax)| < 746, so even the larger of these products is
+    // strictly inside the rounding interval of one.
+    if (ay < 0x1p-65) return 1.;
+    namespace math = backend::math;
     const auto p = backend::math::log_times<Ops>(log_positive<Ops, true>(ax), y);
     if (std::abs(p.hi) <= 0x1p-7) {
         // n = 0. Preserve the product residual but skip both exp tables.
         const auto r = backend::math::sum(p.hi, p.lo);
         const auto m = backend::math::exp_reconstruct<backend::Op::exp, Ops>(r, 1., 0., 0.);
-        return odd ? -m.hi : m.hi;
+        const double v = math::within_limit(m, math::power_limit) ? m.hi
+            : refinement::refined_exp<backend::Op::pow, Ops>(ax,y);
+        return odd ? -v : v;
     }
     if (p.hi > 710) return odd ? -infinity : infinity;
     if (p.hi < -746) return odd ? -0.0 : 0.0;
@@ -118,9 +184,35 @@ double power(double x, double y) noexcept {
     const auto i = std::bit_cast<std::uint64_t>(encoded) & 31;
     const int k = static_cast<int>(n) >> 5;
     const auto m = backend::math::pow_kernel<Ops>(p, n, backend::tables::exp_hi[i], backend::tables::exp_lo[i]);
-    const double v = k == -1075 && m.hi == 1
-        ? (above_half_min(ax, y, p) ? 0x1p-1074 : 0.) : scale_result(m, k);
+    const double limit = std::abs(p.hi) <= 8. ? math::power_limit : math::large_power_limit;
+    double v;
+    if (!refinement::scale(m,k,limit,v)) v = refinement::refined_exp<backend::Op::pow, Ops>(ax,y);
     return odd ? -v : v;
+}
+
+template<class Ops>
+double power(double x, double y) noexcept {
+    if constexpr (Ops::fused) {
+        const double ay = std::abs(y);
+        if (positive_normal(x) && ay <= 1024.) {
+            if ((std::bit_cast<std::uint64_t>(y) & 0xfffffffffffffULL) == 0) {
+                if (y == 1.) return x;
+                if (y == 2.) return x*x;
+                if (y == .5) return scalar_sqrt(x);
+                if (y == -1.) return 1./x;
+            }
+            if (ay < 0x1p-65) return 1.;
+            const auto l = grid_log<Ops>(x);
+            const auto t = backend::math::log_times<Ops>(l.value, y);
+            if (std::abs(t.hi) < 700.) {
+                double v;
+                const double weight = Ops::madd(l.square, ay, grid::pow_floor);
+                if (grid_exp<backend::Op::pow, Ops>(t.hi, t.lo, weight, v)) return v;
+                return refinement::refined_exp<backend::Op::pow, Ops>(x, y);
+            }
+        }
+    }
+    return general_power<Ops>(x, y);
 }
 
 }  // namespace radix::elementary::detail

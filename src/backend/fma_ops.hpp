@@ -9,6 +9,20 @@ namespace radix::backend::math {
 struct Fused {
     static constexpr bool fused = true;
 
+    static inline double clear_bits(double x, long long mask) noexcept {
+        const auto bits = _mm_castsi128_pd(_mm_set1_epi64x(mask));
+        return _mm_cvtsd_f64(_mm_andnot_pd(bits, _mm_set_sd(x)));
+    }
+
+    // These comparisons only see positive finite inputs. In particular,
+    // neither NaN propagation nor the sign of zero depends on their order.
+    static inline double minimum(double a, double b) noexcept {
+        return _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(a), _mm_set_sd(b)));
+    }
+    static inline double maximum(double a, double b) noexcept {
+        return _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(a), _mm_set_sd(b)));
+    }
+
     // This translation unit also targets AVX2. Keep both choices in
     // vector registers instead of moving the high and low words to GPRs.
     static inline double select(unsigned bit, double yes, double no) noexcept {

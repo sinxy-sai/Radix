@@ -121,10 +121,54 @@ def trig_edges():
     return inputs
 
 
-def check(path, samples, count, seed, focused=False, trig=False):
+def power_domains(rng, n):
+    # Mix near-unit bases, gradual underflow, ordinary and large products.
+    x = rng.uniform(.5, 2., n)
+    x[::2] = 1 + rng.uniform(-1/128, 1/128, len(x[::2]))
+    for name in ("log", "log2", "log10"):
+        yield name, x
+    yield "log1p", x - 1
+    for name in ("exp", "exp2", "expm1"):
+        scale = 1. if name == "exp2" else math.log(2.)
+        values = rng.uniform(-54 if name == "expm1" else -1075, 1024, n)*scale
+        values[::2] = rng.uniform(-.02, .02, len(values[::2]))
+        yield name, values
+    base = x.copy()
+    base[base == 1.] = 1. + 2.**-52
+    y = rng.uniform(-1075., 1024., n) / np.log2(base)
+    y[1::2] = rng.uniform(-8., 8., len(y[1::2]))
+    yield "pow", base, y
+
+
+def power_edges():
+    """Exact powers, half-ULP corrections, seams and neighboring doubles."""
+    with g.context(precision=256):
+        ln2 = g.log(g.mpfr(2))
+        e = [float(k*ln2) for k in (-1075, -1074, -1022, 1024)]
+        first = [float(g.log1p(g.mpfr(x))/ln2) for x in (2.**-53, -2.**-54)]
+    groups = {
+        "exp": [2.**-53, -2.**-54, *e],
+        "exp2": [*first, -1075., -1074., -1022., 1024.],
+        "expm1": [2.**-52, -2.**-53, float(-54*ln2), *e[-1:]],
+        "log1p": [2.**-53, -2.**-52, -1., -2.**-8, 2.**-8],
+        "log": [1., 2.**-1022, float.fromhex("0x1.fdf3a692dbc29p-1")],
+        "log2": [1., 2.**-1022, float.fromhex("0x1.017e7e289cbeep+0")],
+        "log10": [1., 2.**-1022, 10., 1.e22],
+    }
+    inputs = {(64, name): (neighbors(centers, np.float64),) for name, centers in groups.items()}
+    # 3^34, 5^23 and 262143^3 all have a 54-bit odd significand.
+    pairs = [(3., 34.), (25., 11.5), (262143., 3.), (-262143., 3.),
+             (3*2.**-215, 5.), (-3*2.**-215, 5.), (2., -1075.), (4., -537.5),
+             (2., -1022.), (2., 1024.), (1.+2.**-52, 2.**61), (1.-2.**-53, 2.**62)]
+    pairs = [(x, t) for x, y in pairs for t in neighbors([y], np.float64)]
+    inputs[64, "pow"] = tuple(np.array(v) for v in zip(*pairs, strict=True))
+    return inputs
+
+
+def check(path, samples, count, seed, focused=False, trig=False, power=False):
     inputs = {}
-    formats = [(64, np.float64)] if focused or trig else [(32, np.float32), (64, np.float64)]
-    generate = trig_domains if trig else focused_domains if focused else domains
+    formats = [(64, np.float64)] if focused or trig or power else [(32, np.float32), (64, np.float64)]
+    generate = power_domains if power else trig_domains if trig else focused_domains if focused else domains
     for bits, dtype in formats:
         rng = np.random.default_rng([seed, bits])
         for name, *values in generate(rng, samples):
@@ -172,26 +216,29 @@ def main():
                        help="target the seven binary64 circular and inverse functions")
     scope.add_argument("--edges", action="store_true",
                        help="run fixed binary64 trig midpoint and subnormal cases")
+    scope.add_argument("--power", action="store_true", help="target exp, log and pow in binary64")
+    scope.add_argument("--power-edges", action="store_true", help="check fixed power and log cases")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    if not args.edges and not 0 < args.keep <= args.samples:
+    fixed = args.edges or args.power_edges
+    if not fixed and not 0 < args.keep <= args.samples:
         parser.error("require 0 < keep <= samples")
-    if args.edges:
-        rows = compare_cases(args.native, trig_edges())
+    if fixed:
+        rows = compare_cases(args.native, power_edges() if args.power_edges else trig_edges())
     else:
-        rows = check(args.native, args.samples, args.keep, args.seed, args.focused, args.trig)
+        rows = check(args.native, args.samples, args.keep, args.seed, args.focused, args.trig, args.power)
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         report = dict(mpfr=g.mpfr_version(), focused=args.focused, trig=args.trig,
-                      edges=args.edges, results=rows)
-        if not args.edges:
+                      edges=args.edges, power=args.power, power_edges=args.power_edges, results=rows)
+        if not fixed:
             report.update(samples=args.samples, keep=args.keep, seed=args.seed)
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for key in ("count", "retries", "radix", "std", "batch", "batch_differences"):
         print(key, sum(row[key] for row in rows))
-    # Require exact agreement for the targeted binary64 trig corpus.
+    # Require exact agreement for targeted adaptive rounding cases.
     if any(row["max_ulp"] > 1 or row["batch_differences"] or
-           ((args.trig or args.edges) and (row["radix"] or row["batch"])) for row in rows):
+           ((args.trig or args.power or fixed) and (row["radix"] or row["batch"])) for row in rows):
         raise SystemExit(1)
 
 

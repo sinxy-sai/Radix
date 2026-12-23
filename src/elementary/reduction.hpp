@@ -15,6 +15,14 @@ struct ReducedAngle {
 
 [[nodiscard]] ReducedAngle fixed_point_reduce(double x) noexcept;
 
+// Positive normal x >= 2^20. Index modulo 1024, remainder in units
+// of pi/512. Only used in the first pass.
+struct TableFraction {
+    unsigned index;
+    backend::math::Split<double> fraction;
+};
+[[nodiscard]] TableFraction table_fraction(double x) noexcept;
+
 // Precondition: x is finite and nonnegative. x = n*pi/2 + r, |r| <= pi/4.
 [[nodiscard]] RADIX_KERNEL_INLINE ReducedAngle reduce_angle(double x) noexcept {
     if (x >= 0x1p20) return fixed_point_reduce(x);

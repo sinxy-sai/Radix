@@ -2,9 +2,9 @@
 
 Radix 是用 C++20 实现的底层数学库。Python 通过 pybind11 调用同一套标量和数组内核，NumPy 负责输入转换、形状广播与结果视图。
 
-**0.4.0.dev7 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。七个双精度标量三角与反三角函数按误差界检查舍入，遇到难以判定的输入会用双字级数和自研 BigInt 区间逐步提高精度。适用条件与验证范围见[自适应舍入](docs/adaptive-rounding.md)。四个双精度对数函数的[误差上界](docs/rounding-bounds.md)仍小于 0.502 ULP。
+**0.4.0.dev9 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。15 个双精度标量函数使用自适应舍入，覆盖三角、反三角、指数、对数和幂。支持 FMA3 时，指数、对数和幂先检查[误差区间的两个端点](docs/fused-rounding.md)。难以判定的输入继续用[双字、六字及 BigInt 区间](docs/multiword-rounding.md)重算。
 
-[优化前后与 C++ 标准库对比](docs/comparison-adaptive.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
+[与 dev7、dev8 及 C++ 标准库对比](docs/comparison-fused.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
 
 ## 运算范围
 
@@ -113,6 +113,16 @@ int main() {
 ```
 
 ## 精度与性能
+
+安装测试依赖并完成上面的 Release 构建后，按需选择一个级别。默认运行快速检查，完整压力测试只在 `full` 中执行。
+
+```powershell
+.\.venv\Scripts\python.exe -m accuracy.verify
+.\.venv\Scripts\python.exe -m accuracy.verify focus
+.\.venv\Scripts\python.exe -m accuracy.verify full
+```
+
+以下命令可以分别检查误差预算、生成精度报告和测量耗时。
 
 ```powershell
 .\.venv\Scripts\python.exe -m accuracy.bounds

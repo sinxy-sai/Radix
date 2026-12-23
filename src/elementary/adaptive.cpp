@@ -1,4 +1,6 @@
 #include "adaptive.hpp"
+#include "positive.hpp"
+#include "sqrt_kernel.hpp"
 
 #include <radix/arithmetic/big_int.hpp>
 
@@ -72,9 +74,64 @@ double nearest(const BigInt& x, std::size_t p) {
     return std::ldexp(static_cast<double>(n), exponent);
 }
 
+// An exact midpoint is dyadic. Write x = m*2^e with m odd and
+// |y| = n/2^q in lowest terms. A dyadic result requires an exact
+// 2^q-th root of m and e divisible by 2^q. Its odd part can have
+// at most 54 bits, including at the overflow and subnormal boundaries.
+std::optional<double> dyadic_power(double x, double y) {
+    if (x == 1. || !y) return 1.;
+    if (std::abs(y) > 2048) return {};  // interior results only
+    Dyadic a(x), b(std::abs(y));
+    const int ax = std::countr_zero(a.mantissa), by = std::countr_zero(b.mantissa);
+    auto m = a.mantissa >> ax;
+    int e = a.exponent + ax;
+    const int q = -(b.exponent + by);
+    if (q > 10 || (y < 0 && m != 1)) return {};
+    for (int i = 0; i < q; ++i) {
+        if (e % 2) return {};
+        const auto root = static_cast<std::uint64_t>(scalar_sqrt(static_cast<double>(m)));
+        if (root*root != m) return {};
+        e /= 2;
+        m = root;
+    }
+    const auto n = static_cast<unsigned>((b.mantissa >> by) << std::max(0, -q));
+    e *= y < 0 ? -static_cast<int>(n) : static_cast<int>(n);
+    if (m == 1) return std::ldexp(1., e);
+    if (n >= 35) return {};
+    std::uint64_t odd = 1;
+    for (unsigned i = 0; i < n; ++i) {
+        if (odd > ((1ULL << 54)-1)/m) return {};
+        odd *= m;
+    }
+    return e < 0 ? nearest(odd, -e) : nearest(power_of_two(e)*odd, 0);
+}
+
 class Grid {
     std::size_t p;
     BigInt unit;
+
+protected:
+    using Range = Interval;
+    static constexpr bool fixed = true;
+    Interval ratio(const Interval& a, const Interval& b) const {
+        return {a.lo*unit/b.hi, a.hi*unit/b.lo + 1};
+    }
+    bool done(const Interval& term, const Interval&) const { return term.hi <= 4; }
+    double approximate(const Interval& a) const { return nearest(a.lo, p); }
+    Interval inverse_scale(int k) const {
+        if (static_cast<std::size_t>(k) > p) return {0, 1};
+        const auto v = power_of_two(p-k);
+        return {v, v};
+    }
+    std::optional<double> round(const Interval& a, int shift, bool negative) const {
+        if (a.lo.negative()) return {};
+        const auto endpoint = [&](const BigInt& n) {
+            return shift > 0 ? nearest(n*power_of_two(shift), p) : nearest(n, p+(-shift));
+        };
+        const double lo = endpoint(a.lo), hi = endpoint(a.hi);
+        if (lo != hi) return {};
+        return negative ? -lo : lo;
+    }
 
     Interval product(const Interval& a, const Interval& b) const {
         return {drop_bytes(a.lo*b.lo, p/8), drop_bytes(a.hi*b.hi, p/8) + 1};
@@ -207,13 +264,33 @@ public:
         if (v.lo.negative() != v.hi.negative()) return {};
         const bool negative = v.lo.negative();
         if (negative) v = -v;
-        const double lo = nearest(v.lo, p), hi = nearest(v.hi, p);
-        if (lo != hi) return {};
-        return negative ? -lo : lo;
+        return round(v, 0, negative);
     }
 };
 
 }  // namespace
+
+double exact_positive(Op op, double x, double y) noexcept {
+    if (op == Op::pow) {
+        if (const auto exact = dyadic_power(x, y)) return *exact;
+    }
+    if (const auto v = wide_positive(op, x, y)) return *v;
+    return adaptive_positive(op, x, y).value;
+}
+
+AdaptiveResult adaptive_positive(Op op, double x, double y, std::size_t bits) noexcept {
+    if (op == Op::pow) {
+        if (const auto exact = dyadic_power(x, y)) return {*exact, 0};
+    }
+    if (op == Op::exp2 && x == -1075.) return {0., 0};
+    // With p >= 128 the reduced log argument and all denominators can
+    // be constructed on a nonzero grid, even next to -1 for log1p.
+    bits = (std::max<std::size_t>(bits, 128)+7)/8*8;
+    for (;;) {
+        if (const auto v = Positive<Grid>(bits).evaluate_positive(op, x, y)) return {*v, bits};
+        bits *= 2;
+    }
+}
 
 // Called only for positive ratios <= 2^-56. With a 53-bit denominator,
 // a nonzero gap to a midpoint is larger than r^3/3. Only an exact tie

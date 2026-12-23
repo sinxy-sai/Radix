@@ -8,6 +8,15 @@
 #define RADIX_KERNEL_INLINE inline
 #endif
 
+// Keep long, rarely taken refinements out of the hot call frame.
+#if defined(_MSC_VER)
+#define RADIX_COLD __declspec(noinline)
+#elif defined(__GNUC__)
+#define RADIX_COLD __attribute__((noinline, cold))
+#else
+#define RADIX_COLD
+#endif
+
 namespace radix::backend::math {
 
 // Adding this to a bounded step rounds to a nearby integer. In binary64
