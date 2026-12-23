@@ -5,6 +5,12 @@ foreach(module IN ITEMS core arithmetic elementary)
 endforeach()
 target_include_directories(test_elementary PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
+add_executable(test_adaptive test_adaptive.cpp)
+target_include_directories(test_adaptive PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(test_adaptive PRIVATE radix::elementary)
+add_test(NAME radix.adaptive COMMAND test_adaptive)
+set_tests_properties(radix.adaptive PROPERTIES TIMEOUT 60)
+
 find_package(Threads REQUIRED)
 add_executable(test_dispatch test_dispatch.cpp)
 target_link_libraries(test_dispatch PRIVATE radix::elementary Threads::Threads)

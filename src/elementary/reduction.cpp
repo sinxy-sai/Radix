@@ -1,14 +1,15 @@
 #include "reduction.hpp"
 #include "backend/trig_kernel.hpp"
 
+#include <algorithm>
 #include <array>
-#include <cmath>
+#include <bit>
 #include <cstdint>
 
 namespace radix::elementary::detail {
 namespace {
 
-// Little-endian 32-bit limbs of floor(2^1280 * 2/pi). Even the largest
+// Little-endian 32-bit limbs of RN(2^1280 * 2/pi). Even the largest
 // binary64 input leaves over 250 fractional bits after multiplication.
 // The MPFR test suite regenerates and checks the table independently.
 constexpr std::array<std::uint32_t, 40> two_over_pi{
@@ -25,21 +26,32 @@ constexpr std::array<std::uint32_t, 40> two_over_pi{
 }  // namespace
 
 ReducedAngle fixed_point_reduce(double x) noexcept {
-    int exponent;
-    const auto significand = static_cast<std::uint64_t>(std::ldexp(std::frexp(x, &exponent), 53));
-    std::array<std::uint32_t, two_over_pi.size() + 2> product{};
+    // The caller passes a positive finite normal x > 1. Only the quadrant
+    // and the fraction of x*(2/pi) are needed. Omitted high words are
+    // multiples of 4, omitted low words contribute less than 2^-267.
+    const auto bits = std::bit_cast<std::uint64_t>(x);
+    const int exponent = static_cast<int>(bits >> 52) - 1022;
+    const auto significand = (bits & 0xfffffffffffffULL) | (1ULL << 52);
+    constexpr int retained = 320;
+    constexpr int table_bits = static_cast<int>(two_over_pi.size()) * 32;
+    const int original = table_bits + 53 - exponent;
+    const int skip = std::max(0, original - retained) / 32;
+    const int point = original - 32 * skip;  // 309..351, plus two quadrant bits
+    std::array<std::uint32_t, retained/32 + 2> product{};
     for (int i = 0; i < 2; ++i) {
         const auto limb = static_cast<std::uint32_t>(significand >> (32 * i));
         std::uint64_t carry = 0;
-        for (std::size_t j = 0; j < two_over_pi.size(); ++j) {
-            const auto v = std::uint64_t{limb} * two_over_pi[j] + product[i + j] + carry;
+        const int count = std::min(static_cast<int>(two_over_pi.size()) - skip,
+                                   static_cast<int>(product.size()) - i);
+        for (int j = 0; j < count; ++j) {
+            const auto v = std::uint64_t{limb} * two_over_pi[skip + j] + product[i + j] + carry;
             product[i + j] = static_cast<std::uint32_t>(v);
             carry = v >> 32;
         }
-        product[i + two_over_pi.size()] = static_cast<std::uint32_t>(carry);
+        if (i + count < static_cast<int>(product.size()))
+            product[i + count] = static_cast<std::uint32_t>(carry);
     }
 
-    const int point = static_cast<int>(two_over_pi.size()) * 32 + 53 - exponent;
     const auto bit = [&](int k) { return (product[k / 32] >> (k % 32)) & 1u; };
     const unsigned up = bit(point - 1);
     const unsigned quadrant = (bit(point) + 2 * bit(point + 1) + up) & 3u;
@@ -59,14 +71,14 @@ ReducedAngle fixed_point_reduce(double x) noexcept {
     while (top && !product[top]) --top;
     // Combine four limbs before scaling. Even if only one bit of the top
     // limb is set, at least 97 bits of the fraction participate.
-    const auto limb = [&](int i) {
-        return i <= top ? std::ldexp(static_cast<double>(product[top - i]), -32 * i) : 0.;
-    };
-    auto f = backend::math::sum(limb(0), limb(1));
-    f = backend::math::fast_sum(f.hi, f.lo + (limb(2) + limb(3)));
+    const auto limb = [&](int i) { return i <= top ? static_cast<double>(product[top-i]) : 0.; };
+    auto f = backend::math::sum(limb(0), limb(1)*0x1p-32);
+    f = backend::math::fast_sum(f.hi, f.lo + (limb(2)*0x1p-64 + limb(3)*0x1p-96));
     const int shift = top * 32 - point;
-    f.hi = std::ldexp(up ? -f.hi : f.hi, shift);
-    f.lo = std::ldexp(up ? -f.lo : f.lo, shift);
+    const auto scale = std::bit_cast<double>((std::uint64_t{up} << 63)
+                          | (static_cast<std::uint64_t>(1023 + shift) << 52));
+    f.hi *= scale;
+    f.lo *= scale;
     return {quadrant, backend::math::multiply(f, {backend::math::half_pi, backend::math::half_pi_low})};
 }
 

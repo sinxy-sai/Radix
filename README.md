@@ -2,9 +2,9 @@
 
 Radix 是用 C++20 实现的底层数学库。Python 通过 pybind11 调用同一套标量和数组内核，NumPy 负责输入转换、形状广播与结果视图。
 
-**0.4.0.dev6 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。本轮用半周角度表加速标量三角函数，将 AVX2 对数内核的三次查表减到两次。在默认浮点模式下，四个双精度对数函数的误差上界小于 0.502 ULP。部分标量三角路径已建立正确舍入判据，覆盖范围见[舍入误差界](docs/rounding-bounds.md)。
+**0.4.0.dev7 为开发版。** 支持任意精度整数、二进制定点数和 26 个实数函数。七个双精度标量三角与反三角函数按误差界检查舍入，遇到难以判定的输入会用双字级数和自研 BigInt 区间逐步提高精度。适用条件与验证范围见[自适应舍入](docs/adaptive-rounding.md)。四个双精度对数函数的[误差上界](docs/rounding-bounds.md)仍小于 0.502 ULP。
 
-[优化前后与 C++ 标准库对比](docs/comparison-bounds.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
+[优化前后与 C++ 标准库对比](docs/comparison-adaptive.md) · [架构与算法](docs/architecture.md) · [精度和性能验证](docs/validation.md) · [Python 示例](examples/first_steps.py) · [C++ 示例](examples/cpp/main.cpp)
 
 ## 运算范围
 

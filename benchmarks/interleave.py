@@ -6,7 +6,8 @@ from pathlib import Path
 import subprocess
 
 
-CASES = {"full": 104, "quick": 104, "elementary": 32, "entry": 9, "chain": 16, "near": 12}
+CASES = {"full": 104, "quick": 104, "elementary": 32, "entry": 9, "chain": 16, "near": 12,
+         "large": 3, "midpoint": 7}
 
 
 def measure(executables, mode, reverse):

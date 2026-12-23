@@ -10,6 +10,11 @@ import re
 
 import gmpy2 as g
 
+if __package__:
+    from .generate_tables import refinement_polynomials
+else:
+    from generate_tables import refinement_polynomials
+
 Q = g.mpq
 U = Q(1, 2**53)
 HALF = Q(1, 2)
@@ -144,7 +149,8 @@ def small_bound(series):
     terms = max(sum(abs(c)*x**(2*i) for i, c in enumerate(row) if i)
                 for row in series.values())
     require(terms*(1+gamma(16)) < Q(1, 200), "small FastTwoSum")
-    return (x**10*tail + gamma(16)*terms) / Q(99, 100)
+    omitted = max(x**10*tail, x**8/factorial(8))  # shorter sine and cosine series
+    return (omitted + gamma(16)*terms) / Q(99, 100)
 
 
 def angle_reduction(kernel):
@@ -193,19 +199,159 @@ def rotation_table(header, radius):
             require(2*abs(other)*radius < abs(h), f"rotation dominance {i}")
 
 
+def inverse_bounds(header):
+    """Enclose the actual table with directed constants and rational derivatives."""
+    worst = Q(0)
+    pi = enclose(g.const_pi)
+    shifted = words(header.split("acos_values[] {", 1)[1].split("};", 1)[0])
+    require(len(shifted) == 4*257, "acos cell count")
+    for arc, name, count in ((True, "asin", 257), (False, "atan", 129)):
+        table = words(header.split(name + "_cells[] {", 1)[1].split("};", 1)[0])
+        require(len(table) == count*13, f"{name} cell count")
+        for i in range(count):
+            level, cell = divmod(i, 64) if arc else (0, i)
+            h = 1 - (1-Q(2*cell+1, 256))/2**level if i else Q(0)
+            center, lo, hi, slope, slope_low = table[13*i:13*i+5]
+            require(center == h, f"{name} center {i}")
+            truth = enclose(lambda: (g.asin if arc else g.atan)(g.mpfr(h)))
+            # Every coefficient from degree one on is a rational times f'(h).
+            if arc:
+                d = [1/x for x in enclose(lambda: g.sqrt(g.mpfr(1-h*h)))]
+                for j, sign in enumerate((-1, 1)):
+                    a, b = shifted[4*i+2*j:4*i+2*j+2]
+                    target = [v + sign*w/2 for v in truth for w in pi]
+                    require(abs(b) <= 2*U*abs(a) and distance(target, a+b) <= 2*U**2*abs(a),
+                            f"acos split {i}")
+                    require(abs(a) > Q(1, 3) and abs(a) > 4*slope/128, "acos linear dominance")
+            else:
+                d = [1/(1+h*h)]
+            for target, a, b in ((truth, lo, hi), (d, slope, slope_low)):
+                require(abs(b) <= 2*U*abs(a) and distance(target, a+b) <= 2*U**2*abs(a),
+                        f"{name} split {i}")
+            require(0 <= lo <= 2*h and 0 < slope <= 3, "inverse magnitude")
+            if i:
+                require(2*slope/(256*2**level) < lo*(1-Q(1, 2**40)), f"{name} linear dominance {i}")
+            c = [Q(0), Q(1)]
+            for k in range(19):
+                if arc:
+                    c.append(((k+1)*(2*k+1)*h*c[-1] + k*k*c[-2])/((1-h*h)*(k+1)*(k+2)))
+                else:
+                    c.append(-((2*k+2)*h*c[-1] + k*c[-2])/((1+h*h)*(k+2)))
+            for j in range(2, 10):
+                coeff = table[13*i+j+3]
+                require(distance([b*c[j] for b in d], coeff) <= 2*U*abs(coeff), f"{name} c{j} cell {i}")
+            # Normalize by q, the input high word. In cell zero |t| = q.
+            stretch = 1 + Q(1, 2**40)
+            t = stretch / (256*2**level if i else 128)
+            ratio = t/(h-Q(1,256*2**level)) * stretch if i else stretch
+            terms = max(d)*ratio*sum(abs(c[j])*t**(j-1) for j in range(2, 10))
+            growth = 1/(1-h) if arc else Q(3)
+            tail = sum(abs(c[j])*t**(j-1) for j in range(10, 21)) + (growth*t)**20/(1-growth*t)
+            error = max(d)*ratio*tail + gamma(25)*terms + 2000*U**2
+            require(terms < Q(1, 1000), "inverse final FastTwoSum")
+            # In the shifted acos cells the center can be much larger than q.
+            # Charge its residual and the final low-word sum to the output.
+            worst = max(worst, error * ((3 if level else 2) if arc else Q(7, 5)) + 2000*U**2)
+    return worst
+
+
+def fused_reduction(source, radius):
+    """For the FMA pass, the residual is deliberately left unnormalized."""
+    part = source.split("Pair table_remainder(", 1)[1].split("} else", 1)[0]
+    a, b, c = words(part)
+    n = 667544
+    pi = enclose(g.const_pi)
+    err = distance([v/512 for v in pi], a+b+c)
+    require(a.numerator.bit_length() + n.bit_length() <= 53, "leading product")
+    require(0 < n*b < Q(1, 2**22) and 0 < c, "first-t exact subtraction")
+    require(pi[1]*(HALF+2**21*U)/512 + n*(b+c+err) < Q(1, 256), "first subtraction")
+    require((pi[1]*(HALF+2**21*U)/512 + n*(c+err))*(1+U) < radius, "FMA radius")
+    require(n*c*2**21 < U/4, "FMA low word")
+    # One rounding of the error-free product difference and one for the
+    # correction, relative to |t| >= 2^-21. Both sums stay normal.
+    require(n*err*2**21 + 5*U**2 < Q(1, 2**79), "FMA residual")
+    # For the second reduction n can be 0 or +/-1. In the latter case
+    # the first subtraction is exact even at the cell edge.
+    require(pi[0]*(HALF-4*U)/512 > a/2, "small first subtraction")
+    require((pi[1]*(HALF + 512*U)/512 + 4*U)*(1+U) < radius, "large angle radius")
+
+
+def refinement_bound(src):
+    """Relative error budget after recomputing with double-word Taylor series."""
+    kernel = (src / "backend/trig_kernel.hpp").read_text(encoding="utf-8")
+    a, b, c = map(abs, words(kernel.split("const V first = x -", 1)[1].split("}", 1)[0]))
+    pi = enclose(g.const_pi)
+    split = distance([x/2 for x in pi], a+b+c)
+    require(distance([x/2 for x in pi], Q(float.fromhex("0x1.921fb54442d18p0"))
+                     + constant(kernel, "half_pi_low")) < 2*U**2, "half pi")
+    # At most 20 significant bits in the multiple. For smaller remainders
+    # the fixed-point reducer is used instead, except when n = 0.
+    n = 2**20
+    reduction = (n*split + U*n*c + U*(2*U + n*c*(1+U))) * 2**12
+    require(reduction < Q(1, 2**87), "quadrant subtraction")
+    require(reduction/2**12 < Q(1, 2**94), "large angle absolute error")
+    fixed = (src / "elementary/reduction.cpp").read_text(encoding="utf-8")
+    table = fixed.split("two_over_pi{", 1)[1].split("}", 1)[0]
+    limbs = [int(word, 16) for word in re.findall(r"0x[0-9a-f]+", table)]
+    integer = sum(word << (32*i) for i, word in enumerate(limbs))
+    with g.context(precision=1536, round=g.RoundDown):
+        lower = Q(g.const_pi())
+    with g.context(precision=1536, round=g.RoundUp):
+        upper = Q(g.const_pi())
+    require(len(limbs) == 40 and distance([2**1281/upper, 2**1281/lower], integer) < HALF,
+            "fixed-point 2/pi")
+    # Check the variable window for every possible exponent. Retaining 12
+    # words keeps bits point and point+1. The 53-bit multiplier may amplify
+    # the discarded tail. For skip=0 there is no truncation.
+    kept = int(fixed.split("int retained = ", 1)[1].split(";", 1)[0])
+    for exponent in range(1, 1025):
+        original = 1280 + 53 - exponent
+        skip = max(0, original-kept)//32
+        point = original-32*skip
+        require(0 <= skip < 40 and 0 < point+1 < (kept//32+2)*32, "quadrant bits")
+        require(not skip or 53-point <= -267, "discarded fraction")
+    require(Q(1, 2**257)+Q(1, 2**267) < Q(1, 2**256), "total fixed-point error")
+    require(4*Q(1, 2**(256-150)) + Q(1, 2**96) + 256*U**2 < Q(1, 2**94),
+            "fixed-point reduction")
+    require((Q(1, 2**94)+8*U**2)*2**17 + Q(1, 2**78) < Q(1, 2**70),
+            "large angle rotation residual")
+    table = (src / "backend/refinement.hpp").read_text(encoding="utf-8")
+    tails = []
+    for name, values in refinement_polynomials():
+        pairs = words(table.split(f" {name}_extended[] {{", 1)[1].split("};", 1)[0])
+        require(len(pairs) == 2*len(values), name + " Taylor degree")
+        for j, value in enumerate(values):
+            h, l = pairs[2*j:2*j+2]
+            require(abs(l) <= 2*U*abs(h) and abs(value-h-l) <= 2*U**2*abs(h),
+                    name + " Taylor coefficient")
+        k = len(values) + 1
+        if name in ("sin", "cos"):
+            tails.append(Q(4, 5)**(2*k) / factorial(2*k + (name == "sin")))
+        else:
+            # The quotient can be slightly over 1/2 due to a rounded threshold.
+            t = Q(501, 1000)
+            tails.append(t**(2*k) / ((2*k+1)*(1-t*t)))
+    require(max(tails) < Q(1, 2**93), "Taylor remainders")
+    # See docs/adaptive-rounding.md for the Horner step, reconstruction
+    # and conditioning constants. All comparisons precede the final rounding.
+    require(64*U**2 * 2048 < Q(1, 2**87), "accumulated step error")
+    return 128*(Q(1, 2**87) + 2**20*U**2 + max(tails))
+
+
 def trig_bounds(src=SRC):
     source = (src / "elementary/scalar_trig.hpp").read_text(encoding="utf-8")
     series = series_coefficients(source)
     radius = angle_reduction((src / "backend/trig_kernel.hpp").read_text(encoding="utf-8"))
+    fused_reduction(source, radius)
     rotation_table((src / "backend/circular_table.hpp").read_text(encoding="utf-8"), radius)
     t = Q(1, 320)
     require(radius < t, "Taylor radius")
     # ds is measured relative to |t|, dc in absolute units.
     a = sum(abs(c)*t**(2*i) for i, c in enumerate(series["sin"][:4]) if i) + 2*U
-    b = sum(abs(c)*t**(2*i) for i, c in enumerate(series["cos"]) if i)
+    b = sum(abs(c)*t**(2*i) for i, c in enumerate(series["cos"][:4]) if i)
     s = t**8/factorial(9) + U*(Q(101, 100)*t)**2 + gamma(14)*a
-    c = t**10/factorial(10) + Q(202, 100)*U*t*t + gamma(14)*b
-    error = max(s, c) + Q(1, 2**79)
+    c = t**8/factorial(8) + Q(202, 100)*U*t*t + gamma(14)*b
+    error = max(s, c) + Q(1, 2**70)
     mag = max(a, b)*(1+gamma(14))
     require(mag < Q(1, 10000), "correction size")
     # B = |Sh| + |Ch*t|. The linear part has magnitude >= B/3.
@@ -214,6 +360,8 @@ def trig_bounds(src=SRC):
     rotation = (error + 2*U*mag + 16*U**2 + gamma(6)*(mag + 6*U)) / Q(32, 100)
     tangent = 2*rotation*(1+10*U)/(1-2*rotation) + 300*U**2
     bounds = {"small": small_bound(series), "rotation": rotation, "tangent": tangent}
+    bounds["inverse"] = inverse_bounds((src / "backend/inverse_table.hpp").read_text(encoding="utf-8"))
+    bounds["refined"] = refinement_bound(src)
     return check_margins(source, bounds)
 
 

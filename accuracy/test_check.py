@@ -12,11 +12,12 @@ from radix import arithmetic, elementary
 from accuracy.bounds import check_margins, log_bounds, log_cells, trig_bounds, U
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
 from accuracy.compare_polynomials import compare
-from accuracy.generate_tables import (CIRCULAR, HEADER, MINIMAX, REFINEMENT, approximations,
-                                      generate, generate_circular, generate_minimax, generate_refinement)
+from accuracy.generate_tables import (CIRCULAR, HEADER, INVERSE, MINIMAX, REFINEMENT, approximations,
+                                      generate, generate_circular, generate_inverse, generate_minimax,
+                                      generate_refinement)
 from accuracy.quantize import quantize
 from accuracy.remez import evaluate, remez
-from accuracy.rounding import certified, same
+from accuracy.rounding import certified, same, trig_edges
 
 
 @pytest.mark.parametrize("bits,dtype", [(32, np.float32), (64, np.float64)])
@@ -53,13 +54,14 @@ def test_reduction_table():
     limbs = [int(word, 16) for word in re.findall(r"0x[0-9a-f]+", table)]
     assert len(limbs) == 40
     with g.context(precision=1536):
-        expected = int((2 / g.const_pi()) * (1 << 1280))
+        expected = round((2 / g.const_pi()) * (1 << 1280))
     assert sum(word << (32 * i) for i, word in enumerate(limbs)) == expected
 
 
 def test_log_power_tables():
     assert HEADER.read_text(encoding="utf-8") == generate()
     assert CIRCULAR.read_text(encoding="utf-8") == generate_circular()
+    assert INVERSE.read_text(encoding="utf-8") == generate_inverse()
 
 
 def test_analytic_bounds():
@@ -100,6 +102,64 @@ def test_rotation_seams():
         for arg, result in zip(x, fn(x), strict=True):
             target, _ = certified(name, [arg], 64)
             assert same(result, target) and same(fn(arg), target), (name, arg)
+
+
+def test_large_angle_exponents():
+    # Cover every shift of the moving 2/pi window and both significand edges.
+    mantissas = np.array([1., 1.2345, math.nextafter(2., 1.)])
+    angles = np.ldexp(np.tile(mantissas, 1024), np.repeat(np.arange(1024), 3))
+    angles[::2] *= -1
+    for name in ("sin", "cos", "tan"):
+        fn = getattr(elementary, name)
+        for arg, result in zip(angles, fn(angles), strict=True):
+            target, _ = certified(name, [arg], 64)
+            assert same(fn(arg), target) and same(result, target), (name, arg)
+
+
+def test_inverse_seams():
+    # 1-x loses a bit near zero. Sample all binade transitions of that
+    # index, the switch to half angles and the corresponding reciprocals.
+    cells = np.concatenate([1 - (1 - np.arange(64)/128)/2**k for k in range(4)])
+    ends = [2.**-55, 2.**-27, .5, 15/16, 1.]
+    axes = neighbors(np.concatenate([cells, ends]), np.float64)
+    ratios = np.arange(1, 129)/128
+    slopes = neighbors(np.concatenate([ratios, 1/ratios, [2.**-27, 2.**55]]), np.float64)
+    for name, x in (("atan", slopes), ("asin", axes), ("acos", axes)):
+        fn = getattr(elementary, name)
+        args = np.concatenate([x, -x])
+        for arg, value in zip(args, fn(args), strict=True):
+            target, _ = certified(name, [arg], 64)
+            assert same(value, target) and same(fn(arg), target), (name, arg)
+    for sign in (1., -1.):
+        y = np.concatenate([slopes, -slopes])
+        d = np.full_like(y, sign)
+        for a, b, result in zip(y, d, elementary.atan2(y, d), strict=True):
+            target, _ = certified("atan2", [a, b], 64)
+            assert same(result, target) and same(elementary.atan2(a, b), target), (a, b)
+
+
+def test_trig_midpoints():
+    for (_, name), args in trig_edges().items():
+        fn = getattr(elementary, name)
+        for i, values in enumerate(zip(*args, strict=True)):
+            if i < 3:
+                with g.context(precision=256):
+                    y = REFERENCES[name](*(g.mpfr(float(x)) for x in values))
+                    spacing = g.mpfr(2)**(g.get_exp(y)-53)
+                    assert abs(abs(y - float(y))/spacing - .5) < 2**-40
+            target, _ = certified(name, values, 64)
+            assert same(fn(*values), target), (name, values)
+            batch = fn(*(np.full(5, x) for x in values))
+            assert all(same(v, target) for v in batch), (name, values)
+
+
+def test_extreme_angle_ratios():
+    for power in (-1040, -501, -500, 500, 501, 1023):
+        x = 2.**power
+        for y in neighbors([x/3, x], np.float64):
+            for d in (-x, x):
+                target, _ = certified("atan2", [y, d], 64)
+                assert same(elementary.atan2(y, d), target), (y, d)
 
 
 def test_minimax_coefficients():

@@ -1,0 +1,24 @@
+#pragma once
+
+#include "backend/dispatch.hpp"
+#include <cstddef>
+
+namespace radix::elementary::detail {
+
+struct AdaptiveResult {
+    double value;
+    std::size_t bits;
+};
+
+// Nonnegative numerator and positive denominator with tiny quotient.
+[[nodiscard]] double tiny_ratio(double n, double d) noexcept;
+
+// Finite, interior inputs after axis and domain checks. atan2 uses y,x.
+// Tests can start with fewer bits to exercise repeated refinements.
+[[nodiscard]] AdaptiveResult adaptive_trig(backend::Op op, double y, double x = 1.,
+                                           std::size_t bits = 128) noexcept;
+[[nodiscard]] inline double exact_trig(backend::Op op, double y, double x = 1.) noexcept {
+    return adaptive_trig(op, y, x).value;
+}
+
+}  // namespace radix::elementary::detail

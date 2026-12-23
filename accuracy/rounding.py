@@ -9,7 +9,7 @@ from pathlib import Path
 import gmpy2 as g
 import numpy as np
 
-from accuracy.check import REFERENCES, ulps
+from accuracy.check import REFERENCES, neighbors, ulps
 from benchmarks.compare import evaluate
 
 
@@ -87,20 +87,58 @@ def focused_domains(rng, n):
         yield name, angles
 
 
-def check(path, samples, count, seed, focused=False):
+def trig_domains(rng, n):
+    # Include short series, ordinary angles and fixed-point reduction.
+    angles = rng.uniform(-8., 8., n)
+    angles[::4] *= 2.**-10
+    angles[1::4] = np.ldexp(angles[1::4], rng.integers(20, 1021, len(angles[1::4])))
+    for name in ("sin", "cos", "tan"):
+        yield name, angles
+    values = rng.uniform(-1., 1., n)
+    for name in ("asin", "acos"):
+        yield name, values
+    yield "atan", 4*values
+    yield "atan2", values, rng.uniform(-1., 1., n)
+
+
+def trig_edges():
+    """Select actual midpoint neighborhoods using the leading Taylor correction."""
+    with g.context(precision=256, round=g.RoundToNearest):
+        # Solve x^3/6 or x^3/3 = 0.5 ulp(x) in the indicated binade.
+        s = float(g.cbrt(g.mpfr(3)*2**-78))
+        t = float(g.cbrt(g.mpfr(1.5)*2**-79))
+        c = float(g.sqrt(g.mpfr(2)**-53))
+        a = float(g.const_pi()/2 - g.mpfr(math.pi/2) - 2**-53)
+    centers = dict(sin=s, cos=c, tan=t, asin=s, acos=a, atan=t)
+    inputs = {(64, name): (neighbors([value], np.float64),) for name, value in centers.items()}
+    # Include dyadic ratios exactly on a subnormal midpoint and both sides.
+    tiny = float(np.finfo(float).smallest_subnormal)
+    numerators = [tiny, 3*tiny, 7*tiny, 15*tiny, 2.**-1022-tiny, 2.**-1021-tiny]
+    ratios = [(z, 1.) for z in neighbors([t], np.float64)]
+    ratios.extend((sign*y, x) for y in numerators for x in neighbors([2.], np.float64)
+                  for sign in (-1., 1.))
+    inputs[64, "atan2"] = tuple(np.array(v) for v in zip(*ratios, strict=True))
+    return inputs
+
+
+def check(path, samples, count, seed, focused=False, trig=False):
     inputs = {}
-    formats = [(64, np.float64)] if focused else [(32, np.float32), (64, np.float64)]
-    generate = focused_domains if focused else domains
+    formats = [(64, np.float64)] if focused or trig else [(32, np.float32), (64, np.float64)]
+    generate = trig_domains if trig else focused_domains if focused else domains
     for bits, dtype in formats:
         rng = np.random.default_rng([seed, bits])
         for name, *values in generate(rng, samples):
             args = tuple(a.astype(dtype) for a in values)
             inputs[bits, name] = closest(name, args, bits, count)
 
+    return compare_cases(path, inputs)
+
+
+def compare_cases(path, inputs):
     rows = []
     for key, outputs in evaluate(path, inputs).items():
         bits, name = key
-        row = dict(bits=bits, op=name, count=count, retries=0, max_precision=0,
+        row = dict(bits=bits, op=name, count=len(inputs[key][0]), retries=0, max_precision=0,
                    batch_differences=0, radix=0, std=0, batch=0, max_ulp=0, first_error=None)
         for args, values in zip(zip(*inputs[key], strict=True), outputs.T, strict=True):
             ref, precision = certified(name, args, bits)
@@ -127,21 +165,33 @@ def main():
     parser.add_argument("--samples", type=int, default=8192)
     parser.add_argument("--keep", type=int, default=32)
     parser.add_argument("--seed", type=int, default=1701)
-    parser.add_argument("--focused", action="store_true",
-                        help="target binary64 logarithms and the scalar angle-table interval")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--focused", action="store_true",
+                       help="target binary64 logarithms and the scalar angle-table interval")
+    scope.add_argument("--trig", action="store_true",
+                       help="target the seven binary64 circular and inverse functions")
+    scope.add_argument("--edges", action="store_true",
+                       help="run fixed binary64 trig midpoint and subnormal cases")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    if not 0 < args.keep <= args.samples:
+    if not args.edges and not 0 < args.keep <= args.samples:
         parser.error("require 0 < keep <= samples")
-    rows = check(args.native, args.samples, args.keep, args.seed, args.focused)
+    if args.edges:
+        rows = compare_cases(args.native, trig_edges())
+    else:
+        rows = check(args.native, args.samples, args.keep, args.seed, args.focused, args.trig)
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
-        report = dict(samples=args.samples, keep=args.keep, seed=args.seed, mpfr=g.mpfr_version(),
-                      focused=args.focused, results=rows)
+        report = dict(mpfr=g.mpfr_version(), focused=args.focused, trig=args.trig,
+                      edges=args.edges, results=rows)
+        if not args.edges:
+            report.update(samples=args.samples, keep=args.keep, seed=args.seed)
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for key in ("count", "retries", "radix", "std", "batch", "batch_differences"):
         print(key, sum(row[key] for row in rows))
-    if any(row["max_ulp"] > 1 or row["batch_differences"] for row in rows):
+    # Require exact agreement for the targeted binary64 trig corpus.
+    if any(row["max_ulp"] > 1 or row["batch_differences"] or
+           ((args.trig or args.edges) and (row["radix"] or row["batch"])) for row in rows):
         raise SystemExit(1)
 
 

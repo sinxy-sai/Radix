@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.4.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev6")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev7")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
@@ -75,7 +75,8 @@ target_include_directories(radix_core PUBLIC
 radix_module(arithmetic src/arithmetic/arithmetic.cpp src/arithmetic/big_int.cpp
     src/arithmetic/fixed_point.cpp)
 radix_module(elementary src/elementary/sqrt.cpp src/elementary/exponential.cpp
-    src/elementary/trigonometry.cpp src/elementary/reduction.cpp)
+    src/elementary/trigonometry.cpp src/elementary/reduction.cpp src/elementary/adaptive.cpp)
+target_link_libraries(radix_elementary PRIVATE radix::arithmetic)
 if(radix_fma_flags)
     target_sources(radix_elementary PRIVATE src/elementary/fma.cpp)
     target_compile_definitions(radix_elementary PRIVATE RADIX_HAS_FMA)
