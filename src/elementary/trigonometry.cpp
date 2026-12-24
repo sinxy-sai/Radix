@@ -14,13 +14,17 @@ namespace {
 
 constexpr Functions portable = kernels<backend::math::Portable>();
 
+const Functions* select_table() noexcept {
+    const auto* table = backend::fma_enabled() ? &native : &portable;
+    selected.store(table, std::memory_order_relaxed);
+    return table;
+}
+
 // A caller from a global constructor, or concurrent first callers, may
 // enter this table. The CPU/OS check itself uses thread-safe local statics.
 template<auto Member, class... Args>
 double resolve(Args... args) noexcept {
-    const auto* table = backend::fma_enabled() ? &native : &portable;
-    selected.store(table, std::memory_order_relaxed);
-    return (table->*Member)(args...);
+    return (select_table()->*Member)(args...);
 }
 
 constexpr Functions first_call{
@@ -32,6 +36,11 @@ constexpr Functions first_call{
 
 }  // namespace
 constinit std::atomic<const Functions*> selected{&first_call};
+
+// A short array can arrive before any scalar call has selected the table.
+bool resolve_native() noexcept {
+    return &functions() != &portable && select_table() == &native;
+}
 #else
 constinit std::atomic<const Functions*> selected{&native};
 #endif

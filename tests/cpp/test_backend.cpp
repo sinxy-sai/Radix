@@ -72,7 +72,7 @@ void run() {
         }
     }
     // Force every bit in the repair mask, including bit 31 and overlaps.
-    for (std::size_t n = 4; n <= 32; ++n) {
+    for (std::size_t n = 1; n <= 32; ++n) {
         for (std::size_t i = 0; i < n; ++i) short_inputs[i] = i % 2 ? T{-1} : -T{0};
         const auto logs = el::log<T>(View(short_inputs, n));
         for (std::size_t i = 0; i < n; ++i)
@@ -138,11 +138,16 @@ void run() {
 }
 
 int main(int argc, char** argv) {
+    // Select the implementation from an array call alone, without a scalar warm-up.
+    const float pair[]{1.f, 2.f};
+    const auto first = el::log<float>(pair);
+    check(same(first[0], 0.f) && first[1] == 0x1.62e43p-1f, "first short log");
     const std::string_view backend = radix::backend::name();
     const bool fused = radix::backend::fma_enabled();
     std::cout << backend << " fma=" << fused << '\n';
     check(!fused || backend == "avx2", "FMA requires AVX2 dispatch");
     if (fused) {
+        check(&el::detail::functions() == &el::detail::native, "short log selects native table");
         check_log_repair<float>();
         check_log_repair<double>();
     }

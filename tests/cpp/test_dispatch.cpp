@@ -1,4 +1,5 @@
 #include <radix/elementary.hpp>
+#include <radix/core/constants.hpp>
 
 #include <array>
 #include <atomic>
@@ -42,11 +43,17 @@ int main() {
         workers[i] = std::thread([&, i] {
             start.arrive_and_wait();
             bool first;
-            switch (i % 5) {
+            switch (i % 6) {
                 case 0: first = el::exp(1.) == 0x1.5bf0a8b145769p+1; break;
                 case 1: first = el::log(2.) == 0x1.62e42fefa39efp-1; break;
                 case 2: first = el::log10(1000.) == 3.; break;
                 case 3: first = el::exp2(3.) == 8.; break;
+                case 4: {
+                    const float input[]{1.f, 2.f, -0.f};
+                    const auto y = el::log<float>(input);
+                    first = y[0] == 0.f && y[1] == 0x1.62e43p-1f && y[2] == -radix::constants::infinity<float>;
+                    break;
+                }
                 default: first = el::pow(2., 3.) == 8.; break;
             }
             valid[i] = first && el::log2(8.) == 3. && el::cos(0.f) == 1.f
@@ -82,6 +89,22 @@ int main() {
         if (transferred[i][4] != static_cast<double>(i)) return 1;
         transferred[i] = {};
     }
+    // This worker's first memory operation is a release, with no earlier
+    // allocation on this thread to initialize a cleanup handler.
+    std::thread receiver([x = radix::Buffer<double>(5)]() mutable {
+        thread_local LateBuffer late;
+        (void)late;
+        x[4] = 7.;
+        [[maybe_unused]] const void* p = x.data();
+        x = {};
+        radix::Buffer<float> y(2);
+        if (y[1] != 0.f) std::abort();
+#if !defined(__MINGW32__)
+        if (y.data() != p) std::abort();
+#endif
+    });
+    receiver.join();
+    if (exits.load(std::memory_order_relaxed) != workers.size() + 1) return 1;
     // After resolution the inline path must agree with the table,
     // including the high-word range check, infinities and signed zero.
     const auto& table = el::detail::functions();

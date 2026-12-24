@@ -79,10 +79,10 @@ void test_small_buffers() {
 }
 
 void test_retained_buffers() {
-    // Reuse a full batch across types without assuming a particular order.
-    std::array<const void*, 32> released{};
+    // First exercise a full cache, then single hits on that same cache.
+    std::array<const void*, 64> released{};
     {
-        std::array<Buffer<double>, 32> batch;
+        std::array<Buffer<double>, 64> batch;
         for (std::size_t i = 0; i < batch.size(); ++i) {
             batch[i] = Buffer<double>(5);
             batch[i][4] = static_cast<double>(i + 1);
@@ -90,6 +90,13 @@ void test_retained_buffers() {
         }
         for (std::size_t i = 0; i < batch.size(); ++i)
             check(batch[i][4] == static_cast<double>(i + 1), "independent retained buffers");
+    }
+    for (int i = 0; i < 256; ++i) {
+        Buffer<float> x(3);
+        check(std::ranges::find(released, static_cast<const void*>(x.data())) != released.end(),
+              "reuse from a full cache");
+        check(x[2] == 0.f && !std::signbit(x[2]), "clear a reused single block");
+        x[2] = -1.f;
     }
     // Cross the cache limit with live buffers, then release the excess.
     std::array<Buffer<float>, 97> live;

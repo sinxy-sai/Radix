@@ -1,5 +1,6 @@
 #include "fma_ops.hpp"
 #include "avx2_math.hpp"
+#include <radix/core/constants.hpp>
 
 namespace radix::backend::avx2 {
 
@@ -77,14 +78,37 @@ RADIX_KERNEL_INLINE unsigned float_log_tail(float x, float* out) noexcept {
 
 // The final group can overlap the previous one. A single mask indexed
 // by input position prevents duplicate scalar repairs in the overlap.
-template<Real T>
+template<Op Kernel, Real T>
 RADIX_COLD void repair(VectorView<T> x, T* out, unsigned retry, Unary<T> fallback) noexcept {
     while (retry) {
         const auto j = std::countr_zero(retry);
-        out[j] = fallback(x[j]);
         retry &= retry - 1;
+        if constexpr (Kernel == Op::log) {
+            // A pole or domain error needs no scalar range reduction.
+            if (x[j] <= 0) {
+                out[j] = x[j] == 0 ? -constants::infinity<T> : constants::quiet_nan<T>;
+                continue;
+            }
+        }
+        out[j] = fallback(x[j]);
     }
 }
+
+// Specialize up to one full group plus one tail. No dynamic loop bounds
+// or overlapping writes are needed for these sizes.
+template<int N>
+Buffer<float> tiny_log(const float* x, Unary<float> fallback) {
+    auto out = memory::detail::BufferAccess::output<float>(N);
+    static_assert(N >= 2 && N <= 5);
+    unsigned retry = float_log<math::Fused, (N < 4 ? N : 4)>(x, out.data());
+    if constexpr (N == 5) retry |= float_log_tail(x[4], out.data() + 4) << 4;
+    if (retry) repair<Op::log, float>({x, N}, out.data(), retry, fallback);
+    return out;
+}
+template Buffer<float> tiny_log<2>(const float*, Unary<float>);
+template Buffer<float> tiny_log<3>(const float*, Unary<float>);
+template Buffer<float> tiny_log<4>(const float*, Unary<float>);
+template Buffer<float> tiny_log<5>(const float*, Unary<float>);
 
 // The last complete load can overlap the previous group. Direct stores
 // and the final repair pass together cover every output lane.
@@ -106,7 +130,7 @@ Buffer<T> short_unary(VectorView<T> x, Unary<T> fallback) {
             retry |= math_group<Kernel>(x, last, out.data() + last) << last;
         }
     }
-    if (retry) repair(x, out.data(), retry, fallback);
+    if (retry) repair<Kernel>(x, out.data(), retry, fallback);
     return out;
 }
 

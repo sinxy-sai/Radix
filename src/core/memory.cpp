@@ -51,28 +51,38 @@ bool put_spare(void* p) noexcept {
     return false;
 }
 #else
-// Keep the retirement flag separate so that late thread destructors
-// never access the stack once it has been drained.
-constinit thread_local bool retired = false;
+// A trivial stack avoids dynamic TLS guards on each hit. The count just
+// beyond capacity denotes an inactive cache, including after thread exit.
+constexpr std::size_t inactive = capacity + 1;
 struct SpareBlocks {
-    void* blocks[capacity]{};
-    std::size_t count = 0;
-    ~SpareBlocks() {
+    std::size_t count;
+    void* blocks[capacity];
+};
+constinit thread_local SpareBlocks spares{inactive, {}};
+constinit thread_local bool retired = false;
+
+struct Drain {
+    ~Drain() {
         retired = true;
-        while (count) AlignedDelete{}(blocks[--count]);
+        auto count = spares.count;
+        spares.count = inactive;
+        while (count) AlignedDelete{}(spares.blocks[--count]);
     }
 };
-thread_local SpareBlocks spares;
 
-void* take_spare() noexcept {
-    if (retired || !spares.count) return nullptr;
-    return spares.blocks[--spares.count];
-}
-
-bool put_spare(void* p) noexcept {
-    if (retired || spares.count == capacity) return false;
-    spares.blocks[spares.count++] = p;
-    return true;
+// The first release on this thread may own a buffer allocated elsewhere.
+#ifdef _MSC_VER
+__declspec(noinline)
+#endif
+void release_uncached(void* p) noexcept {
+    if (spares.count == capacity || retired) {
+        AlignedDelete{}(p);
+        return;
+    }
+    thread_local Drain drain;
+    (void)drain;
+    spares.blocks[0] = p;
+    spares.count = 1;
 }
 #endif
 
@@ -80,12 +90,31 @@ bool put_spare(void* p) noexcept {
 
 void* acquire_small() {
     // Restart raw storage before reusing it for a different element type.
+#if defined(__MINGW32__)
     if (void* p = take_spare()) return ::new (p) std::byte[alignment];
+#else
+    // Unsigned subtraction excludes both empty and inactive in one test.
+    const auto last = spares.count - 1;
+    if (last < capacity) {
+        spares.count = last;
+        return ::new (spares.blocks[last]) std::byte[alignment];
+    }
+#endif
     return ::operator new(alignment, std::align_val_t{alignment});
 }
 
 void release_small(void* p) noexcept {
+#if defined(__MINGW32__)
     if (!put_spare(p)) AlignedDelete{}(p);
+#else
+    const auto count = spares.count;
+    if (count < capacity) {
+        spares.blocks[count] = p;
+        spares.count = count + 1;
+    } else {
+        release_uncached(p);
+    }
+#endif
 }
 
 void* allocate_bytes(std::size_t bytes) {

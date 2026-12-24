@@ -131,6 +131,21 @@ def test_short_log():
     # Rotate through the single-element remainder as well as full groups.
     hard = np.array([0x3f7ffffe, 0x3f800006, 0x3fc0df69, 0x41825125, 0x0080300f],
                     dtype=np.uint32).view(np.float32)
+    # Two- and three-element groups must ignore inactive lanes, even when
+    # a duplicated lane needs repair. Also cross each direct-series limit.
+    direct = neighbors([1. - 2.**-8, 1., 1. + 2.**-8], np.float32)
+    cases = np.concatenate((hard, direct, np.array(
+        [-0., 0., -1., np.nan, np.inf, -np.inf, np.finfo(np.float32).smallest_subnormal,
+         np.finfo(np.float32).tiny, np.finfo(np.float32).max], dtype=np.float32)))
+    for n in (1, 2, 3):
+        for lane in range(n):
+            for arg in cases:
+                x = np.array([1., 1. + 2.**-23, 1. - 2.**-24], dtype=np.float32)[:n]
+                x[lane] = arg
+                for a, value in zip(x, elementary.log(x), strict=True):
+                    target, _ = certified("log", [a], 32)
+                    assert same(value, target), (n, lane, a)
+
     for n in range(5, 33, 4):
         x = np.resize(hard, n)
         for arg in hard:

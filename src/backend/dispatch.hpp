@@ -33,6 +33,10 @@ std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
 namespace avx2 {
 inline constexpr std::size_t short_limit = 32;
 
+// The caller checks FMA3 support and exactly N live elements.
+template<int N>
+Buffer<float> tiny_log(const float* x, Unary<float> fallback);
+
 // The caller checks FMA3 support and 4 <= x.size() <= short_limit.
 template<Op Kernel, Real T>
 Buffer<T> short_unary(VectorView<T> x, Unary<T> fallback);

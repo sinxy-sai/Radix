@@ -163,24 +163,39 @@ RADIX_KERNEL_INLINE V float_log_value(V r, V base, V tail) noexcept {
     return (base + r) + Ops::madd(r2, Ops::madd(r2, b, a), tail);
 }
 
-template<class Ops>
+template<class Ops, int N>
 RADIX_KERNEL_INLINE unsigned float_log_series(D4 r, D4 base, D4 tail, __m128i valid, float* out) noexcept {
     const D4 y = float_log_value<Ops>(r, base, tail);
     const auto lower = _mm256_cvtpd_ps((y * (1. - float_log_guard)).v);
     const auto upper = _mm256_cvtpd_ps((y * (1. + float_log_guard)).v);
-    _mm_storeu_ps(out, lower);
-    return _mm_movemask_ps(_mm_and_ps(_mm_castsi128_ps(valid), _mm_cmpeq_ps(lower, upper))) ^ 15;
+    if constexpr (N == 4) {
+        _mm_storeu_ps(out, lower);
+    } else {
+        _mm_storeu_si64(out, _mm_castps_si128(lower));
+        if constexpr (N == 3) _mm_store_ss(out + 2, _mm_movehl_ps(lower, lower));
+    }
+    const auto ok = _mm_and_ps(_mm_castsi128_ps(valid), _mm_cmpeq_ps(lower, upper));
+    if constexpr (N == 4) return _mm_movemask_ps(ok) ^ 15;
+    return ~_mm_movemask_ps(ok) & ((1u << N) - 1);
 }
 
-template<class Ops>
+template<class Ops, int N = 4>
 RADIX_KERNEL_INLINE unsigned float_log(const float* x, float* out) noexcept {
-    const auto input = _mm_loadu_ps(x);
+    static_assert(N >= 2 && N <= 4);
+    // Repeat live lanes in unused positions, never reading past the view.
+    __m128 input;
+    if constexpr (N == 4) input = _mm_loadu_ps(x);
+    else {
+        const auto pair = _mm_castsi128_ps(_mm_loadu_si64(x));
+        if constexpr (N == 2) input = _mm_movelh_ps(pair, pair);
+        else input = _mm_movelh_ps(pair, _mm_set1_ps(x[2]));
+    }
     // Near 1 use the exact difference directly, without a table lookup.
     const auto d = _mm_sub_ps(input, _mm_set1_ps(1.f));
     const auto abs_d = _mm_andnot_ps(_mm_set1_ps(-0.f), d);
     const auto near = _mm_cmp_ps(abs_d, _mm_set1_ps(static_cast<float>(grid::direct_limit)), _CMP_LE_OQ);
     if (_mm_movemask_ps(near) == 15)
-        return float_log_series<Ops>(_mm256_cvtps_pd(d), 0., 0., _mm_castps_si128(near), out);
+        return float_log_series<Ops, N>(_mm256_cvtps_pd(d), 0., 0., _mm_castps_si128(near), out);
 
     const auto bits = _mm_castps_si128(input);
     // Shift [min normal, +inf) into [INT32_MIN, -0x01000000).
@@ -191,12 +206,25 @@ RADIX_KERNEL_INLINE unsigned float_log(const float* x, float* out) noexcept {
     const D4 m = _mm256_cvtps_pd(_mm_castsi128_ps(scaled));
     const D4 k = _mm256_cvtepi32_pd(_mm_sub_epi32(_mm_srli_epi32(bits, 23), _mm_set1_epi32(127)));
     const auto offset = [](float v) { return (std::bit_cast<unsigned>(v) >> 12) & 2046u; };
-    const auto cell = load_pairs(grid::log_words.data(), offset(x[0]), offset(x[1]), offset(x[2]), offset(x[3]));
+    const auto* words = grid::log_words.data();
+    TablePair cell;
+    if constexpr (N == 4) {
+        cell = load_pairs(words, offset(x[0]), offset(x[1]), offset(x[2]), offset(x[3]));
+    } else {
+        // Reuse loaded cells for repeated lanes. Some compilers otherwise
+        // issue four independent lookups even for two inputs.
+        const auto a = _mm_load_pd(words + offset(x[0]));
+        const auto b = _mm_load_pd(words + offset(x[1]));
+        const auto c = N == 2 ? a : _mm_load_pd(words + offset(x[2]));
+        const auto even = _mm256_set_m128d(c, a);
+        const auto odd = _mm256_set_m128d(N == 2 ? b : c, b);
+        cell = {_mm256_unpacklo_pd(even, odd), _mm256_unpackhi_pd(even, odd)};
+    }
     const D4 j = _mm256_andnot_pd(_mm256_castsi256_pd(_mm256_set1_epi64x(grid::log_mask)), cell.head.v);
     const D4 base = Ops::madd(k, D4{grid::high}, cell.head-j);
     const D4 tail = Ops::madd(k, D4{grid::low}, cell.tail);
     const D4 r = Ops::madd(m, j, D4{-1.});
-    return float_log_series<Ops>(r, base, tail, valid, out);
+    return float_log_series<Ops, N>(r, base, tail, valid, out);
 }
 
 // Common broadcast exponents can skip both table lookups. The caller
