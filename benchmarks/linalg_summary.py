@@ -12,10 +12,14 @@ def summarize(paths):
     groups = defaultdict(list)
     deviations = defaultdict(list)
     configs, cases, seeds = {}, None, defaultdict(set)
-    versions = None
+    versions = distribution = None
     for path in paths:
         data = json.loads(path.read_text(encoding="utf8"))
         threads = data["threads"]
+        inputs = data.get("inputs", "uniform")
+        if distribution is not None and inputs != distribution:
+            raise ValueError(f"mixed input distributions in {path}")
+        distribution = inputs
         pair = data.get("baseline", "dev1"), data.get("candidate", "dev2")
         if versions and pair != versions:
             raise ValueError(f"mixed baselines in {path}")
@@ -49,7 +53,7 @@ def summarize(paths):
     pairs = ((baseline_name, candidate_name), ("numpy", "python"),
              ("openblas", candidate_name), ("mkl", candidate_name))
     for (threads, bits, op, n), runs in groups.items():
-        record = dict(threads=threads, bits=bits, op=op, n=n, seeds=len(runs))
+        record = dict(threads=threads, bits=bits, op=op, n=n, seeds=len(runs), inputs=distribution)
         for name in (baseline_name, candidate_name, "python", "numpy", "openblas", "mkl"):
             if name in runs[0]:
                 record[name + "_us"] = median(r[name] for r in runs) / 1000

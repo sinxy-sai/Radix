@@ -8,7 +8,7 @@ from pathlib import Path
 import platform
 import random
 from statistics import median
-from time import perf_counter_ns
+from time import perf_counter_ns, process_time_ns
 
 OPS = ("sum", "dot", "norm", "matvec", "matmul")
 BLAS = {"dot": "dot", "norm": "nrm2", "matvec": "gemv", "matmul": "gemm"}
@@ -104,9 +104,27 @@ def compare(args):
     targets, info = configure_blas(args)
     numpy_ops = dict(sum=np.sum, dot=np.dot, norm=np.linalg.norm, matvec=np.matmul, matmul=np.matmul)
     report = dict(radix=radix.__version__, numpy=np.__version__, backend=radix.core.backend,
-                  baseline="dev3", candidate="dev4", gemm=radix.linalg.gemm_backend(),
+                  baseline="dev4", candidate="dev5", gemm=radix.linalg.gemm_backend(),
                   fma=radix.core.fma_enabled, platform=platform.platform(), threads=args.threads,
-                  seed=args.seed, repeats=args.repeats, batch_ms=args.batch_ms, blas=info, results=[])
+                  seed=args.seed, repeats=args.repeats, batch_ms=args.batch_ms, blas=info,
+                  inputs="grid" if args.grid else "uniform", results=[])
+    # A preempted thread can take longer even if its kernel does less
+    # work. Keep the raw Windows cycle counts as a single-thread diagnostic
+    # only. Wall-clock timings remain the primary result on all platforms.
+    cycles = None
+    if os.name == "nt" and args.threads == 1:
+        query = ct.windll.kernel32.QueryThreadCycleTime
+        query.argtypes = [ct.c_void_p, ct.POINTER(ct.c_ulonglong)]
+        thread = ct.windll.kernel32.GetCurrentThread
+        thread.restype = ct.c_void_p
+        current_thread = thread()
+        counter = ct.c_ulonglong()
+
+        def cycles():
+            if not query(current_thread, ct.byref(counter)):
+                raise ct.WinError()
+            return counter.value
+
     order = random.Random(args.seed)
     sizes = [(op, n) for op in OPS[:3] for n in (4096, 1048576)]
     sizes += [("matvec", n) for n in (64, 1024)]
@@ -116,14 +134,21 @@ def compare(args):
     if args.short:
         sizes = [(op, n) for op in OPS[:3] for n in (4, 8, 16, 32, 64)]
         sizes += [(op, n) for op in OPS[3:] for n in (4, 8, 16, 32)]
+    if args.gemm:
+        sizes = [("matmul", n) for n in args.gemm]
     if args.quick:
         sizes = [(op, 4096 if op in OPS[:3] else 64) for op in OPS]
     for dtype, prefix in [(np.float32, "s"), (np.float64, "d")]:
         for op, n in sizes:
             a, b, out = inputs(np, op, n, dtype, args.seed)
+            if args.grid:
+                # Exact multiples of 2^-12. Kept separate from uniform timings.
+                for x in (a, b):
+                    np.rint(x * 4096, out=x)
+                    x *= 2.**-12
             data = (a,) if op in ("sum", "norm") else (a, b)
-            runners = dict(dev3=native_time(previous, op, n, a, b, out),
-                           dev4=native_time(current, op, n, a, b, out),
+            runners = dict(dev4=native_time(previous, op, n, a, b, out),
+                           dev5=native_time(current, op, n, a, b, out),
                            python=python_time(getattr(radix.linalg, op), data),
                            numpy=python_time(numpy_ops[op], data))
             if op in BLAS:
@@ -133,14 +158,14 @@ def compare(args):
 
             # Untimed full-output check. BLAS and NumPy use different precision policies.
             values = {name: np.asarray(fn(0), dtype=dtype) for name, fn in runners.items()}
-            reference = values["dev3"]
+            reference = values["dev4"]
             deviations = {}
             for name, v in values.items():
                 if v.shape != out.shape or not np.all(np.isfinite(v)):
                     raise ArithmeticError((name, op, n, v.shape))
                 diff = float(np.max(np.abs(v.astype(float) - reference.astype(float))))
                 deviations[name] = diff
-                if name in ("dev4", "python"):
+                if name in ("dev5", "python"):
                     np.testing.assert_array_max_ulp(v, reference, maxulp=int(op == "norm"))
                 elif diff > (1e-4 if prefix == "s" else 1e-11) * max(1., float(np.max(np.abs(reference)))):
                     raise ArithmeticError((name, op, n, diff))
@@ -153,13 +178,23 @@ def compare(args):
                     count *= 2
                 counts[name] = count
             names = list(runners)
+            observe = op == "matmul" and n >= 256
+            counts_cpu = {name: [] for name in names} if observe and cycles else {}
+            start_ns, start_cpu = perf_counter_ns(), process_time_ns()
             for _ in range(args.repeats):
                 order.shuffle(names)
                 for name in names:
+                    if counts_cpu:
+                        before = cycles()
                     samples[name].append(runners[name](counts[name]))
+                    if counts_cpu:
+                        counts_cpu[name].append((cycles() - before) / counts[name])
+            cpu_ns = process_time_ns() - start_cpu
+            wall_ns = perf_counter_ns() - start_ns
             times = {name: median(seq) for name, seq in samples.items()}
             report["results"].append(dict(op=op, n=n, bits=8*a.itemsize, max_abs_diff=deviations,
-                                          iterations=counts, samples_ns=samples, median_ns=times))
+                                          iterations=counts, samples_ns=samples, median_ns=times,
+                                          thread_cycles=counts_cpu, process_ns=cpu_ns, elapsed_ns=wall_ns))
             print(8*a.itemsize, op, n, *(f"{k}={v/1000:.3f}" for k, v in times.items()), flush=True)
             args.json.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf8")
 
@@ -177,7 +212,13 @@ def main():
     mode.add_argument("--quick", action="store_true")
     mode.add_argument("--short", action="store_true", help="short vectors and small matrices")
     mode.add_argument("--large", action="store_true", help="large GEMV and 1024 by 1024 GEMM")
+    mode.add_argument("--gemm", nargs="+", type=int, help="square matrix orders for a GEMM-only run")
+    parser.add_argument("--grid", action="store_true", help="round --gemm inputs to multiples of 2^-12")
     args = parser.parse_args()
+    if args.grid and not args.gemm:
+        parser.error("--grid requires --gemm")
+    if args.gemm and (min(args.gemm) < 1 or len(set(args.gemm)) != len(args.gemm)):
+        parser.error("matrix orders must be positive and distinct")
     if not 1 <= args.threads <= 32 or args.repeats < 1 or args.batch_ms <= 0:
         parser.error("invalid threads, repeats or batch duration")
     args.json.parent.mkdir(exist_ok=True, parents=True)

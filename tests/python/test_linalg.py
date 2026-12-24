@@ -248,3 +248,100 @@ def test_parallel_calls_with_live_outputs():
     for value in results:
         np.testing.assert_array_equal(value, expected)
         assert not np.shares_memory(value, expected)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_linalg_input_dispatch(dtype):
+    # Contiguous inputs may be immutable, byte-swapped or unaligned.
+    a = np.arange(1, 13, dtype=dtype).reshape(3, 4)
+    x = np.arange(1, 5, dtype=dtype)
+    u = np.ndarray(x.shape, dtype=dtype, buffer=bytearray(x.nbytes + 1), offset=1)
+    u[:] = x
+    a.setflags(write=False)
+    x.setflags(write=False)
+    for y in (x, u, x.astype(x.dtype.newbyteorder("S")), x.astype(np.float16), x.tolist()):
+        assert la.dot(a=x, b=y) == 30
+        assert isinstance(la.sum(y), float) and la.sum(y) == 10
+        precision = np.float32 if np.asarray(y).dtype.itemsize <= 4 else np.float64
+        assert la.norm(y) == float(precision(math.sqrt(30)))
+        np.testing.assert_array_equal(la.matvec(a=a, x=y), [30, 70, 110])
+        b = np.asarray(y).reshape(-1, 1)
+        v = la.matmul(a=a, b=b)
+        np.testing.assert_array_equal(v[:, 0], [30, 70, 110])
+        assert v.dtype == (dtype if np.asarray(y).dtype.itemsize <= 4 else np.float64)
+    assert la.matmul(a, x.astype(np.int16)[:, None]).dtype == np.float64
+    with pytest.raises(TypeError):
+        la.dot(x, np.zeros_like(x, dtype=np.complex128))
+
+
+@pytest.mark.parametrize("k", [32, 127, 1023, 1024, 1025, 2049])
+def test_gemm_exact_grid_and_rejection(k):
+    rng = np.random.default_rng(762)
+    x = rng.integers(-8192, 8192, size=(9, k))
+    y = rng.integers(-8192, 8192, size=(k, 17))
+    a = np.ldexp(x.astype(float), -381)
+    b = np.ldexp(y.astype(float), 352)
+    expected = np.ldexp((x @ y).astype(float), -29)
+    np.testing.assert_array_equal(la.matmul(a, b), expected)
+
+    # A single off-grid entry in either input must disable plain FMA.
+    # Cancellation hides a small contribution if it is rounded away.
+    a.fill(0)
+    b.fill(1)
+    a[:, [0, 1, -1]] = [1, 1, -1]
+    b[1, -1] = 2.**-60
+    assert la.matmul(a, b)[-1, -1] == 2.**-60
+    b.fill(1)
+    a[-1, 1] = 2.**-60
+    assert la.matmul(a, b)[-1, -1] == 2.**-60
+    a.fill(1)
+    b.fill(0)
+    b[[0, 1, -1], :] = [[1], [-1], [2.**-60]]
+    np.testing.assert_array_equal(la.matmul(a, b), 2.**-60)
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_multiple_gemm_slabs(wide):
+    if not core.fma_enabled:
+        pytest.skip("packed workspace requires FMA")
+    # Either packed input alone exceeds the 24 MiB scratch budget.
+    m, k, n = (5, 8192, 389) if wide else (389, 8192, 5)
+    a = np.ones((m, k))
+    b = np.ones((k, n))
+    a[-1] = 0
+    b[:, -1] = 0
+    if wide:
+        b[:, 320:] = 0
+    else:
+        a[352:] = 0
+    expected = k * a[:, :1] * b[:1, :]
+    np.testing.assert_array_equal(la.matmul(a, b), expected)
+    a[-1, -1] = 0.5
+    b[-1, -1] = 0.25
+    expected[-1, :] = 0.5 * b[-1, :]
+    expected[:, -1] = 0.25 * a[:, -1]
+    np.testing.assert_array_equal(la.matmul(a, b), expected)
+
+
+@pytest.mark.parametrize("k", [32, 129, 1025])
+def test_binary32_grid_midpoints(k):
+    # Halfway from 1 and halfway from its odd successor, plus an exact
+    # cancellation. Both input grids have fewer than 16 significant bits.
+    a = np.zeros((11, k), dtype=np.float32)
+    b = np.zeros((k, 19), dtype=np.float32)
+    a[:, 0], a[:, -1] = 1, 2.**-12
+    b[0] = 1
+    b[-1, 0::2] = 2.**-12
+    b[-1, 1::2] = 3 * 2.**-12
+    a[-1, 1], b[1] = -1, 1
+    a[-1, -1] = 0
+    c = la.matmul(a, b)
+    np.testing.assert_array_equal(c[:-1, 0::2], 1)
+    np.testing.assert_array_equal(c[:-1, 1::2], 1 + 2 * np.finfo(np.float32).eps)
+    assert not c[-1].any() and not np.signbit(c[-1]).any()
+    a.fill(0)
+    b.fill(0)
+    a[:, -1] = -np.finfo(np.float32).smallest_subnormal
+    b[-1] = 0.5
+    z = la.matmul(a, b)
+    assert not z.any() and np.signbit(z).all()

@@ -4,7 +4,7 @@
 
 namespace radix::linalg::detail::simd {
 
-inline constexpr std::size_t mc = 32, nc = 64, kc = 256, panel_cols = 16;
+inline constexpr std::size_t mc = 32, nc = 64, kc = 1024, panel_cols = 16;
 
 struct Block {
     const double* a;

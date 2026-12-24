@@ -19,9 +19,9 @@ def thread_limit() -> int:
     return _native.thread_limit()
 
 
-def _vector(x: ArrayLike) -> RealArray:
+def _vector(x: ArrayLike) -> tuple[RealArray]:
     a = _read(x)
-    return _buffer(a, np.float32 if _single(a) else np.float64)
+    return (_buffer(a, np.float32 if _single(a) else np.float64),)
 
 
 def _pair(x: ArrayLike, y: ArrayLike) -> tuple[RealArray, RealArray]:
@@ -32,24 +32,24 @@ def _pair(x: ArrayLike, y: ArrayLike) -> tuple[RealArray, RealArray]:
 
 def sum(x: ArrayLike) -> float:
     """Sum a real vector, returning zero for an empty input."""
-    return _native.sum(_vector(x))
+    return _native.sum(x, _vector)
 
 
 def dot(a: ArrayLike, b: ArrayLike) -> float:
     """Inner product of two vectors of equal length."""
-    return _native.dot(*_pair(a, b))
+    return _native.dot(a, b, _pair)
 
 
 def norm(x: ArrayLike) -> float:
     """Euclidean norm of a real vector. Infinity takes precedence over NaN."""
-    return _native.norm(_vector(x))
+    return _native.norm(x, _vector)
 
 
 def matvec(a: ArrayLike, x: ArrayLike) -> RealArray:
     """Multiply an (m, k) matrix and a length-k vector, returning a length-m vector."""
-    return _native.matvec(*_pair(a, x))
+    return _native.matvec(a, x, _pair)
 
 
 def matmul(a: ArrayLike, b: ArrayLike) -> RealArray:
     """Multiply two matrices of shapes (m, k) and (k, n), returning shape (m, n)."""
-    return _native.matmul(*_pair(a, b))
+    return _native.matmul(a, b, _pair)

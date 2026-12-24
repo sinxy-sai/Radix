@@ -154,6 +154,30 @@ void finish(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result, std::size_t row
     }
 }
 
+// If all entries of a matrix lie on a common power-of-two grid, and
+// their integer coefficients fit in 'bits', the product of two such
+// matrices can sometimes be accumulated exactly with ordinary FMAs.
+// The probe only accepts after checking every entry, excluding padding.
+bool on_grid(const double* ptr, std::size_t rows, std::size_t cols, std::size_t stride,
+             double peak, int bits) noexcept {
+    // Spacing 2^(floor(log2(peak))+1-bits). Adding any entry keeps the
+    // biased value in the same binade. Subtracting the bias is exact.
+    const double offset = std::scalbn(1.5, std::ilogb(peak) + 53 - bits);
+    const auto bias = _mm256_set1_pd(offset);
+    for (std::size_t i = 0; i < rows; ++i) {
+        const auto* row = ptr + i * stride;
+        std::size_t j = 0;
+        for (; j + 4 <= cols; j += 4) {
+            const auto x = _mm256_loadu_pd(row + j);
+            const auto rounded = _mm256_sub_pd(_mm256_add_pd(x, bias), bias);
+            if (_mm256_movemask_pd(_mm256_cmp_pd(x, rounded, _CMP_NEQ_UQ))) return false;
+        }
+        for (; j < cols; ++j)
+            if ((row[j] + offset) - offset != row[j]) return false;
+    }
+    return true;
+}
+
 // A one-panel product never needs a workspace lease or a worker team.
 template<Real T>
 bool small_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
@@ -180,7 +204,7 @@ template<Real T>
 void compute_tile(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
                   std::size_t row, std::size_t col, std::size_t rows, std::size_t cols,
                   const double* left, const double* right, std::size_t stride, Kernel kernel,
-                  Guard guard) {
+                  Guard guard, bool exact_grid) {
     alignas(64) double high[mc * nc], low[mc * nc];
     const auto k = a.cols();
     constexpr auto depth = std::same_as<T, float> ? single_depth : kc;
@@ -191,34 +215,30 @@ void compute_tile(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
                     stride, rows, n, guard.bias, start == 0});
         }
     }
-    for (std::size_t i = 0; i < rows; ++i)
+    for (std::size_t i = 0; i < rows; ++i) {
+        if (exact_grid) {
+            T* out = result.data() + (row + i) * b.cols() + col;
+            // The widened sum is exact, even at a binary32 midpoint.
+            // A single final conversion suffices, including for signed underflow.
+            for (std::size_t j = 0; j < cols; ++j)
+                out[j] = static_cast<T>(high[i * nc + j]);
+            continue;
+        }
         finish(a, b, result, row + i, col, cols, high + i * nc, low + i * nc, guard);
+    }
 }
 
-}  // namespace
-
+// Each slab covers the full reduction dimension, so splitting a large
+// output changes neither its accumulation order nor its rounding policy.
 template<Real T>
-bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
-    const auto m = a.rows(), n = b.cols(), k = a.cols();
-    if (m <= 8 && n <= panel_cols && k <= 16) return small_product(a, b, result);
-    // Keep temporary storage bounded, including for very tall thin views.
-    // The streaming implementation has no matrix-sized scratch requirement.
-    constexpr std::size_t capacity = 8 * 1024 * 1024;
-    if (k > 8192 || m > capacity / k || n > capacity / k) return false;
+bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
+                    std::size_t first_row, std::size_t first_col, std::size_t m, std::size_t n,
+                    Workspace& scratch) {
+    const auto k = a.cols();
     const auto padded_m = round_up(m, 8), padded_n = round_up(n, panel_cols);
-    const auto stride = round_up(k, 8) + 8;  // avoid page-sized row strides
-    if (padded_m * stride + padded_n * k > capacity) return false;
+    const auto stride = round_up(k, 8) + 8;
     const auto row_blocks = (m + 7) / 8, panels = padded_n / panel_cols;
-    auto& cache = workspace_cache();
-    Workspace local;
-    const auto count = padded_m * stride + padded_n * k;
-    std::unique_lock lock(cache.mutex, std::defer_lock);
-    auto& scratch = count <= 3 * 1024 * 1024 && lock.try_lock() ? cache.storage : local;
-    try {
-        scratch.reserve(count, row_blocks + panels);
-    } catch (const std::bad_alloc&) {
-        return false;
-    }
+    scratch.peaks.resize(row_blocks + panels);
     auto& peaks = scratch.peaks;
     auto* left = scratch.data.data();
     auto* right = left + padded_m * stride;
@@ -226,7 +246,7 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
         Peak peak;
         if (index < row_blocks) {
             for (std::size_t i = index * 8; i < index * 8 + 8; ++i) {
-                if (i < m) peak.copy(left + i * stride, a.row(i).data(), k);
+                if (i < m) peak.copy(left + i * stride, a.row(first_row + i).data(), k);
                 else std::fill_n(left + i * stride, k, 0.);
             }
         } else {
@@ -234,7 +254,7 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
             const auto width = std::min(panel_cols, n - j);
             auto* p = right + j * k;
             for (std::size_t t = 0; t < k; ++t, p += panel_cols) {
-                peak.copy(p, b.row(t).data() + j, width);
+                peak.copy(p, b.row(t).data() + first_col + j, width);
                 std::fill(p + width, p + panel_cols, 0.);
             }
         }
@@ -243,6 +263,8 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     enum class Mode { fallback, zero, product };
     Mode mode = Mode::fallback;
     Guard guard{};
+    auto kernel = choose_kernel<T>();
+    bool exact_grid = false;
     const auto prepare = [&]() noexcept {
         const auto mid = peaks.begin() + row_blocks;
         const auto lhs = *std::max_element(peaks.begin(), mid);
@@ -253,33 +275,48 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
             return;
         }
         if (lhs > 0x1p450 || rhs > 0x1p450 || lhs < 0x1p-450 || rhs < 0x1p-450) return;
+        // k * |int(a) * int(b)| < 2^53 for every partial sum too.
+        // The peak limits also keep the grid product in normal range.
+        const auto bits = 53 - static_cast<int>(std::bit_width(k - 1));
+        exact_grid = k >= 32 && on_grid(left, m, k, stride, lhs, bits / 2) &&
+                     on_grid(right, 1, padded_n * k, 0, rhs, bits - bits / 2);
+        if (exact_grid) kernel = choose_kernel<float>();  // plain binary64 FMA
         guard = Guard::make<T>(lhs * rhs, k);
         mode = Mode::product;
     };
-    const auto kernel = choose_kernel<T>();
     const auto height = m <= 64 ? 16u : mc;
     const auto width = n <= 64 ? panel_cols : nc;
     const auto across = (n + width - 1) / width;
     const auto down = (m + height - 1) / height;
     constexpr std::size_t grain = std::same_as<T, float> ? 196608 : 147456;
     const auto threads = m * n / std::max<std::size_t>(1, grain / k);
-    const auto compute = [&](std::size_t index) {
+    const auto tiles = across * down;
+    const auto participants = std::min({threads, tiles, thread_limit()});
+    // Split only the last wave of full-height tiles. Workers that finish
+    // early can help with the final rows instead of waiting for a large tile.
+    const auto split = participants > 1 && tiles >= 2 * participants && height == mc
+        ? tiles - participants : tiles;
+    const auto tasks = split + 4 * (tiles - split);
+    const auto compute = [&](std::size_t ticket) {
+        const auto index = ticket < split ? ticket : split + (ticket - split) / 4;
+        const auto offset = ticket < split ? 0 : (ticket - split) % 4 * 8;
         // Reuse the wider B panels on long products. For shorter
         // reductions, keep the left rows hot and write contiguous tiles.
-        const bool vertical = k >= 768;
-        const auto row = (vertical ? index % down : index / across) * height;
+        const bool vertical = k >= (std::same_as<T, double> ? 512 : 768);
+        const auto row = (vertical ? index % down : index / across) * height + offset;
+        if (row >= m) return;
         const auto col = (vertical ? index / down : index % across) * width;
-        compute_tile(a, b, result, row, col, std::min(height, m - row), std::min(width, n - col),
-                     left + row * stride, right + col * k, stride, kernel, guard);
+        compute_tile(a, b, result, first_row + row, first_col + col,
+                     std::min(ticket < split ? height : 8, m - row), std::min(width, n - col),
+                     left + row * stride, right + col * k, stride, kernel, guard, exact_grid);
     };
-    const auto tiles = across * down;
-    if (threads > 1 && tiles > 1 && (m + n) * k >= 65536 && thread_limit() > 1) {
+    if (participants > 1 && (m + n) * k >= 65536) {
         // One team for both phases. Ticket order guarantees that all
         // packing tasks are already running or complete before any worker
         // waits. The barrier counts panels, not requested OS threads.
         std::atomic<std::size_t> remaining{peaks.size()};
         std::atomic<bool> ready{false};
-        parallel_for(peaks.size() + tiles, std::min(threads, tiles), [&](std::size_t t) {
+        parallel_for(peaks.size() + tasks, participants, [&](std::size_t t) {
             if (t < peaks.size()) {
                 pack(t);
                 if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
@@ -295,10 +332,49 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     } else {
         for (std::size_t i = 0; i < peaks.size(); ++i) pack(i);
         prepare();
-        if (mode == Mode::product) parallel_for(tiles, threads, compute);
+        if (mode == Mode::product) parallel_for(tasks, participants, compute);
     }
-    if (mode == Mode::zero) std::fill_n(result.data(), m * n, T{0});
+    if (mode == Mode::zero) {
+        for (std::size_t i = 0; i < m; ++i)
+            std::fill_n(result.data() + (first_row + i) * b.cols() + first_col, n, T{0});
+    }
     return mode != Mode::fallback;
+}
+
+}  // namespace
+
+template<Real T>
+bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
+    const auto m = a.rows(), n = b.cols(), k = a.cols();
+    if (m <= 8 && n <= panel_cols && k <= 16) return small_product(a, b, result);
+    if (k > 8192) return false;
+
+    // Budget in doubles, including row padding. Round slab limits down to
+    // whole tiles. Give any space saved on a narrow axis to the other one.
+    constexpr std::size_t capacity = 3 * 1024 * 1024;
+    const auto stride = round_up(k, 8) + 8;
+    const auto initial = capacity / 2 / stride / mc * mc;
+    const auto max_cols = (capacity - round_up(std::min(m, initial), mc) * stride) / k / nc * nc;
+    const auto cols = std::min(n, max_cols);
+    const auto max_rows = (capacity - round_up(cols, panel_cols) * k) / stride / mc * mc;
+    const auto rows = std::min(m, max_rows);
+    auto& cache = workspace_cache();
+    Workspace local;
+    std::unique_lock lock(cache.mutex, std::try_to_lock);
+    auto& scratch = lock ? cache.storage : local;
+    try {
+        scratch.reserve(round_up(rows, 8) * stride + round_up(cols, panel_cols) * k,
+                        (rows + 7) / 8 + (cols + panel_cols - 1) / panel_cols);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    for (std::size_t j = 0; j < n; j += cols) {
+        for (std::size_t i = 0; i < m; i += rows) {
+            if (!packed_product(a, b, result, i, j, std::min(m - i, rows),
+                                std::min(n - j, cols), scratch)) return false;
+        }
+    }
+    return true;
 }
 
 template bool gemm(MatrixView<float>, MatrixView<float>, Matrix<float>&);

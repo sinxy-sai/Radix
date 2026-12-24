@@ -37,7 +37,7 @@ python accuracy/check.py --stress --seed 728 --samples 32000 --json build/report
 ```
 
 - [C++ 测试](../tests/cpp) 独立链接 Core、基础算术、初等函数和线性代数。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
-- [并行与向量测试](../tests/cpp/test_linalg_backend.cpp)分别在 1 线程、4 线程、禁用 AVX-512 和禁用 SIMD 的进程中执行，检查跨段相消、极小乘积、带行填充的 35×257 与 257×67 矩阵、末块重算、跨阶段同步和并发调用。线性代数专项和完整验证均启用 `--backend`。单独复测可用 `python -m accuracy.linalg --backend --samples 1024`。不同精度和线程上限的吞吐量见[矩阵乘法、矩阵向量乘法和二范数实测](dense-performance.md)。
+- [并行与向量测试](../tests/cpp/test_linalg_backend.cpp)分别在 1 线程、4 线程、禁用 AVX-512 和禁用 SIMD 的进程中执行，检查跨段相消、极小乘积、带行填充的 35×257 与 257×67 矩阵、末块重算、跨阶段同步和并发调用。线性代数专项和完整验证均启用 `--backend`。单独复测可用 `python -m accuracy.linalg --backend --samples 1024`。不同精度和线程上限的吞吐量见 [dev5 的 GEMM 和 Python 接口实测](gemm-dev5.md)及 [dev4 的矩阵乘法、矩阵向量乘法和二范数实测](dense-performance.md)。
 - [线性代数参考检查](../accuracy/linalg.py) 用 4,608 位 MPFR 累加随机宽指数、相消及矩阵样本，求和和各类内积要求 0 ULP，二范数允许 1 ULP。精确零按正零处理，非零负数下溢时检查符号。原生和 Python 基准分别测量 4,096 元素向量与 64 阶方阵，矩阵基准的 `n` 表示阶数。
 - [自适应舍入测试](../tests/cpp/test_adaptive.cpp) 直接调用多字浮点区间和整数区间，强制覆盖多轮加精，检查 `atan2` 极小比值、幂的精确中点、指数的上下溢和对数的相消。另用 [BigInt 独立核对多字浮点运算](../tests/cpp/test_multiword.cpp)，覆盖 512 组随机有效数、相消、对齐丢位、倒数、次正规中点及溢出判定。
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。
