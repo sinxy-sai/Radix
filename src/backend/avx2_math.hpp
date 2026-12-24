@@ -155,12 +155,17 @@ RADIX_KERNEL_INLINE unsigned grid_log(D4 x, D4& result, const double* input) noe
 // The split table also keeps both base words zero in the cells around 1.
 inline constexpr double float_log_guard = 0x1p-41;
 
+template<class Ops, class V>
+RADIX_KERNEL_INLINE V float_log_value(V r, V base, V tail) noexcept {
+    const V r2 = r*r;
+    const V a = Ops::madd(r, V{1./3}, V{-1./2});
+    const V b = Ops::madd(r, V{1./5}, V{-1./4});
+    return (base + r) + Ops::madd(r2, Ops::madd(r2, b, a), tail);
+}
+
 template<class Ops>
 RADIX_KERNEL_INLINE unsigned float_log_series(D4 r, D4 base, D4 tail, __m128i valid, float* out) noexcept {
-    const D4 r2 = r*r;
-    const D4 a = Ops::madd(r, D4{1./3}, D4{-1./2});
-    const D4 b = Ops::madd(r, D4{1./5}, D4{-1./4});
-    const D4 y = (base + r) + Ops::madd(r2, Ops::madd(r2, b, a), tail);
+    const D4 y = float_log_value<Ops>(r, base, tail);
     const auto lower = _mm256_cvtpd_ps((y * (1. - float_log_guard)).v);
     const auto upper = _mm256_cvtpd_ps((y * (1. + float_log_guard)).v);
     _mm_storeu_ps(out, lower);
@@ -497,8 +502,11 @@ RADIX_KERNEL_INLINE unsigned fused_acos(D4 x, D4& result) noexcept {
     // For |x| > 1/2 use twice the half angle. The offset is zero or
     // dominates the correction, so base - hi is exact.
     const D4 units = select(small, 1., select(x.v, 2., 0.));
-    const D4 y = select(small, x, 0. - copy_sign(s+s, x));
-    const D4 ye = select(small, 0., (0. - copy_sign(D4{1.}, x))*(Ops::difference(t, s, s)/s));
+    // Give sqrt(t) the opposite sign to x once. Both 2*root and the
+    // denominator of its correction need the same sign.
+    const D4 root = _mm256_xor_pd(s.v, _mm256_andnot_pd(x.v, _mm256_set1_pd(-0.)));
+    const D4 y = select(small, x, root+root);
+    const D4 ye = select(small, 0., Ops::difference(t, s, s)/root);
     const D4 base = units*math::half_pi;
     const D4 hi = Ops::difference(base, y, p.hi);
     const D4 err = Ops::difference(base - hi, y, p.hi);

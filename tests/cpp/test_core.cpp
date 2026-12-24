@@ -54,6 +54,28 @@ void test_buffer() {
     expect_error<SizeOverflowError>([] { Buffer<T> b(limit / sizeof(T) + 1); }, "byte overflow");
 }
 
+void test_small_buffers() {
+    const void* released;
+    {
+        Buffer<double> x(5);
+        released = x.data();
+        for (auto& v : x) v = -1.;
+    }
+    // The free block must support a different element type and length.
+    Buffer<float> y(16);
+    check(y.data() == released && memory::is_aligned(y.data()), "reuse small block");
+    for (auto v : y) check(v == 0.f && !std::signbit(v), "reuse clears old values");
+    y[15] = 7.f;
+    auto copy = y;
+    auto moved = std::move(y);
+    copy[15] = -3.f;
+    check(moved.data() == released && !y.data() && moved[15] == 7.f, "independent live buffers");
+    Buffer<double> large(9);
+    check(memory::is_aligned(large.data()) && large[8] == 0., "above small block limit");
+    Buffer<Complex<double>> complex(4);
+    check(complex[3] == Complex<double>{} && copy[15] == -3.f, "small complex storage");
+}
+
 void test_memory() {
     constexpr auto max = std::numeric_limits<std::size_t>::max();
     check(memory::checked_product(max, 0) == 0 && memory::checked_product(0, max) == 0, "zero extent");
@@ -92,6 +114,7 @@ void test_matrix() {
 
 int main() {
     test_memory();
+    test_small_buffers();
     test_buffer<float>();
     test_buffer<double>();
     test_buffer<radix::Complex<float>>();

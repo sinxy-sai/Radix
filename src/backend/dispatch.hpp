@@ -3,6 +3,19 @@
 #include <radix/core/buffer.hpp>
 #include <radix/core/types.hpp>
 
+namespace radix::memory::detail {
+
+// Only for kernels that overwrite all lanes before exposing the result.
+// Start the lifetime of the real elements without zeroing their storage.
+struct BufferAccess {
+    template<Real T>
+    static Buffer<T> output(std::size_t n) {
+        return Buffer<T>(n, typename Buffer<T>::ForOverwrite{});
+    }
+};
+
+}  // namespace radix::memory::detail
+
 namespace radix::backend {
 
 enum class Op { none, abs, trunc, floor, ceil, round, add, subtract, multiply, divide,

@@ -21,7 +21,10 @@ inline constexpr std::size_t alignment = 64;
 [[nodiscard]] std::size_t checked_product(std::size_t a, std::size_t b);
 
 namespace detail {
+struct BufferAccess;
 [[nodiscard]] void* allocate_bytes(std::size_t bytes);
+[[nodiscard]] void* acquire_small();
+void release_small(void* p) noexcept;
 struct AlignedDelete {
     void operator()(void* p) const noexcept;
 };

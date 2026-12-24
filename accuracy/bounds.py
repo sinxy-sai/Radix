@@ -486,7 +486,7 @@ def atan_grid_bound(backend):
     return error, constant(kernel, "atan_grid_guard")
 
 
-def acos_grid_bound(backend):
+def acos_grid_bounds(backend):
     """Enclose the remainder of asin(sqrt(z))/sqrt(z) after z^2."""
     kernel = (backend / "avx2_math.hpp").read_text(encoding="utf-8")
     body = kernel.split("unsigned fused_acos(", 1)[1].split("\n}", 1)[0]
@@ -512,15 +512,37 @@ def acos_grid_bound(backend):
     evaluation = sum(abs(c)*gamma(2*i+16)/4**i for i, c in enumerate(coeff))
     floor = constant(kernel, "acos_grid_floor")
     require(floor > 0, "acos error floor")
-    return max(approximation+evaluation, 256*U**2/floor), constant(kernel, "acos_grid_guard")
+    grid = max(approximation+evaluation, 256*U**2/floor), constant(kernel, "acos_grid_guard")
+
+    # For binary32 inputs both x*x and the half-angle argument are exact.
+    # Bound the coefficient sum and at most 64 roundings per monomial,
+    # including the sqrt, offset and final FMA. See docs/fused-rounding.md.
+    short = (backend / "avx2_fma.cpp").read_text(encoding="utf-8")
+    body = short.split("unsigned float_acos(", 1)[1].split("\n}", 1)[0]
+    require([Q(int(a), int(b)) for a, b in re.findall(r"(\d+)\./(\d+)", body)] == [Q(3, 40), Q(1, 6)]
+            and "tables::asin_tail" in body, "float acos coefficients")
+    cutoff = constant(short, "float_acos_floor")
+    require(cutoff == Q(1, 2**52), "float acos cutoff")
+    norm = 1 + Q(1, 24) + Q(3, 640) + sum(abs(c)/4**(i+3) for i, c in enumerate(coeff))
+    require(norm < 2, "float acos norm")
+    # The multiplier of P and the offset are each at most twice the
+    # exact answer. Convert the relative bound to one about the estimate.
+    error = 2*(approximation/64 + cutoff/(1-cutoff) + (norm+1)*gamma(64))
+    single = error/(1-error), constant(short, "float_acos_guard")
+    return {"grid_acos": grid, "float_acos": single}
 
 
 def float_log_bounds(backend, radius, direct):
     """The reduction is exact for normal binary32 inputs. See fused_bounds."""
     kernel = (backend / "avx2_math.hpp").read_text(encoding="utf-8")
-    body = kernel.split("unsigned float_log_series(", 1)[1].split("\n}", 1)[0]
+    body = kernel.split("V float_log_value(", 1)[1].split("\n}", 1)[0]
     coeffs = [Q(int(a), int(b)) for a, b in re.findall(r"(-?\d+)\./(\d+)", body)]
     require(coeffs == [Q(1, 3), -HALF, Q(1, 5), Q(-1, 4)], "float log polynomial")
+    tail = (backend / "avx2_fma.cpp").read_text(encoding="utf-8")
+    for source, name in ((kernel, "float_log_series"), (tail, "float_log_tail")):
+        path = source.split(f"unsigned {name}(", 1)[1].split("\n}", 1)[0]
+        require("float_log_value<Ops>(r, base, tail)" in path
+                and all(f"1. {op} float_log_guard" in path for op in "+-"), name)
     # |r| <= 4|base+r|, and the remaining terms perturb the sum by
     # less than 1/2. Allow for binary64 rounding before narrowing.
     error = 8*(gamma(16)/(1-radius) + radius**5/(6*(1-radius))) + gamma(4)
@@ -613,7 +635,7 @@ def fused_bounds(src=SRC):
     linear = 2*(8*U + slope*(gamma(6) + 2*gamma(18)*large
                              + large**5/(factorial(5)*(1-large))))
     pow_guard = constant(kernel, "pow_guard")
-    checks = {"grid_acos": acos_grid_bound(backend),
+    checks = {**acos_grid_bounds(backend),
               **float_log_bounds(backend, radius, direct),
               "grid_atan": atan_grid_bound(backend),
               "grid_log": (log_error, constant(kernel, "log_guard")),

@@ -14,7 +14,10 @@ template<Scalar T>
 class Buffer {
     static_assert(alignof(T) <= memory::alignment);
 
+    static constexpr std::size_t small_limit = memory::alignment / sizeof(T);
     static T* allocate(std::size_t count) {
+        if (count <= small_limit)
+            return count ? static_cast<T*>(memory::detail::acquire_small()) : nullptr;
         const auto bytes = memory::checked_product(count, sizeof(T));
         return static_cast<T*>(memory::detail::allocate_bytes(bytes));
     }
@@ -36,7 +39,10 @@ public:
         return *this;
     }
     ~Buffer() {
-        if (size_) std::destroy_n(data(), size_);
+        if (size_) {
+            std::destroy_n(data(), size_);
+            if (size_ <= small_limit) memory::detail::release_small(data_.release());
+        }
     }
 
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
@@ -55,6 +61,13 @@ public:
     const T* end() const noexcept { return data() + size_; }
 
 private:
+    friend struct memory::detail::BufferAccess;
+    struct ForOverwrite {};
+    Buffer(std::size_t count, ForOverwrite) requires Real<T>
+        : data_(allocate(count)), size_(count) {
+        if (size_) std::uninitialized_default_construct_n(data(), size_);
+    }
+
     std::unique_ptr<T[], memory::detail::AlignedDelete> data_;
     std::size_t size_{};
 };

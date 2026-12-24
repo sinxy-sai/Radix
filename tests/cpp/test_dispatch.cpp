@@ -1,11 +1,34 @@
 #include <radix/elementary.hpp>
 
 #include <array>
+#include <atomic>
 #include <barrier>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <thread>
+#include <utility>
+
+namespace {
+
+std::atomic<unsigned> exits{0};
+
+// Register this destructor before acquiring a spare in a new worker.
+// Late allocations must work even if the spare has already been destroyed.
+struct LateBuffer {
+    ~LateBuffer() {
+        // Keep the payload on the stack. MinGW may already have torn
+        // down the storage for the thread_local object itself.
+        radix::Buffer<double> keep(5);
+        keep[4] = 42.;
+        radix::Buffer<float> other(16);
+        if (other[15] != 0.f || keep[4] != 42.) std::abort();
+        exits.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
+}  // namespace
 
 int main() {
     namespace el = radix::elementary;
@@ -13,6 +36,7 @@ int main() {
     // to backend detection or elementary functions before the barrier.
     std::array<std::thread, 8> workers;
     std::array<bool, 8> valid{};
+    std::array<radix::Buffer<double>, 8> transferred;
     std::barrier start(static_cast<std::ptrdiff_t>(workers.size()));
     for (std::size_t i = 0; i < workers.size(); ++i) {
         workers[i] = std::thread([&, i] {
@@ -27,10 +51,28 @@ int main() {
             }
             valid[i] = first && el::log2(8.) == 3. && el::cos(0.f) == 1.f
                        && el::atan2(0., 1.) == 0. && el::sin(0.5) == 0x1.eaee8744b05f0p-2;
+            thread_local LateBuffer late;
+            (void)late;
+            radix::Buffer<double> x(5);
+            x[4] = static_cast<double>(i);
+            transferred[i] = std::move(x);
+            for (unsigned j = 0; j < 256; ++j) {
+                radix::Buffer<double> a(5);
+                if (a[4] != 0.) valid[i] = false;
+                a[4] = static_cast<double>(i + j + 1);
+                radix::Buffer<float> b(16);
+                if (b[15] != 0.f || a[4] != static_cast<double>(i + j + 1)) valid[i] = false;
+                b[15] = -1.f;
+            }
         });
     }
     for (auto& worker : workers) worker.join();
+    if (exits.load(std::memory_order_relaxed) != workers.size()) return 1;
     for (bool ok : valid) if (!ok) return 1;
+    for (std::size_t i = 0; i < transferred.size(); ++i) {
+        if (transferred[i][4] != static_cast<double>(i)) return 1;
+        transferred[i] = {};
+    }
     // After resolution the inline path must agree with the table,
     // including the high-word range check, infinities and signed zero.
     const auto& table = el::detail::functions();

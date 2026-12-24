@@ -1,5 +1,7 @@
 # 精度验证与性能基准
 
+[0.4.0.dev15 分配与尾部处理报告](comparison-allocation.md) 对照 dev14 和 C++ 标准库，区分连续释放与同时保留结果的成本，并通过预分配输出复测 `log1p`。
+
 [0.4.0.dev14 极短数组报告](comparison-tiny-arrays.md) 对照 dev13 和 C++ 标准库，分别列出长度 4 到 6 的双精度 `acos`、单精度短数组 `log` 以及 `log1p`、`atan2` 的三版本复测结果。
 
 [0.4.0.dev13 短数组与反三角函数报告](comparison-short-arrays.md) 对照 dev12 和 C++ 标准库，列出十五项数组运算、不同长度的 `log` 及多组 `acos`、`atan` 输入的配对结果。

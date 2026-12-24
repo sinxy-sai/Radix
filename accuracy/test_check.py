@@ -117,8 +117,8 @@ def test_short_log():
         target, _ = certified("log", [arg], 32)
         assert same(value, target), arg
 
-    # Keep the whole group inside the direct interval, then move just
-    # one lane across either endpoint to force the table path.
+    # Keep the full group inside the direct interval and put the adjacent
+    # out-of-range input in the single-element table path.
     for edge, outside in ((1 - 2.**-8, 0.), (1 + 2.**-8, 2.)):
         edge = np.float32(edge)
         x = np.array([1., edge, 1. + 2.**-23, 1. - 2.**-23, np.nextafter(edge, np.float32(outside))],
@@ -128,9 +128,15 @@ def test_short_log():
             assert same(value, target), arg
 
     # These logs straddle binary32 rounding midpoints at the guard scale.
-    # Three inputs appear in both register groups of the five-element call.
+    # Rotate through the single-element remainder as well as full groups.
     hard = np.array([0x3f7ffffe, 0x3f800006, 0x3fc0df69, 0x41825125, 0x0080300f],
                     dtype=np.uint32).view(np.float32)
+    for n in range(5, 33, 4):
+        x = np.resize(hard, n)
+        for arg in hard:
+            x[-1] = arg
+            target, _ = certified("log", [arg], 32)
+            assert same(elementary.log(x)[-1], target), (n, arg)
     for arg, value in zip(hard, elementary.log(hard), strict=True):
         target, _ = certified("log", [arg], 32)
         assert same(value, target), arg
@@ -268,6 +274,18 @@ def test_inverse_seams():
 
 
 def test_short_inverse():
+    # Near binary32 rounding midpoints, at the polynomial floor, and on
+    # both sides of the half-angle split. Rotate through the overlap.
+    hard = np.array([0x3e7bf806, 0xbee98d71, 0xbde1ffbc, 0x3f12a599, 0x3f31e36f],
+                    dtype=np.uint32).view(np.float32)
+    cuts = neighbors([0., 2.**-26, -2.**-26, -.5, .5, -1., 1.], np.float32)
+    for group in (hard, cuts):
+        for i in range(len(group)):
+            x = np.roll(group, i)[:5]
+            for arg, value in zip(x, elementary.acos(x), strict=True):
+                target, _ = certified("acos", [arg], 32)
+                assert same(value, target), arg
+
     # Overlap a valid group and a group requiring scalar repair in
     # both orders. The endpoint and NaN must survive the final store.
     for name in ("acos", "atan"):

@@ -14,7 +14,7 @@ Buffer<T> map(VectorView<T> x, Fn op) {
             return avx2::short_unary<Kernel>(x, +op);
     }
 #endif
-    Buffer<T> out(x.size());
+    auto out = memory::detail::BufferAccess::output<T>(x.size());
     std::size_t i = 0;
     if constexpr (Kernel != Op::none) {
         if (x.size() >= 32 / sizeof(T)) i = prefix<T>(Kernel, x, {}, out.span(), +op);
@@ -27,7 +27,7 @@ template<Op Kernel, Real T, class Fn>
 Buffer<T> map(VectorView<T> x, VectorView<T> y, Fn op) {
     if (x.size() != y.size() && x.size() != 1 && y.size() != 1)
         throw ShapeError("incompatible elementwise input lengths");
-    Buffer<T> out(x.size() == 1 ? y.size() : x.size());
+    auto out = memory::detail::BufferAccess::output<T>(x.size() == 1 ? y.size() : x.size());
     std::size_t i = 0;
     if constexpr (Kernel != Op::none) {
         if (out.size() >= 32 / sizeof(T)) i = prefix<T>(Kernel, x, y, out.span(), nullptr, +op);
