@@ -71,6 +71,17 @@ void run() {
             short_inputs[j] = angles[j % std::size(angles)];
         }
     }
+    // Force every bit in the repair mask, including bit 31 and overlaps.
+    for (std::size_t n = 4; n <= 32; ++n) {
+        for (std::size_t i = 0; i < n; ++i) short_inputs[i] = i % 2 ? T{-1} : -T{0};
+        const auto logs = el::log<T>(View(short_inputs, n));
+        for (std::size_t i = 0; i < n; ++i)
+            check(same(logs[i], el::log(short_inputs[i])), "full log repair mask");
+        for (std::size_t i = 0; i < n; ++i) short_inputs[i] = i % 2 ? T{-1} : T{1};
+        const auto angles_out = el::acos<T>(View(short_inputs, n));
+        for (std::size_t i = 0; i < n; ++i)
+            check(same(angles_out[i], el::acos(short_inputs[i])), "full acos repair mask");
+    }
     // Deliberately offset the input. Exercise full registers, every tail size,
     // special values, both broadcast directions and the scalar-only path.
     const T edge[] = {-L::infinity(), L::quiet_NaN(), -L::denorm_min(), -T{0}, T{0},

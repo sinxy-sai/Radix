@@ -150,6 +150,50 @@ RADIX_KERNEL_INLINE unsigned grid_log(D4 x, D4& result, const double* input) noe
     return _mm256_movemask_pd(_mm256_and_pd(_mm256_castsi256_pd(valid), equal)) ^ 15;
 }
 
+// A binary32 input has only 23 stored fraction bits. Extract its index
+// before widening, then evaluate in binary64 and test binary32 endpoints.
+// The split table also keeps both base words zero in the cells around 1.
+inline constexpr double float_log_guard = 0x1p-41;
+
+template<class Ops>
+RADIX_KERNEL_INLINE unsigned float_log_series(D4 r, D4 base, D4 tail, __m128i valid, float* out) noexcept {
+    const D4 r2 = r*r;
+    const D4 a = Ops::madd(r, D4{1./3}, D4{-1./2});
+    const D4 b = Ops::madd(r, D4{1./5}, D4{-1./4});
+    const D4 y = (base + r) + Ops::madd(r2, Ops::madd(r2, b, a), tail);
+    const auto lower = _mm256_cvtpd_ps((y * (1. - float_log_guard)).v);
+    const auto upper = _mm256_cvtpd_ps((y * (1. + float_log_guard)).v);
+    _mm_storeu_ps(out, lower);
+    return _mm_movemask_ps(_mm_and_ps(_mm_castsi128_ps(valid), _mm_cmpeq_ps(lower, upper))) ^ 15;
+}
+
+template<class Ops>
+RADIX_KERNEL_INLINE unsigned float_log(const float* x, float* out) noexcept {
+    const auto input = _mm_loadu_ps(x);
+    // Near 1 use the exact difference directly, without a table lookup.
+    const auto d = _mm_sub_ps(input, _mm_set1_ps(1.f));
+    const auto abs_d = _mm_andnot_ps(_mm_set1_ps(-0.f), d);
+    const auto near = _mm_cmp_ps(abs_d, _mm_set1_ps(static_cast<float>(grid::direct_limit)), _CMP_LE_OQ);
+    if (_mm_movemask_ps(near) == 15)
+        return float_log_series<Ops>(_mm256_cvtps_pd(d), 0., 0., _mm_castps_si128(near), out);
+
+    const auto bits = _mm_castps_si128(input);
+    // Shift [min normal, +inf) into [INT32_MIN, -0x01000000).
+    const auto valid = _mm_cmpgt_epi32(_mm_set1_epi32(-0x01000000),
+                                       _mm_add_epi32(bits, _mm_set1_epi32(0x7f800000)));
+    const auto frac = _mm_and_si128(bits, _mm_set1_epi32(0x7fffff));
+    const auto scaled = _mm_or_si128(frac, _mm_set1_epi32((127-10) << 23));
+    const D4 m = _mm256_cvtps_pd(_mm_castsi128_ps(scaled));
+    const D4 k = _mm256_cvtepi32_pd(_mm_sub_epi32(_mm_srli_epi32(bits, 23), _mm_set1_epi32(127)));
+    const auto offset = [](float v) { return (std::bit_cast<unsigned>(v) >> 12) & 2046u; };
+    const auto cell = load_pairs(grid::log_words.data(), offset(x[0]), offset(x[1]), offset(x[2]), offset(x[3]));
+    const D4 j = _mm256_andnot_pd(_mm256_castsi256_pd(_mm256_set1_epi64x(grid::log_mask)), cell.head.v);
+    const D4 base = Ops::madd(k, D4{grid::high}, cell.head-j);
+    const D4 tail = Ops::madd(k, D4{grid::low}, cell.tail);
+    const D4 r = Ops::madd(m, j, D4{-1.});
+    return float_log_series<Ops>(r, base, tail, valid, out);
+}
+
 // Common broadcast exponents can skip both table lookups. The caller
 // has already restricted x to finite, positive, normal values.
 inline bool simple_power(D4 x, D4 y, D4& result) noexcept {
@@ -428,6 +472,44 @@ RADIX_KERNEL_INLINE unsigned inverse(const D4& x, D4& result) noexcept {
     return unstable<Ops>(v, r.hi, math::asin_guard);
 }
 
+// acos(x) = b - y*P(z), P(z) = asin(sqrt(z))/sqrt(z).
+// Split P before multiplying by the signed argument. Its polynomial and
+// the corrected square root can run independently. See accuracy/bounds.py.
+inline constexpr double acos_grid_guard = 0x1p-52;
+inline constexpr double acos_grid_floor = 0x1p-16;
+
+template<class Ops>
+RADIX_KERNEL_INLINE unsigned fused_acos(D4 x, D4& result) noexcept {
+    const D4 a = magnitude(x);
+    if (!all(_mm256_cmp_pd(a.v, _mm256_set1_pd(1.), _CMP_LT_OQ))) return 15;
+    const auto small = _mm256_cmp_pd(a.v, _mm256_set1_pd(.5), _CMP_LE_OQ);
+    const D4 t = (1. - a)*.5;
+    const D4 s = _mm256_sqrt_pd(t.v);
+    const D4 square = x*x;
+    const D4 z = select(small, square, t);
+    const D4 ze = select(small, Ops::residual(x, x, square), 0.);
+    const D4 tail = math::polynomial<Ops>(tables::asin_tail, z);
+    const auto c = math::add_product<Ops>(D4{1./6}, z, D4{3./40});
+    const D4 e = (c.lo + 0x1.5555555555555p-57) + Ops::madd(z, D4{0x1.999999999999ap-59}, ze*(3./40));
+    const auto p = math::add_product<Ops>(D4{1.}, z, c.hi);
+    const D4 lo = Ops::madd(z, Ops::madd(z*z, tail, e), Ops::madd(ze, c.hi, p.lo));
+
+    // For |x| > 1/2 use twice the half angle. The offset is zero or
+    // dominates the correction, so base - hi is exact.
+    const D4 units = select(small, 1., select(x.v, 2., 0.));
+    const D4 y = select(small, x, 0. - copy_sign(s+s, x));
+    const D4 ye = select(small, 0., (0. - copy_sign(D4{1.}, x))*(Ops::difference(t, s, s)/s));
+    const D4 base = units*math::half_pi;
+    const D4 hi = Ops::difference(base, y, p.hi);
+    const D4 err = Ops::difference(base - hi, y, p.hi);
+    const D4 rest = Ops::difference(units*math::half_pi_low, ye, p.hi);
+    const D4 low = Ops::difference(err + rest, y, lo);
+    const D4 weight = Ops::madd(z*z, z, D4{acos_grid_floor})*hi;
+    const auto bounds = grid::enclose<Ops>(Pair{hi, low}, weight, acos_grid_guard);
+    result = bounds.lower;
+    return uncertain(bounds);
+}
+
 // The first 1024 cells are selected by the exponent and top seven
 // fraction bits of 1+|x|. The final cell uses pi/2 - atan(1/|x|).
 // See accuracy/bounds.py for the reduction and endpoint budget.
@@ -512,8 +594,12 @@ std::size_t math_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out,
         D4 x = load_group<two_inputs>(a, i), y = 0., result = 0.;
         if constexpr (two_inputs) y = load_group<true>(b, i);
         unsigned retry;
-        if constexpr (Kernel == Op::sin || Kernel == Op::cos || Kernel == Op::tan)
+        if constexpr (Ops::fused && Kernel == Op::log && std::same_as<T, float>)
+            retry = float_log<Ops>(a.data() + i, out.data() + i);
+        else if constexpr (Kernel == Op::sin || Kernel == Op::cos || Kernel == Op::tan)
             retry = circular<Kernel, Ops>(x, result);
+        else if constexpr (Ops::fused && Kernel == Op::acos)
+            retry = fused_acos<Ops>(x, result);
         else if constexpr (Kernel == Op::asin || Kernel == Op::acos)
             retry = inverse<Kernel, Ops>(x, result);
         else if constexpr (Ops::fused && Kernel == Op::atan)
@@ -529,10 +615,10 @@ std::size_t math_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out,
             retry = exponential<Kernel, Ops>(x, result) ? 0 : 15;
         else
             retry = logarithmic<Kernel, Ops>(x, y, result) ? 0 : 15;
-        if constexpr (std::same_as<T, float>) {
-            _mm_storeu_ps(out.data() + i, _mm256_cvtpd_ps(result.v));
-        } else {
+        if constexpr (std::same_as<T, double>) {
             _mm256_storeu_pd(out.data() + i, result.v);
+        } else if constexpr (!(Ops::fused && Kernel == Op::log)) {
+            _mm_storeu_ps(out.data() + i, _mm256_cvtpd_ps(result.v));
         }
         while (retry) {
             const auto j = i + std::countr_zero(retry);

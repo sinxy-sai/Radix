@@ -1,51 +1,73 @@
 #include "fma_ops.hpp"
 #include "avx2_math.hpp"
 
+#include <algorithm>
+
 namespace radix::backend::avx2 {
 
+// Store four provisional results and return the lanes needing scalar repair.
 template<Op Kernel, Real T>
-RADIX_KERNEL_INLINE void short_group(VectorView<T> x, std::size_t i, T* values, Unary<T> fallback) noexcept {
-    const D4 input = load_group<false>(x, i);
-    D4 result = 0.;
-    unsigned retry;
-    if constexpr (Kernel == Op::log) {
-        const double* source = nullptr;
-        if constexpr (std::same_as<T, double>) source = x.data() + i;
-        retry = grid_log<Kernel, math::Fused>(input, result, source);
-    } else if constexpr (Kernel == Op::atan) {
-        retry = grid_atan<math::Fused>(input, result);
+RADIX_KERNEL_INLINE unsigned math_group(VectorView<T> a, std::size_t i, T* out) noexcept {
+    using Ops = math::Fused;
+    if constexpr (Kernel == Op::log && std::same_as<T, float>) {
+        return float_log<Ops>(a.data() + i, out);
     } else {
-        static_assert(Kernel == Op::acos);
-        retry = inverse<Kernel, math::Fused>(input, result);
-    }
-    if constexpr (std::same_as<T, float>)
-        _mm_storeu_ps(values + i, _mm256_cvtpd_ps(result.v));
-    else
-        _mm256_storeu_pd(values + i, result.v);
-    if (retry) {
-        // The final group overwrites any overlapping lanes. Defer
-        // their repairs so an expensive input is never refined twice.
-        const auto remaining = x.size() - i - 4;
-        if (remaining && remaining < 4) retry &= (1u << remaining) - 1;
-        while (retry) {
-            const auto j = i + std::countr_zero(retry);
-            values[j] = fallback(x[j]);
-            retry &= retry - 1;
+        const auto x = load_group<false>(a, i);
+        D4 result = 0.;
+        unsigned retry;
+        if constexpr (Kernel == Op::log) retry = grid_log<Kernel, Ops>(x, result, a.data() + i);
+        else if constexpr (Kernel == Op::acos) retry = fused_acos<Ops>(x, result);
+        else {
+            static_assert(Kernel == Op::atan);
+            retry = grid_atan<Ops>(x, result);
         }
+        if constexpr (std::same_as<T, float>) {
+            _mm_storeu_ps(out, _mm256_cvtpd_ps(result.v));
+        } else {
+            _mm256_storeu_pd(out, result.v);
+        }
+        return retry;
     }
 }
 
-// For 4..32 inputs avoid the general operation switch. Build the result
-// on the stack and copy it into its owning buffer in one initialization.
+// The final group can overlap the previous one. A single mask indexed
+// by input position prevents duplicate scalar repairs in the overlap.
+template<Real T>
+RADIX_COLD void repair(VectorView<T> x, T* out, unsigned retry, Unary<T> fallback) noexcept {
+    while (retry) {
+        const auto j = std::countr_zero(retry);
+        out[j] = fallback(x[j]);
+        retry &= retry - 1;
+    }
+}
+
+template<Op Kernel, Real T>
+Buffer<T> short_tail(VectorView<T> x, Unary<T> fallback) {
+    static_assert(short_limit <= 32);
+    T values[short_limit];
+    unsigned retry = 0;
+    const auto last = x.size() - 4;
+    for (std::size_t i = 0; i < last; i += 4)
+        retry |= math_group<Kernel>(x, i, values + i) << i;
+    retry |= math_group<Kernel>(x, last, values + last) << last;
+    Buffer<T> out(VectorView<T>(values, x.size()));
+    if (retry) repair(x, out.data(), retry, fallback);
+    return out;
+}
+
+// For one or two groups there is no loop or intermediate repair branch.
 template<Op Kernel, Real T>
 Buffer<T> short_unary(VectorView<T> x, Unary<T> fallback) {
-    T values[short_limit];
-    short_group<Kernel>(x, 0, values, fallback);
-    if (x.size() == 4) return Buffer<T>(VectorView<T>(values, 4));
+    if (x.size() > 8) return short_tail<Kernel>(x, fallback);
+    T first[4], end[4];
+    unsigned retry = math_group<Kernel>(x, 0, first);
     const auto last = x.size() - 4;
-    for (std::size_t i = 4; i < last; i += 4) short_group<Kernel>(x, i, values, fallback);
-    short_group<Kernel>(x, last, values, fallback);
-    return Buffer<T>(VectorView<T>(values, x.size()));
+    if (last) retry |= math_group<Kernel>(x, last, end) << last;
+    Buffer<T> out(x.size());
+    std::copy_n(first, 4, out.data());
+    if (last) std::copy_n(end, 4, out.data() + last);
+    if (retry) repair(x, out.data(), retry, fallback);
+    return out;
 }
 
 template Buffer<float> short_unary<Op::log>(VectorView<float>, Unary<float>);

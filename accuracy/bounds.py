@@ -1,10 +1,10 @@
-"""Analytic error budgets for the binary64 kernels (docs/rounding-bounds.md).
+"""Analytic error budgets for the floating-point kernels (docs/rounding-bounds.md).
 
 MPFR encloses the transcendental constants. All subsequent inequalities use
 exact rationals. No point sampling or native execution enters these bounds.
 """
 
-from math import factorial
+from math import comb, factorial
 from pathlib import Path
 import re
 
@@ -486,6 +486,51 @@ def atan_grid_bound(backend):
     return error, constant(kernel, "atan_grid_guard")
 
 
+def acos_grid_bound(backend):
+    """Enclose the remainder of asin(sqrt(z))/sqrt(z) after z^2."""
+    kernel = (backend / "avx2_math.hpp").read_text(encoding="utf-8")
+    body = kernel.split("unsigned fused_acos(", 1)[1].split("\n}", 1)[0]
+    coeffs = [Q(int(a), int(b)) for a, b in re.findall(r"(\d+)\./(\d+)", body)]
+    require(coeffs == [Q(1, 6), Q(3, 40), Q(3, 40)], "acos leading coefficients")
+    tails = [Q(float(c-Q(float(c)))) for c in coeffs[:2]]
+    require(words(body) == tails, "acos coefficient tails")
+    coeff = array((backend / "minimax.hpp").read_text(encoding="utf-8"), "asin_tail")
+    require(len(coeff) == 16, "acos polynomial length")
+    # Compare with a longer Taylor expansion using Bernstein coefficients
+    # on 0 <= 4z <= 1. All omitted Taylor coefficients are at most one.
+    degree = 38
+    diff = []
+    for i in range(degree+1):
+        k = i+3
+        c = Q(comb(2*k, k), 4**k * (2*k+1))
+        diff.append((c-(coeff[i] if i < len(coeff) else 0))/4**i)
+    bernstein = [sum(c*Q(comb(i, k), comb(degree, k)) for k, c in enumerate(diff[:i+1]))
+                 for i in range(degree+1)]
+    approximation = max(map(abs, bernstein)) + Q(1, 3*4**degree)
+    # The term z^(i+3) sees the error in z at most i+3 times. Include
+    # powers, the Estrin tree, signed argument and final low-word FMAs.
+    evaluation = sum(abs(c)*gamma(2*i+16)/4**i for i, c in enumerate(coeff))
+    floor = constant(kernel, "acos_grid_floor")
+    require(floor > 0, "acos error floor")
+    return max(approximation+evaluation, 256*U**2/floor), constant(kernel, "acos_grid_guard")
+
+
+def float_log_bounds(backend, radius, direct):
+    """The reduction is exact for normal binary32 inputs. See fused_bounds."""
+    kernel = (backend / "avx2_math.hpp").read_text(encoding="utf-8")
+    body = kernel.split("unsigned float_log_series(", 1)[1].split("\n}", 1)[0]
+    coeffs = [Q(int(a), int(b)) for a, b in re.findall(r"(-?\d+)\./(\d+)", body)]
+    require(coeffs == [Q(1, 3), -HALF, Q(1, 5), Q(-1, 4)], "float log polynomial")
+    # |r| <= 4|base+r|, and the remaining terms perturb the sum by
+    # less than 1/2. Allow for binary64 rounding before narrowing.
+    error = 8*(gamma(16)/(1-radius) + radius**5/(6*(1-radius))) + gamma(4)
+    # For d=x-1 the input to the series is exact and no table terms
+    # are present. |log(1+d)| >= |d|/2 throughout the direct interval.
+    direct_error = 2*(gamma(16)/(1-direct) + direct**5/(6*(1-direct))) + gamma(4)
+    guard = constant(kernel, "float_log_guard")
+    return {"float_log": (error, guard), "float_log_direct": (direct_error, guard)}
+
+
 def fused_bounds(src=SRC):
     """Bounds for the FMA endpoint test. See docs/fused-rounding.md."""
     backend = src / "backend"
@@ -524,6 +569,7 @@ def fused_bounds(src=SRC):
                     require(k*l+t == 0 and (k, j) in ((0, 1024), (-1, 512)), "exact unit")
                     continue
                 require(abs(base) >= abs(r), f"FMA FastTwoSum {i}")
+                require(abs(r) <= 4*abs(base+r), f"float log cancellation {i}")
                 require(Q(abs(k)+1, 2**41) < floor*abs(base+r)/2, f"FMA table correction {i}")
 
     # Bound the z coefficient, where z is the squared log remainder.
@@ -567,7 +613,9 @@ def fused_bounds(src=SRC):
     linear = 2*(8*U + slope*(gamma(6) + 2*gamma(18)*large
                              + large**5/(factorial(5)*(1-large))))
     pow_guard = constant(kernel, "pow_guard")
-    checks = {"grid_atan": atan_grid_bound(backend),
+    checks = {"grid_acos": acos_grid_bound(backend),
+              **float_log_bounds(backend, radius, direct),
+              "grid_atan": atan_grid_bound(backend),
               "grid_log": (log_error, constant(kernel, "log_guard")),
               "grid_direct": (direct_error, constant(kernel, "direct_guard")),
               "grid_exp": (fixed, constant(kernel, "exp_guard")),

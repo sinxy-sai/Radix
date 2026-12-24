@@ -109,6 +109,32 @@ def test_log_cell_edges():
 
 
 def test_short_log():
+    # The single-precision kernel extracts ten fraction bits before widening.
+    # Exercise every cell switch, 1 on both sides, and the normal cutoff.
+    cuts = np.concatenate([1 + np.arange(1024)/1024, [np.finfo(np.float32).tiny]])
+    x = neighbors(cuts, np.float32)
+    for arg, value in zip(x, elementary.log(x), strict=True):
+        target, _ = certified("log", [arg], 32)
+        assert same(value, target), arg
+
+    # Keep the whole group inside the direct interval, then move just
+    # one lane across either endpoint to force the table path.
+    for edge, outside in ((1 - 2.**-8, 0.), (1 + 2.**-8, 2.)):
+        edge = np.float32(edge)
+        x = np.array([1., edge, 1. + 2.**-23, 1. - 2.**-23, np.nextafter(edge, np.float32(outside))],
+                     dtype=np.float32)
+        for arg, value in zip(x, elementary.log(x), strict=True):
+            target, _ = certified("log", [arg], 32)
+            assert same(value, target), arg
+
+    # These logs straddle binary32 rounding midpoints at the guard scale.
+    # Three inputs appear in both register groups of the five-element call.
+    hard = np.array([0x3f7ffffe, 0x3f800006, 0x3fc0df69, 0x41825125, 0x0080300f],
+                    dtype=np.uint32).view(np.float32)
+    for arg, value in zip(hard, elementary.log(hard), strict=True):
+        target, _ = certified("log", [arg], 32)
+        assert same(value, target), arg
+
     # Partial final groups overlap earlier ones. Exercise direct, mixed
     # and exceptional groups, including the last element.
     near = [math.nextafter(1., 0.), 1., math.nextafter(1., 2.), 1. + 2.**-8]
@@ -169,7 +195,8 @@ def test_power_lane_repair():
     # must survive partial scalar repair, including in a short final group.
     for name, difficult in (("expm1", [-0., 2.**-52, -37., 709.75]),
                             ("exp", [2.**-53, -745., -700., 700., 709.78, math.inf, -math.inf, math.nan]),
-                            ("log1p", [-0., -2.**-52, 2.**-11])):
+                            ("log1p", [-0., -2.**-52, 2.**-11, .625, .2, 2.**60,
+                                       math.nextafter(-1., 0.)])):
         fn = getattr(elementary, name)
         for value in difficult:
             for lane in range(4):
@@ -217,7 +244,7 @@ def test_inverse_seams():
     # 1-x loses a bit near zero. Sample all binade transitions of that
     # index, the switch to half angles and the corresponding reciprocals.
     cells = np.concatenate([1 - (1 - np.arange(64)/128)/2**k for k in range(4)])
-    ends = [2.**-55, 2.**-27, .5, 15/16, 1.]
+    ends = [0., 2.**-537, 2.**-55, 2.**-27, .5, 15/16, math.nextafter(1., 0.), 1.]
     axes = neighbors(np.concatenate([cells, ends]), np.float64)
     ratios = np.arange(1, 129)/128
     slopes = neighbors(np.concatenate([ratios, 1/ratios, [2.**-27, 2.**55]]), np.float64)
