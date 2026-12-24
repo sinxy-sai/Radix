@@ -14,9 +14,8 @@ namespace {
 
 // Chunk boundaries and merge order are independent of the worker count.
 template<Real T, class Fn>
-auto reduce(VectorView<T> x, const Fn& block) {
+RADIX_COLD auto parallel_reduce(VectorView<T> x, const Fn& block) {
     constexpr std::size_t grain = 32768;
-    if (x.size() < 2 * grain) return block(x, 0);
     const auto chunks = std::min<std::size_t>(64, x.size() / grain);
     using Partial = decltype(block(x, 0));
     std::array<Partial, 64> partials;
@@ -29,6 +28,13 @@ auto reduce(VectorView<T> x, const Fn& block) {
     Partial result;
     for (std::size_t i = 0; i < chunks; ++i) result.merge(partials[i]);
     return result;
+}
+
+template<Real T, class Fn>
+RADIX_KERNEL_INLINE auto reduce(VectorView<T> x, const Fn& block) {
+    // Keep the partial-sum scratch and worker setup off the short-call frame.
+    if (x.size() < 65536) return block(x, 0);
+    return parallel_reduce(x, block);
 }
 
 #ifdef RADIX_HAS_FMA
@@ -72,9 +78,10 @@ T scalar_norm(VectorView<T> x) noexcept {
 
 template<Real T>
 T sum(VectorView<T> x) {
+    if (x.size() < 2) return x.empty() ? T{0} : T{0} + x[0];
     const auto result = reduce(x, [](VectorView<T> chunk, std::size_t) {
 #ifdef RADIX_HAS_FMA
-        if (chunk.size() >= 16 && backend::fma_enabled()) return detail::simd::sum(chunk);
+        if (chunk.size() >= 4 && backend::fma_enabled()) return detail::simd::sum(chunk);
 #endif
         detail::Accumulator<T> partial;
         for (T v : chunk) partial.add(v);
@@ -86,10 +93,15 @@ T sum(VectorView<T> x) {
 template<Real T>
 T dot(VectorView<T> a, VectorView<T> b) {
     if (a.size() != b.size()) throw ShapeError("dot requires equal vector lengths");
+    if (a.empty()) return T{0};
+    if (a.size() == 1) {
+        const T p = a[0] * b[0];
+        return a[0] == 0 || b[0] == 0 ? T{0} + p : p;
+    }
     const auto result = reduce(a, [&](VectorView<T> chunk, std::size_t first) {
         const auto y = b.subspan(first, chunk.size());
 #ifdef RADIX_HAS_FMA
-        if (chunk.size() >= 16 && backend::fma_enabled()) return detail::simd::dot(chunk, y);
+        if (chunk.size() >= 4 && backend::fma_enabled()) return detail::simd::dot(chunk, y);
 #endif
         detail::Accumulator<T> partial;
         for (std::size_t i = 0; i < chunk.size(); ++i) partial.product(chunk[i], y[i]);
@@ -100,8 +112,9 @@ T dot(VectorView<T> a, VectorView<T> b) {
 
 template<Real T>
 T norm(VectorView<T> x) noexcept {
+    if (x.size() < 2) return x.empty() ? T{0} : std::abs(x[0]);
 #ifdef RADIX_HAS_FMA
-    if (x.size() >= 16 && backend::fma_enabled()) {
+    if (x.size() >= 4 && backend::fma_enabled()) {
         try {
             if constexpr (std::same_as<T, float>) {
                 // Even a size_t-sized sum of binary32 squares fits in binary64.
@@ -117,13 +130,20 @@ T norm(VectorView<T> x) noexcept {
                     const auto largest = detail::simd::maximum(chunk);
                     if (!std::isfinite(largest)) block.special = true;
                     else if (largest != 0) {
-                        block.exponent = std::clamp(std::ilogb(largest), -1022, 1022);
-                        block.total = detail::simd::squares(chunk, std::scalbn(1., -block.exponent));
+                        if (largest >= 0x1p-400 && largest <= 0x1p400) {
+                            block.exponent = 0;
+                            block.total = detail::simd::squares(chunk, 1.);
+                        } else {
+                            block.exponent = std::clamp(std::ilogb(largest), -1022, 1022);
+                            block.total = detail::simd::squares(chunk, std::scalbn(1., -block.exponent));
+                        }
                     }
                     return block;
                 });
-                if (!result.special)
-                    return std::scalbn(elementary::sqrt(result.total.approximate()), result.exponent);
+                if (!result.special) {
+                    const auto root = elementary::sqrt(result.total.approximate());
+                    return result.exponent == 0 ? root : std::scalbn(root, result.exponent);
+                }
             }
         } catch (const std::bad_alloc&) {
             // The nonthrowing norm remains usable without worker storage.

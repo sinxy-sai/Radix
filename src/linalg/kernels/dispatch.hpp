@@ -16,6 +16,9 @@ template<Real T> Accumulator<T> dot(VectorView<T> x, VectorView<T> y) noexcept;
 template<Real T> double maximum(VectorView<T> x) noexcept;
 template<Real T> Accumulator<double> squares(VectorView<T> x, double factor) noexcept;
 
+template<Real T>
+bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result);
+
 // False requests scalar evaluation of this tile (unsafe product exponents).
 template<Real T>
 bool tile(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result, std::size_t row,

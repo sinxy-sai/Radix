@@ -1,12 +1,19 @@
 #include <radix/linalg.hpp>
 #include <radix/core/backend.hpp>
 #include "kernels/dispatch.hpp"
+#include "backend/dispatch.hpp"
 #include "parallel.hpp"
 
 #include <algorithm>
 #include <array>
 
 namespace radix::linalg {
+
+const char* gemm_backend() noexcept {
+    if (backend::avx512_enabled()) return "avx512";
+    return backend::fma_enabled() ? "avx2_fma" : "scalar";
+}
+
 namespace {
 
 template<Real T>
@@ -49,6 +56,10 @@ Matrix<T> matmul(MatrixView<T> a, MatrixView<T> b) {
     if (a.cols() != b.rows()) throw ShapeError("matmul requires a.cols == b.rows");
     Matrix<T> result(a.rows(), b.cols());
     if (!a.rows() || !b.cols() || !a.cols()) return result;
+#ifdef RADIX_HAS_FMA
+    if (a.rows() >= 4 && b.cols() >= 4 && a.cols() >= 4 && backend::fma_enabled() &&
+        detail::simd::gemm(a, b, result)) return result;
+#endif
     constexpr auto height = detail::rows_per_tile, width = detail::cols_per_tile;
     const auto row_tiles = (a.rows() + height - 1) / height;
     const auto col_tiles = (b.cols() + width - 1) / width;

@@ -99,7 +99,7 @@ struct FloatProducts {
 template<bool Dot>
 Accumulator<float> float_vector(VectorView<float> a, VectorView<float> b) noexcept {
     FloatProducts s[4]{};
-    const auto end = a.size() / 16 * 16;
+    auto end = a.size() / 16 * 16;
     for (std::size_t i = 0; i < end; i += 16) {
         for (std::size_t j = 0; j < 4; ++j) {
             const auto offset = i + 4 * j;
@@ -107,11 +107,13 @@ Accumulator<float> float_vector(VectorView<float> a, VectorView<float> b) noexce
                             Dot ? load(b.data() + offset) : _mm256_set1_pd(1.));
         }
     }
+    for (; end + 4 <= a.size(); end += 4)
+        s[0].accumulate(load(a.data() + end), Dot ? load(b.data() + end) : _mm256_set1_pd(1.));
     const auto h = _mm256_add_pd(_mm256_add_pd(s[0].hi, s[1].hi), _mm256_add_pd(s[2].hi, s[3].hi));
     const auto scale = _mm256_add_pd(_mm256_add_pd(s[0].absolute, s[1].absolute),
                                      _mm256_add_pd(s[2].absolute, s[3].absolute));
     auto result = Accumulator<float>::bounded(horizontal(h), 0.,
-                     horizontal(scale) * (double(end / 16 + 4) * 0x1p-51));
+                     horizontal(scale) * (double(end / 16 + 7) * 0x1p-51));
     for (auto i = end; i < a.size(); ++i) {
         if constexpr (Dot) result.product(a[i], b[i]);
         else result.add(a[i]);
@@ -166,10 +168,14 @@ auto reduce(VectorView<T> x, VectorView<T> y, double factor) noexcept {
             }
         }
     };
-    const auto end = x.size() / 8 * 8;
+    auto end = x.size() / 8 * 8;
     for (std::size_t i = 0; i < end; i += 8) {
         step(first, i);
         step(second, i + 4);
+    }
+    if (end + 4 <= x.size()) {
+        step(first, end);
+        end += 4;
     }
     if constexpr (Op == Operation::dot && NumericTraits<T>::needs_product_residual) {
         if (_mm256_movemask_pd(tiny)) {
@@ -178,7 +184,7 @@ auto reduce(VectorView<T> x, VectorView<T> y, double factor) noexcept {
             return result;
         }
     }
-    first.fold(second);
+    if (end >= 8) first.fold(second);
     first.fold(first.permuted<0x4e>());
     first.fold(first.permuted<0xb1>());
     result = Accumulator<Result>::bounded(low(first.hi), low(first.lo),

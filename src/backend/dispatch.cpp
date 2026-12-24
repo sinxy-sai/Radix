@@ -37,6 +37,30 @@ bool avx2_enabled() noexcept {
     return result;
 }
 
+bool avx512_enabled() noexcept {
+#ifdef RADIX_HAS_AVX512
+    static const bool available512 = [] {
+        if (!fma_enabled()) return false;
+        const char* disable = std::getenv("RADIX_DISABLE_AVX512");
+        if (disable && std::string_view(disable) == "1") return false;
+#if defined(_MSC_VER)
+        // XMM/YMM, opmask, high ZMM and ZMM16-31 must be saved by the OS.
+        if ((_xgetbv(0) & 0xe6) != 0xe6) return false;
+        int regs[4];
+        __cpuidex(regs, 7, 0);
+        // MSVC /arch:AVX512 permits F, DQ, CD, BW and VL.
+        constexpr unsigned required = 0xd0030000u;
+        return (static_cast<unsigned>(regs[1]) & required) == required;
+#else
+        return __builtin_cpu_supports("avx512f") != 0;
+#endif
+    }();
+    return available512;
+#else
+    return false;
+#endif
+}
+
 const char* name() noexcept { return avx2_enabled() ? "avx2" : "scalar"; }
 
 bool fma_enabled() noexcept {

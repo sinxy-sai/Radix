@@ -104,20 +104,26 @@ def compare(args):
     targets, info = configure_blas(args)
     numpy_ops = dict(sum=np.sum, dot=np.dot, norm=np.linalg.norm, matvec=np.matmul, matmul=np.matmul)
     report = dict(radix=radix.__version__, numpy=np.__version__, backend=radix.core.backend,
+                  baseline="dev2", candidate="dev3", gemm=radix.linalg.gemm_backend(),
                   fma=radix.core.fma_enabled, platform=platform.platform(), threads=args.threads,
-                  seed=args.seed, repeats=args.repeats, blas=info, results=[])
+                  seed=args.seed, repeats=args.repeats, batch_ms=args.batch_ms, blas=info, results=[])
     order = random.Random(args.seed)
     sizes = [(op, n) for op in OPS[:3] for n in (4096, 1048576)]
     sizes += [("matvec", n) for n in (64, 1024)]
     sizes += [("matmul", n) for n in (64, 256, 512)]
+    if args.large:
+        sizes = [("matmul", 1024)]
+    if args.short:
+        sizes = [(op, n) for op in OPS[:3] for n in (4, 8, 16, 32, 64)]
+        sizes += [(op, n) for op in OPS[3:] for n in (4, 8, 16, 32)]
     if args.quick:
         sizes = [(op, 4096 if op in OPS[:3] else 64) for op in OPS]
     for dtype, prefix in [(np.float32, "s"), (np.float64, "d")]:
         for op, n in sizes:
             a, b, out = inputs(np, op, n, dtype, args.seed)
             data = (a,) if op in ("sum", "norm") else (a, b)
-            runners = dict(dev1=native_time(previous, op, n, a, b, out),
-                           dev2=native_time(current, op, n, a, b, out),
+            runners = dict(dev2=native_time(previous, op, n, a, b, out),
+                           dev3=native_time(current, op, n, a, b, out),
                            python=python_time(getattr(radix.linalg, op), data),
                            numpy=python_time(numpy_ops[op], data))
             if op in BLAS:
@@ -127,14 +133,14 @@ def compare(args):
 
             # Untimed full-output check. BLAS and NumPy use different precision policies.
             values = {name: np.asarray(fn(0), dtype=dtype) for name, fn in runners.items()}
-            reference = values["dev1"]
+            reference = values["dev2"]
             deviations = {}
             for name, v in values.items():
                 if v.shape != out.shape or not np.all(np.isfinite(v)):
                     raise ArithmeticError((name, op, n, v.shape))
                 diff = float(np.max(np.abs(v.astype(float) - reference.astype(float))))
                 deviations[name] = diff
-                if name in ("dev2", "python"):
+                if name in ("dev3", "python"):
                     np.testing.assert_array_max_ulp(v, reference, maxulp=int(op == "norm"))
                 elif diff > (1e-4 if prefix == "s" else 1e-11) * max(1., float(np.max(np.abs(reference)))):
                     raise ArithmeticError((name, op, n, diff))
@@ -167,7 +173,10 @@ def main():
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--repeats", type=int, default=9)
     parser.add_argument("--batch-ms", type=float, default=4.)
-    parser.add_argument("--quick", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--quick", action="store_true")
+    mode.add_argument("--short", action="store_true", help="short vectors and small matrices")
+    mode.add_argument("--large", action="store_true", help="1024 by 1024 GEMM only")
     args = parser.parse_args()
     if not 1 <= args.threads <= 32 or args.repeats < 1 or args.batch_ms <= 0:
         parser.error("invalid threads, repeats or batch duration")

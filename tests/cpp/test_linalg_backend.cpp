@@ -6,6 +6,7 @@
 #include <cmath>
 #include <future>
 #include <limits>
+#include <string_view>
 #include <vector>
 
 namespace la = radix::linalg;
@@ -15,7 +16,7 @@ void reductions() {
     const T tiny = std::numeric_limits<T>::denorm_min();
     const T huge = std::numeric_limits<T>::max();
     std::vector<T> a(131076), b(a.size(), T{1});
-    for (auto n : {15, 16, 17, 23, 24, 25, 65535, 65536, 65537, 131075}) {
+    for (auto n : {4, 5, 7, 8, 9, 12, 15, 16, 17, 23, 24, 25, 65535, 65536, 65537, 131075}) {
         std::fill(a.begin(), a.end(), T{0});
         radix::VectorView<T> x(a.data() + 1, n), y(b.data(), n);
         a[1] = huge;
@@ -42,7 +43,7 @@ void reductions() {
 
 template<class T>
 void matrices() {
-    constexpr std::size_t m = 35, k = 257, n = 39;
+    constexpr std::size_t m = 35, k = 257, n = 67;
     std::vector<T> x(m * (k + 3), T{99}), y(k * (n + 1), T{99});
     const radix::MatrixView<T> a(x, m, k, k + 3), b(y, k, n, n + 1);
     for (std::size_t i = 0; i < m; ++i)
@@ -76,8 +77,10 @@ void matrices() {
     for (auto& job : jobs) job.get();
 }
 
-int main(int argc, char**) {
-    if (argc > 1) check(la::thread_limit() == 1, "thread limit");
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "serial") check(la::thread_limit() == 1, "thread limit");
+    if (argc > 1 && std::string_view(argv[1]) == "avx2")
+        check(std::string_view(la::gemm_backend()) != "avx512", "AVX-512 mask");
     reductions<float>();
     reductions<double>();
     matrices<float>();

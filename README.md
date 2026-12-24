@@ -18,7 +18,7 @@
 Radix 用同一套 C++ 内核计算标量和数组。你可以直接链接原生库，也可以在 Python 中传入数值、列表或 NumPy 数组。原生库只依赖 C++ 标准库。
 
 - **浮点运算**　26 个实数函数支持 `float32` 和 `float64`。其中 15 个双精度初等函数采用自适应舍入，在结果接近舍入中点时按需提高计算精度。
-- **线性代数**　开发版 `0.5.0.dev2` 为[向量归约与矩阵乘法](docs/linalg.md)加入 SIMD、矩阵打包与多线程调度。[查看与 dev1、NumPy 和 BLAS 的对比](docs/linalg-performance.md)。
+- **线性代数**　开发版 `0.5.0.dev3` 为[矩阵乘法](docs/linalg.md)加入 AVX2 和 AVX-512 寄存器微内核，改进了短向量归约和多线程调度。[查看与 dev2、NumPy 和 BLAS 的对比](docs/gemm-performance.md)。
 - **数组计算**　逐元素 Python 接口支持 NumPy 广播。在支持 AVX2 和 FMA3 的 x86-64 处理器上，Radix 会自动选择对应内核。其他平台使用标量实现。
 - **整数与定点数**　`BigInt` 提供任意精度整数运算，`FixedPoint` 用 32 位有符号整数表示二进制定点数。
 
@@ -134,7 +134,7 @@ int main() {
 
 | 模块 | 用途 | 接口 |
 | --- | --- | --- |
-| `linalg` | 查询单次运算的线程数上限 | `thread_limit` |
+| `linalg` | 查询线程数上限和可用的矩阵乘法内核 | `thread_limit`、`gemm_backend` |
 | `core` | 对齐数组、数值特征与常量 | `zeros`、`finfo`、`constants` |
 | `arithmetic` | 整数与定点数 | `BigInt`、`FixedPoint` |
 | `arithmetic` | 四则运算与余数 | `add`、`subtract`、`multiply`、`divide`、`fmod` |
@@ -150,7 +150,7 @@ int main() {
 
 启用自适应舍入的初等函数先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
-**0.5.0.dev2** 默认给大型线性代数运算分配至多 8 个参与线程。可在进程启动前设置 `RADIX_NUM_THREADS=1` 以使用单线程。AVX2 与 FMA3 均可用时，矩阵乘法按 16×16 的输出块计算并沿内维打包。独立 CMake 工程请重新安装本版本的配置文件和静态库。
+**0.5.0.dev3** 默认给大型线性代数运算分配至多 8 个参与线程。可在进程启动前设置 `RADIX_NUM_THREADS=1` 以使用单线程。`radix.linalg.gemm_backend()` 返回可用的矩阵乘法内核。支持 AVX-512 时优先使用宽寄存器，其他机器可使用 AVX2 与 FMA3 或标量实现。独立 CMake 工程请重新安装本版本的配置文件和静态库。
 
 **0.4.0** 将 CPU 特性检测与各模块的专用内核分开。基础算术和初等函数仍共享同一套存储、广播和数组遍历逻辑。C++ 静态库用户升级时请重新编译并链接。
 
@@ -166,7 +166,7 @@ int main() {
 | 启动进程前禁用 | `RADIX_DISABLE_SIMD=1` | `RADIX_DISABLE_FMA=1` |
 | 配置 CMake 时禁用 | `-DRADIX_ENABLE_SIMD=OFF` | `-DRADIX_ENABLE_FMA=OFF` |
 
-关闭 SIMD 会同时关闭 FMA。单独关闭 FMA 后仍可使用 AVX2。
+关闭 SIMD 会同时关闭 FMA。单独关闭 FMA 后仍可使用 AVX2。仅禁用矩阵乘法的 AVX-512 路径时，在进程启动前设置 `RADIX_DISABLE_AVX512=1`，或在构建时设置 `-DRADIX_ENABLE_AVX512=OFF`。
 
 </details>
 

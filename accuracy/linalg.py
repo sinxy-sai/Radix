@@ -19,7 +19,7 @@ def verify(samples, seed, backend=False):
     # Products of finite doubles are integer multiples of 2^-2148 and
     # smaller than 2^2048. Even 65,537 such terms fit exactly at 4608 bits.
     for dtype, bits in [(np.float32, 32), (np.float64, 64)]:
-        rows = {op: dict(bits=bits, op=op, count=0, max_ulp=0, inexact=0) for op in linalg.__all__ if op != "thread_limit"}
+        rows = {op: dict(bits=bits, op=op, count=0, max_ulp=0, inexact=0) for op in linalg.__all__ if op not in ("thread_limit", "gemm_backend")}
         target = g.ieee(bits)
 
         def check(op, actual, reference):
@@ -79,12 +79,19 @@ def verify(samples, seed, backend=False):
                 x = np.zeros(65537, dtype=dtype)
                 x[[0, 32768, -1]] = [1, np.finfo(dtype).eps / 2, np.finfo(dtype).smallest_subnormal]
                 reductions(x, np.ones_like(x))
-                shapes += [(15, 127, 15), (16, 128, 16), (17, 129, 17), (17, 257, 19)]
+                shapes += [(4, 4, 4), (7, 15, 13), (8, 16, 16), (9, 17, 7), (15, 127, 15),
+                           (16, 128, 16), (17, 129, 17), (17, 257, 19), (33, 257, 65), (5, 1025, 9)]
 
             for height, n, width in shapes:
                 for wide in (False, True) if height == 3 else (False,):
                     a = data(height * n, wide).reshape(height, n)
                     b = data(n * width, wide).reshape(n, width)
+                    if height == 5:
+                        # Vary the scale of each output by powers of two. Tiny
+                        # cells must survive even when the global bound is large.
+                        limit = 80 if bits == 32 else 400
+                        a = np.ldexp(a, np.linspace(-limit, limit, height, dtype=int)[:, None])
+                        b = np.ldexp(b, np.linspace(-limit, limit, width, dtype=int))
                     y = linalg.matvec(a, b[:, 0])
                     c = linalg.matmul(a, b)
                     columns = list(map(vector, b.T))
@@ -95,7 +102,7 @@ def verify(samples, seed, backend=False):
         results.extend(rows.values())
     return dict(version=radix.__version__, mpfr=g.mpfr_version(), precision=4608,
                 seed=seed, samples=samples, backend=radix.core.backend, fma=radix.core.fma_enabled,
-                threads=linalg.thread_limit(), extended=backend, results=results)
+                threads=linalg.thread_limit(), gemm=linalg.gemm_backend(), extended=backend, results=results)
 
 
 def main():

@@ -7,16 +7,21 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import median
 
-PAIRS = (("dev1", "dev2"), ("numpy", "python"), ("openblas", "dev2"), ("mkl", "dev2"))
-
 
 def summarize(paths):
     groups = defaultdict(list)
     configs, cases, seeds = {}, None, defaultdict(set)
+    versions = None
     for path in paths:
         data = json.loads(path.read_text(encoding="utf8"))
         threads = data["threads"]
+        pair = data.get("baseline", "dev1"), data.get("candidate", "dev2")
+        if versions and pair != versions:
+            raise ValueError(f"mixed baselines in {path}")
+        versions = pair
         config = {k: data[k] for k in ("radix", "numpy", "platform", "backend", "fma", "repeats", "blas")}
+        config["gemm"] = data.get("gemm")
+        config["batch_ms"] = data.get("batch_ms")
         if configs.setdefault(threads, config) != config or data["seed"] in seeds[threads]:
             raise ValueError(f"unmatched environment or repeated seed in {path}")
         seeds[threads].add(data["seed"])
@@ -36,12 +41,15 @@ def summarize(paths):
         cases = seen
     if len({frozenset(v) for v in seeds.values()}) != 1:
         raise ValueError("each thread limit must use the same seeds")
+    baseline_name, candidate_name = versions
+    pairs = ((baseline_name, candidate_name), ("numpy", "python"),
+             ("openblas", candidate_name), ("mkl", candidate_name))
     for (threads, bits, op, n), runs in groups.items():
         record = dict(threads=threads, bits=bits, op=op, n=n, seeds=len(runs))
-        for name in ("dev1", "dev2", "python", "numpy", "openblas", "mkl"):
+        for name in (baseline_name, candidate_name, "python", "numpy", "openblas", "mkl"):
             if name in runs[0]:
                 record[name + "_us"] = median(r[name] for r in runs) / 1000
-        for baseline, candidate in PAIRS:
+        for baseline, candidate in pairs:
             if baseline in runs[0]:
                 record["vs_" + baseline] = median(r[baseline] / r[candidate] for r in runs)
         yield record

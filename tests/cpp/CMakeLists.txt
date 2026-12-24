@@ -28,7 +28,9 @@ add_test(NAME radix.linalg_portable COMMAND test_linalg_backend)
 set_tests_properties(radix.linalg_parallel PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=4")
 set_tests_properties(radix.linalg_serial PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=1")
 set_tests_properties(radix.linalg_portable PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=3;RADIX_DISABLE_SIMD=1")
-set_tests_properties(radix.linalg_parallel radix.linalg_serial radix.linalg_portable
+add_test(NAME radix.linalg_avx2 COMMAND test_linalg_backend avx2)
+set_tests_properties(radix.linalg_avx2 PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=4;RADIX_DISABLE_AVX512=1")
+set_tests_properties(radix.linalg_parallel radix.linalg_serial radix.linalg_portable radix.linalg_avx2
     PROPERTIES LABELS "linalg;backend;concurrency" TIMEOUT 60)
 
 add_executable(test_dispatch test_dispatch.cpp)

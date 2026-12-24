@@ -8,7 +8,10 @@ from radix import core, linalg as la
 
 
 def test_vectors():
-    assert set(la.__all__) == {"sum", "dot", "norm", "matvec", "matmul", "thread_limit"}
+    assert set(la.__all__) == {"sum", "dot", "norm", "matvec", "matmul", "thread_limit", "gemm_backend"}
+    assert la.gemm_backend() in ("avx512", "avx2_fma", "scalar")
+    if not core.fma_enabled:
+        assert la.gemm_backend() == "scalar"
     assert 1 <= la.thread_limit() <= 32
     assert la.sum([]) == la.dot([], []) == la.norm([]) == 0.0
     assert la.sum([1e16, 1, -1e16]) == 1.0
@@ -136,6 +139,43 @@ def test_packed_rounding_and_specials(dtype):
     assert np.all(c[:, 16] == 1 + float(info.eps))
     assert np.all(np.isneginf(c[:, 17]))
     assert np.all(np.isnan(c[:, 18]))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("m,k,n", [(4, 4, 4), (7, 16, 13), (9, 17, 18), (33, 257, 65)])
+def test_panel_midpoint_and_reuse(dtype, m, k, n):
+    info = np.finfo(dtype)
+    a = np.zeros((m, k), dtype=dtype)
+    b = np.ones((k, n), dtype=dtype)
+    # Exact tie and both sides of it in the final depth panel.
+    a[:, [0, 1, -1]] = [1, info.eps / 2, info.smallest_subnormal]
+    b[-1, 0::3], b[-1, 1::3] = 0, -1
+    held = la.matmul(a, b)
+    expected = np.ones_like(held)
+    expected[:, 2::3] += info.eps
+    np.testing.assert_array_equal(held, expected)
+    a.fill(0)
+    np.testing.assert_array_equal(la.matmul(a, b), 0)
+    a[:, -1] = -info.smallest_subnormal
+    b[-1, :] = 0.5
+    z = la.matmul(a, b)
+    assert np.all(z == 0) and np.signbit(z).all()
+    b[0, -1] = np.inf
+    assert np.isnan(la.matmul(a, b)[:, -1]).all()
+    np.testing.assert_array_equal(held, expected)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("k", [8192, 8193])
+def test_maximum_packed_depth(dtype, k):
+    a = np.ones((4, k), dtype=dtype)
+    b = np.ones((k, 5), dtype=dtype)
+    a[0, 1::2] = -1
+    b[-1, 0] = 2
+    expected = np.full((4, 5), k, dtype=dtype)
+    expected[0] = k % 2
+    expected[:, 0] += a[:, -1]
+    np.testing.assert_array_equal(la.matmul(a, b), expected)
 
 
 def test_parallel_calls_with_live_outputs():

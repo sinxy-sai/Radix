@@ -41,6 +41,7 @@ void register_type(py::module_& m) {
 }  // namespace
 
 void bind_linalg(py::module_ m) {
+    m.def("gemm_backend", &radix::linalg::gemm_backend);
     m.def("thread_limit", &radix::linalg::thread_limit);
     register_type<float>(m);
     register_type<double>(m);

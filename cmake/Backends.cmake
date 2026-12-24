@@ -28,6 +28,28 @@ if(RADIX_ENABLE_SIMD AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X8
     endif()
 endif()
 
+function(radix_register_avx512 module source)
+    if(NOT RADIX_ENABLE_AVX512 OR NOT radix_fma_flags)
+        return()
+    endif()
+    if(MSVC)
+        set(flag "/arch:AVX512")
+    else()
+        set(flag "-mavx512f")
+    endif()
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag("${flag}" RADIX_HAS_AVX512_FLAG)
+    if(RADIX_HAS_AVX512_FLAG)
+        target_compile_definitions(radix_${module} PRIVATE RADIX_HAS_AVX512)
+        target_compile_definitions(radix_core PRIVATE RADIX_HAS_AVX512)
+        target_sources(radix_${module} PRIVATE "${source}")
+        if(NOT MSVC)
+            list(APPEND flag ${radix_fma_flags})
+        endif()
+        set_source_files_properties("${source}" PROPERTIES COMPILE_OPTIONS "${flag}")
+    endif()
+endfunction()
+
 # CPU detection always runs on the baseline ISA. Only the module's kernel
 # translation units may contain instructions that require the feature check.
 function(radix_register_kernels module)

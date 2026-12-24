@@ -6,7 +6,12 @@ from numpy.typing import ArrayLike
 from ._arrays import RealArray, _buffer, _read, _single
 from ._core import linalg as _native
 
-__all__ = ["sum", "dot", "norm", "matvec", "matmul", "thread_limit"]
+__all__ = ["sum", "dot", "norm", "matvec", "matmul", "thread_limit", "gemm_backend"]
+
+
+def gemm_backend() -> str:
+    """Best available GEMM kernel. Small or exceptional inputs may use a fallback."""
+    return _native.gemm_backend()
 
 
 def thread_limit() -> int:
