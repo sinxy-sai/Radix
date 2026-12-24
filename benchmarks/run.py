@@ -14,7 +14,7 @@ from functools import partial
 import numpy as np
 
 import radix
-from radix import arithmetic, core, elementary
+from radix import arithmetic, core, elementary, linalg
 
 
 def python_cases(dtype):
@@ -55,6 +55,13 @@ def python_cases(dtype):
         values = [x[0] if dtype == np.float32 else float(x[0]) for x in args]
         yield name, 1, partial(fn, *values)
         yield name + "_array", n, partial(fn, *args)
+    side = 64
+    left, right = a.reshape(side, side), b.reshape(side, side)
+    yield "sum", n, partial(linalg.sum, b)
+    yield "dot", n, partial(linalg.dot, a, b)
+    yield "norm", n, partial(linalg.norm, b)
+    yield "matvec", side, partial(linalg.matvec, left, b[:side])
+    yield "matmul", side, partial(linalg.matmul, left, right)
 
 
 def measure(fn, quick):

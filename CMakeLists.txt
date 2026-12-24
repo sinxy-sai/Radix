@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
-project(Radix VERSION 0.4.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}")
+project(Radix VERSION 0.5.0 LANGUAGES CXX)
+set(RADIX_VERSION "${PROJECT_VERSION}.dev1")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
@@ -54,9 +54,12 @@ else()
     target_sources(radix_elementary PRIVATE src/elementary/native.cpp)
 endif()
 
+radix_module(linalg src/linalg/vector.cpp src/linalg/matrix.cpp)
+target_link_libraries(radix_linalg PRIVATE radix::elementary radix::arithmetic)
+
 add_library(radix INTERFACE)
 add_library(radix::radix ALIAS radix)
-target_link_libraries(radix INTERFACE radix::arithmetic radix::elementary)
+target_link_libraries(radix INTERFACE radix::arithmetic radix::elementary radix::linalg)
 
 if(SKBUILD OR RADIX_BUILD_PYTHON)
     if(SKBUILD AND NOT PROJECT_VERSION VERSION_EQUAL SKBUILD_PROJECT_VERSION)
@@ -65,7 +68,8 @@ if(SKBUILD OR RADIX_BUILD_PYTHON)
     find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
     find_package(pybind11 CONFIG REQUIRED)
     pybind11_add_module(_core NO_EXTRAS bindings/python/module.cpp bindings/python/core.cpp
-        bindings/python/arithmetic.cpp bindings/python/numbers.cpp bindings/python/elementary.cpp)
+        bindings/python/arithmetic.cpp bindings/python/numbers.cpp bindings/python/elementary.cpp
+        bindings/python/linalg.cpp)
     target_link_libraries(_core PRIVATE radix::radix)
     target_compile_definitions(_core PRIVATE RADIX_VERSION="${RADIX_VERSION}")
     install(TARGETS _core LIBRARY DESTINATION radix RUNTIME DESTINATION radix)
@@ -81,7 +85,7 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND NOT SKBUILD)
     include(CMakePackageConfigHelpers)
     write_basic_package_version_file(RadixConfigVersion.cmake COMPATIBILITY SameMinorVersion)
-    install(TARGETS radix radix_core radix_arithmetic radix_elementary
+    install(TARGETS radix radix_core radix_arithmetic radix_elementary radix_linalg
         EXPORT RadixTargets ARCHIVE DESTINATION lib)
     install(DIRECTORY include/ DESTINATION include)
     install(EXPORT RadixTargets NAMESPACE radix:: FILE RadixConfig.cmake DESTINATION lib/cmake/Radix)

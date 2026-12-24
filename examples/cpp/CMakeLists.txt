@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
 project(RadixExample LANGUAGES CXX)
-find_package(Radix 0.4 CONFIG REQUIRED)
+find_package(Radix 0.5 CONFIG REQUIRED)
 add_executable(radix_example main.cpp)
 target_link_libraries(radix_example PRIVATE radix::radix)

@@ -1,4 +1,4 @@
-foreach(module IN ITEMS core arithmetic elementary)
+foreach(module IN ITEMS core arithmetic elementary linalg)
     add_executable(test_${module} test_${module}.cpp)
     target_link_libraries(test_${module} PRIVATE radix::${module})
     add_test(NAME radix.${module} COMMAND test_${module})

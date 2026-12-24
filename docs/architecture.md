@@ -2,11 +2,16 @@
 
 ## 依赖关系
 
-```text
-Python API → pybind11 ─┐
-                       ├── arithmetic ──┐
-C++ 应用 ──────────────┤        ↑       ├── core
-                       └── elementary ──┘
+C++ 和 Python 共享四个原生模块。`radix::radix` 汇总公共目标，Python 绑定只处理输入、输出和异常映射。下图的箭头表示链接依赖。
+
+```mermaid
+graph LR
+    L[linalg] --> E[elementary]
+    L --> A[arithmetic]
+    E --> A
+    L --> C[core]
+    E --> C
+    A --> C
 ```
 
 | 目标 | 接口与实现 | 职责 |
@@ -14,9 +19,12 @@ C++ 应用 ──────────────┤        ↑       ├─
 | `radix::core` | [core.hpp](../include/radix/core.hpp) · [src/core](../src/core) | 类型、常量、内存、缓冲区、矩阵存储与错误分类 |
 | `radix::arithmetic` | [arithmetic.hpp](../include/radix/arithmetic.hpp) · [src/arithmetic](../src/arithmetic) | 任意精度整数、定点数、浮点四则运算、绝对值、取整、余数 |
 | `radix::elementary` | [elementary.hpp](../include/radix/elementary.hpp) · [src/elementary](../src/elementary) | 自研开方、幂、指数、对数、三角和反三角内核 |
+| `radix::linalg` | [linalg.hpp](../include/radix/linalg.hpp) · [src/linalg](../src/linalg) | 归约、二范数、矩阵向量乘法与分块矩阵乘法 |
 | `radix::radix` | [radix.hpp](../include/radix/radix.hpp) | 聚合公共接口及链接依赖 |
 
-两个运算模块都链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。两者共享内部的[标量逐元素后端](../src/backend/scalar/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
+三个运算模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[标量逐元素后端](../src/backend/scalar/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
+
+[线性代数](linalg.md) 使用独立的[补偿累加器](../src/linalg/reduction.hpp)，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
 
 批量计算在 C++ 中遍历连续内存。后端独立于 Python。新增算法先规定标量的定义域和精度，再实现两种精度的批量入口、绑定、独立参考检查和基准用例。
 
@@ -200,7 +208,7 @@ FMA 路径在 |x| < 2²⁰ 时直接消减 π/512。普通路径在 4096 ≤ |x|
 
 ## 安装验证
 
-[原生测试](../tests/cpp) 分别链接三个模块。[外部示例](../examples/cpp) 从已安装的 CMake 配置查找库。在仓库根目录完成 README 的安装步骤后，可在 PowerShell 中验证。
+[原生测试](../tests/cpp) 分别链接四个模块。[外部示例](../examples/cpp) 从已安装的 CMake 配置查找库。在仓库根目录完成 README 的安装步骤后，可在 PowerShell 中验证。
 
 ```powershell
 $prefix = (Resolve-Path build/native/install).Path

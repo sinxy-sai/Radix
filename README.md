@@ -12,13 +12,14 @@
   <a href="examples/cpp">C++ 示例</a> ·
   <a href="docs/architecture.md">架构与算法</a> ·
   <a href="docs/validation.md">验证指南</a> ·
-  <a href="docs/release-0.4.0.md">性能实测</a>
+  <a href="docs/release-0.4.0.md">0.4.0 验证报告</a>
 </p>
 
 Radix 用同一套 C++ 内核计算标量和数组。你可以直接链接原生库，也可以在 Python 中传入数值、列表或 NumPy 数组。原生库只依赖 C++ 标准库。
 
 - **浮点运算**　26 个实数函数支持 `float32` 和 `float64`。其中 15 个双精度初等函数采用自适应舍入，在结果接近舍入中点时按需提高计算精度。
-- **数组计算**　Python 接口支持 NumPy 广播。在支持 AVX2 和 FMA3 的 x86-64 处理器上，Radix 会自动选择对应内核。其他平台使用标量实现。
+- **线性代数**　开发版 `0.5.0.dev1` 新增[向量归约与矩阵乘法](docs/linalg.md)，支持两种浮点精度。
+- **数组计算**　逐元素 Python 接口支持 NumPy 广播。在支持 AVX2 和 FMA3 的 x86-64 处理器上，Radix 会自动选择对应内核。其他平台使用标量实现。
 - **整数与定点数**　`BigInt` 提供任意精度整数运算，`FixedPoint` 用 32 位有符号整数表示二进制定点数。
 
 ## Python 快速上手
@@ -44,7 +45,24 @@ print(arithmetic.add(elementary.sqrt(x), offset))
 #  [5. 7. 9.]]
 ```
 
-标量和零维数组返回 Python `float`。其他输入返回 NumPy 数组。只有所有输入都是 `float16` 或 `float32` 时，结果才使用单精度。例如，给 `float32` 数组加上 Python 整数会得到 `float64` 数组。形状无法广播时会抛出 `radix.core.ShapeError`。
+逐元素运算中，标量和零维数组返回 Python `float`。其他输入返回 NumPy 数组。只有所有输入都是 `float16` 或 `float32` 时，结果才使用单精度。例如，给 `float32` 数组加上 Python 整数会得到 `float64` 数组。形状无法广播时会抛出 `radix.core.ShapeError`。
+
+### 向量与矩阵
+
+在 0.5.0 开发版中，`linalg` 接受一维向量和二维矩阵。内积、矩阵向量乘法与矩阵乘法要求内维相等。求和、点积和二范数返回 Python `float`。
+
+```python
+from radix import linalg
+
+a = [[1, 2], [3, 4]]
+x = [3, 4]
+print(linalg.sum([1e16, 1, -1e16]))  # 1.0
+print(linalg.dot(x, x))              # 25.0
+print(linalg.norm(x))                # 5.0
+print(linalg.matvec(a, x))           # [11. 25.]
+print(linalg.matmul(a, a))           # [[ 7. 10.]
+                                     #  [15. 22.]]
+```
 
 ### 保留微小变化
 
@@ -90,12 +108,12 @@ cmake --install build/native --config Release --prefix build/native/install
 在应用的 `CMakeLists.txt` 中链接 Radix。配置应用时，将 `CMAKE_PREFIX_PATH` 指向上一步安装目录的绝对路径。
 
 ```cmake
-find_package(Radix 0.4 CONFIG REQUIRED)
+find_package(Radix 0.5 CONFIG REQUIRED)
 add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE radix::radix)
 ```
 
-数组入口接收只读视图，返回持有结果内存的 `Buffer<T>`。二元运算要求两个输入等长，或其中一个长度为 1。
+逐元素数组入口接收只读视图，返回持有结果内存的 `Buffer<T>`。逐元素二元运算要求两个输入等长，或其中一个长度为 1。线性代数接口的形状约束见[向量和矩阵说明](docs/linalg.md)。
 
 ```cpp
 #include <radix/radix.hpp>
@@ -110,7 +128,7 @@ int main() {
 }
 ```
 
-也可通过 `add_subdirectory` 引入源码，按需链接 `radix::core`、`radix::arithmetic` 或 `radix::elementary`。完整工程见 [examples/cpp](examples/cpp)。
+也可通过 `add_subdirectory` 引入源码，按需链接 `radix::core`、`radix::arithmetic`、`radix::elementary` 或 `radix::linalg`。完整工程见 [examples/cpp](examples/cpp)。
 
 ## API 速查
 
@@ -123,12 +141,13 @@ int main() {
 | `elementary` | 平方根与幂 | `sqrt`、`pow` |
 | `elementary` | 指数与对数 | `exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p` |
 | `elementary` | 三角与反三角 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2` |
+| [`linalg`](docs/linalg.md) | 向量归约、矩阵与向量乘法 | `sum`、`dot`、`norm`、`matvec`、`matmul` |
 
 角度使用弧度，`atan2(y, x)` 先传纵坐标。`round` 在半整数处向远离零的方向舍入。`fmod` 使用向零截断的商，例如 `fmod(-7, 3)` 返回 `-1.0`。
 
 ## 精度与性能
 
-Radix 先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
+启用自适应舍入的初等函数先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
 **0.4.0** 将 CPU 特性检测与各模块的专用内核分开。基础算术和初等函数仍共享同一套存储、广播和数组遍历逻辑。C++ 静态库用户升级时请重新编译并链接。
 
@@ -162,6 +181,7 @@ python -m accuracy.verify
 | 日常检查，覆盖 CTest、Python 接口和 186 个固定边界 | `python -m accuracy.verify` |
 | 指数、对数与幂专项 | `python -m accuracy.verify focus` |
 | 三角与反三角专项 | `python -m accuracy.verify focus --group trig` |
+| 线性代数专项 | `python -m accuracy.verify focus --group linalg` |
 | 完整验证，包含 MPFR 压力测试和关闭 FMA 的对照 | `python -m accuracy.verify full` |
 
 数据集、精度阈值和基准命令见[验证指南](docs/validation.md)。

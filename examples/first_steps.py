@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from radix import __version__, arithmetic, core, elementary
+from radix import __version__, arithmetic, core, elementary, linalg
 
 
 def main():
@@ -26,6 +26,9 @@ def main():
     print("near zero    ", elementary.expm1(elementary.log1p(1e-20)))
     print("sin(pi/2)    ", elementary.sin(core.constants().pi / 2))
     print("atan2        ", elementary.atan2(1, -1))
+    print("norm         ", linalg.norm([3, 4]))
+    print("matvec       ", linalg.matvec(roots, [1, 0, -1]))
+    print("matmul       ", linalg.matmul(roots, roots.T))
 
 
 if __name__ == "__main__":

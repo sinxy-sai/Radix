@@ -2,7 +2,7 @@
 #include "positive.hpp"
 #include "sqrt_kernel.hpp"
 
-#include <radix/arithmetic/big_int.hpp>
+#include "arithmetic/dyadic.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -18,6 +18,10 @@ namespace radix::elementary::detail {
 namespace {
 
 using arithmetic::BigInt;
+using arithmetic::detail::as_uint;
+using arithmetic::detail::Dyadic;
+using arithmetic::detail::nearest;
+using arithmetic::detail::power_of_two;
 using backend::Op;
 
 // Fixed-point intervals in units of 2^-p. Keep multiplication and
@@ -32,46 +36,9 @@ struct Interval {
     Interval divide(const BigInt& n) const { return {lo/n, hi/n + 1}; }
 };
 
-BigInt power_of_two(std::size_t k) {
-    std::string bytes(k / 8 + 1, '\0');
-    bytes.back() = static_cast<char>(1u << (k % 8));
-    return BigInt::from_bytes(bytes);
-}
-
 BigInt drop_bytes(const BigInt& x, std::size_t count) {
     const auto s = x.magnitude_bytes();
     return count >= s.size() ? BigInt{} : BigInt::from_bytes(std::string_view(s).substr(count));
-}
-
-std::uint64_t as_uint(const BigInt& x) {
-    const auto bytes = x.magnitude_bytes();
-    std::uint64_t n = 0;
-    for (auto i = bytes.size(); i-- > 0;) n = (n << 8) | static_cast<unsigned char>(bytes[i]);
-    return n;
-}
-
-struct Dyadic {
-    int exponent;
-    std::uint64_t mantissa;
-    explicit Dyadic(double x) {
-        mantissa = static_cast<std::uint64_t>(std::ldexp(std::frexp(x, &exponent), 53));
-        exponent -= 53;
-    }
-};
-
-// Round a nonnegative endpoint directly to binary64, including subnormals.
-double nearest(const BigInt& x, std::size_t p) {
-    if (x.is_zero()) return 0.;
-    const auto length = x.bit_length();
-    if (length > p + 1024) return std::numeric_limits<double>::infinity();
-    const auto bits = std::max(length > 53 ? length-53 : 0, p > 1074 ? p-1074 : 0);
-    const auto step = power_of_two(bits);
-    auto [q, rem] = x.divmod(step);
-    auto n = as_uint(q);
-    const auto twice = rem + rem;
-    if (twice > step || (twice == step && (n & 1))) ++n;
-    const int exponent = bits < p ? -static_cast<int>(p-bits) : static_cast<int>(bits-p);
-    return std::ldexp(static_cast<double>(n), exponent);
 }
 
 // An exact midpoint is dyadic. Write x = m*2^e with m odd and

@@ -15,6 +15,8 @@ int main() {
     const auto gain = FixedPoint::from_ratio(3, 2);
     std::cout << (large + 1).to_string() << ' ' << gain.to_double() << ' '
               << radix::backend::name() << '\n';
-    return radix::memory::is_aligned(shifted.data()) && exponent == 2 &&
+    const auto length = radix::linalg::norm<double>(roots);
+    std::cout << "dot = " << radix::linalg::dot<double>(roots, roots) << '\n';
+    return length > 3 && length < 4 && radix::memory::is_aligned(shifted.data()) && exponent == 2 &&
            (large / 2).bit_length() == 64 && gain.raw() == 98304 ? 0 : 1;
 }

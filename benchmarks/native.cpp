@@ -83,6 +83,14 @@ void run(bool quick) {
     unary("atan", elementary::atan<T>, elementary::atan<T>, wide);
     binary("pow", elementary::pow<T>, elementary::pow<T>, a, b);
     binary("atan2", elementary::atan2<T>, elementary::atan2<T>, wide, b);
+    constexpr std::size_t side = 64;
+    const MatrixView<T> left(a.span(), side, side), right(b.span(), side, side);
+    const VectorView<T> x = b.span().first(side);
+    measure<T>("sum", n, [&] { return linalg::sum<T>(b); }, quick);
+    measure<T>("dot", n, [&] { return linalg::dot<T>(a, b); }, quick);
+    measure<T>("norm", n, [&] { return linalg::norm<T>(b); }, quick);
+    measure<T>("matvec", side, [&] { return linalg::matvec(left, x)[0]; }, quick);
+    measure<T>("matmul", side, [&] { return linalg::matmul(left, right)(0, 0); }, quick);
 }
 
 }  // namespace

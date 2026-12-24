@@ -1,0 +1,45 @@
+"""Real vector reductions and matrix products without broadcasting."""
+
+import numpy as np
+from numpy.typing import ArrayLike
+
+from ._arrays import RealArray, _buffer, _read, _single
+from ._core import linalg as _native
+
+__all__ = ["sum", "dot", "norm", "matvec", "matmul"]
+
+
+def _vector(x: ArrayLike) -> RealArray:
+    a = _read(x)
+    return _buffer(a, np.float32 if _single(a) else np.float64)
+
+
+def _pair(x: ArrayLike, y: ArrayLike) -> tuple[RealArray, RealArray]:
+    a, b = _read(x), _read(y)
+    dtype = np.float32 if _single(a) and _single(b) else np.float64
+    return _buffer(a, dtype), _buffer(b, dtype)
+
+
+def sum(x: ArrayLike) -> float:
+    """Sum a real vector, returning zero for an empty input."""
+    return _native.sum(_vector(x))
+
+
+def dot(a: ArrayLike, b: ArrayLike) -> float:
+    """Inner product of two vectors of equal length."""
+    return _native.dot(*_pair(a, b))
+
+
+def norm(x: ArrayLike) -> float:
+    """Euclidean norm of a real vector. Infinity takes precedence over NaN."""
+    return _native.norm(_vector(x))
+
+
+def matvec(a: ArrayLike, x: ArrayLike) -> RealArray:
+    """Multiply an (m, k) matrix and a length-k vector, returning a length-m vector."""
+    return _native.matvec(*_pair(a, x))
+
+
+def matmul(a: ArrayLike, b: ArrayLike) -> RealArray:
+    """Multiply two matrices of shapes (m, k) and (k, n), returning shape (m, n)."""
+    return _native.matmul(*_pair(a, b))

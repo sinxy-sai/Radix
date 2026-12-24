@@ -22,8 +22,15 @@ def run(*args, **env):
 
 
 def verify(tier, build, out, group):
-    native = driver(build)
     python = sys.executable
+    if tier == "focus" and group == "linalg":
+        run("ctest", "--test-dir", build, "-C", "Release", "-L", "linalg",
+            "--no-tests=error", "--output-on-failure")
+        run(python, "-m", "pytest", "-q", "tests/python/test_linalg.py")
+        run(python, "-m", "accuracy.linalg", "--json", out / "linalg.json")
+        print(f"linalg passed ({out})", flush=True)
+        return
+    native = driver(build)
     no_fma = {"RADIX_DISABLE_FMA": "1"}
     groups = (group,) if tier == "focus" else ("power", "trig")
     if tier != "focus":
@@ -34,6 +41,7 @@ def verify(tier, build, out, group):
         run(python, "-m", "pytest", "-q", *tests)
         if tier == "full":
             run(python, "-m", "accuracy.installed", "--build", build)
+            run(python, "-m", "accuracy.linalg", "--samples", "1024", "--json", out / "linalg.json")
     else:
         selected = ("power or log_cell or short_log or exp_centers" if group == "power" else
                     "trig or rotation or angle or inverse or reduction")
@@ -82,7 +90,7 @@ def verify(tier, build, out, group):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tier", choices=("quick", "focus", "full"), nargs="?", default="quick")
-    parser.add_argument("--group", choices=("power", "trig"), help="kernel group for focus (default power)")
+    parser.add_argument("--group", choices=("power", "trig", "linalg"), help="kernel group for focus (default power)")
     parser.add_argument("--build", type=Path, default=Path("build/native"))
     parser.add_argument("--out", type=Path, default=Path("build/reports"))
     args = parser.parse_args()

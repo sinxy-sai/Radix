@@ -1,0 +1,104 @@
+"""Compare all real linear algebra outputs with high-precision MPFR reductions."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+import gmpy2 as g
+import numpy as np
+
+import radix
+from radix import linalg
+from .check import ulps
+
+
+def verify(samples, seed):
+    rng = np.random.default_rng(seed)
+    results = []
+    # Products of finite doubles are integer multiples of 2^-2148 and
+    # smaller than 2^2048. Even 128 such terms fit exactly at 4608 bits.
+    for dtype, bits in [(np.float32, 32), (np.float64, 64)]:
+        rows = {op: dict(bits=bits, op=op, count=0, max_ulp=0, inexact=0) for op in linalg.__all__}
+        target = g.ieee(bits)
+
+        def check(op, actual, reference):
+            with g.context(target):
+                # Reductions start from +0. Preserve the negative sign when
+                # a nonzero negative result rounds to zero.
+                expected = 0.0 if reference == 0 else float(+reference)
+            actual = float(actual)
+            if not (math.isfinite(expected) and math.isfinite(actual)):
+                distance = 0 if actual == expected else math.inf
+            else:
+                distance = ulps(actual, expected, bits)
+            wrong_zero = actual == expected == 0 and math.copysign(1, actual) != math.copysign(1, expected)
+            if distance > (1 if op == "norm" else 0) or wrong_zero:
+                raise ArithmeticError(f"{bits} {op} #{rows[op]['count']}: {actual} vs {expected}")
+            row = rows[op]
+            row["count"] += 1
+            row["max_ulp"] = max(row["max_ulp"], distance)
+            row["inexact"] += int(distance != 0)
+
+        def data(n, wide):
+            a = rng.uniform(-1, 1, n).astype(dtype)
+            if wide:
+                info = np.finfo(dtype)
+                exponents = rng.integers(info.minexp - info.nmant, info.maxexp, size=n)
+                with np.errstate(under="ignore"):
+                    a = np.ldexp(a, exponents)
+            return a
+
+        def vector(x):
+            return [g.mpfr(float(t)) for t in x]
+
+        def dot(a, b):
+            return g.fsum([x * y for x, y in zip(a, b, strict=True)])
+
+        with g.context(precision=4608):
+            for i in range(samples):
+                n = (1, 2, 3, 7, 16, 31, 65, 127)[i % 8]
+                x = data(n, i % 3 != 0)
+                y = data(n, i % 3 == 1)
+                if i % 4 == 2:
+                    x[-1] = -x[0]
+                    y[-1] = y[0]
+                a, b = vector(x), vector(y)
+                check("sum", linalg.sum(x), g.fsum(a))
+                check("dot", linalg.dot(x, y), dot(a, b))
+                check("norm", linalg.norm(x), g.sqrt(dot(a, a)))
+
+            for n, width in [(1, 1), (3, 31), (7, 32), (17, 33), (65, 5)]:
+                for wide in (False, True):
+                    a = data(3 * n, wide).reshape(3, n)
+                    b = data(n * width, wide).reshape(n, width)
+                    y = linalg.matvec(a, b[:, 0])
+                    c = linalg.matmul(a, b)
+                    columns = list(map(vector, b.T))
+                    for i, row in enumerate(map(vector, a)):
+                        check("matvec", y[i], dot(row, columns[0]))
+                        for j, col in enumerate(columns):
+                            check("matmul", c[i, j], dot(row, col))
+        results.extend(rows.values())
+    return dict(version=radix.__version__, mpfr=g.mpfr_version(), precision=4608,
+                seed=seed, samples=samples, results=results)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--samples", type=int, default=256)
+    parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--json", type=Path)
+    args = parser.parse_args()
+    if args.samples < 1:
+        parser.error("--samples must be positive")
+    report = verify(args.samples, args.seed)
+    for row in report["results"]:
+        print(row["bits"], row["op"], row["count"], "max ULP", row["max_ulp"])
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

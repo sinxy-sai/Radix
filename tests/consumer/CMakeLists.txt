@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 project(RadixConsumer LANGUAGES CXX)
-find_package(Radix 0.4 CONFIG REQUIRED)
+find_package(Radix 0.5 CONFIG REQUIRED)
 enable_testing()
 
 # Each consumer sees only the installed headers and its requested target.
-foreach(module IN ITEMS core arithmetic elementary radix)
+foreach(module IN ITEMS core arithmetic elementary linalg radix)
     if(module STREQUAL "radix")
         set(source ../../examples/cpp/main.cpp)
     else()

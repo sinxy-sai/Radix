@@ -1,6 +1,6 @@
-"""C++20 storage, arithmetic and elementary functions for Python."""
+"""C++20 storage, arithmetic, elementary functions and linear algebra for Python."""
 
 from ._core import __version__
-from . import core, arithmetic, elementary
+from . import core, arithmetic, elementary, linalg
 
-__all__ = ["__version__", "core", "arithmetic", "elementary"]
+__all__ = ["__version__", "core", "arithmetic", "elementary", "linalg"]

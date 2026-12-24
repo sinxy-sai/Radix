@@ -13,13 +13,14 @@
 | 日常 | `python -m accuracy.verify` | CTest、Python 接口、186 个固定舍入边界 |
 | 专项 | `python -m accuracy.verify focus` | 指数、对数和幂，含解析预算、分段边界、129 个固定输入和 256 个筛选难例 |
 | 三角专项 | `python -m accuracy.verify focus --group trig` | 三角和反三角，含归约、端点、57 个固定输入和 224 个筛选难例 |
-| 完整 | `python -m accuracy.verify full` | 全部自测、独立安装和链接、禁用 SIMD 的接口测试、两类固定边界与 1,920 个筛选难例、常规及完整压力组、关闭 FMA 的边界及另一种子的 376,832 个压力结果 |
+| 线性代数专项 | `python -m accuracy.verify focus --group linalg` | C++ 与 Python 接口、每种精度 256 组随机向量和分块边界矩阵 |
+| 完整 | `python -m accuracy.verify full` | 全部自测、7,428 个线性代数输出、独立安装和链接、禁用 SIMD 的接口测试、两类固定边界与 1,920 个筛选难例、常规及完整压力组、关闭 FMA 的边界及另一种子的 376,832 个压力结果 |
 
-各级可独立运行。专项每个函数从 8,192 个候选中取 32 个，完整验证从 131,072 个候选中取 128 个。完整验证会检查标量和数组对参考值的偏差数，在固定的常规和压力样本上要求零偏差。原生比较程序与 Python 包的版本必须相同。通用精度阈值仍见下表。输出按级别放在 `build/reports` 中，重复运行覆盖同名报告。用 `--build` 和 `--out` 指定构建目录和报告根目录。常规 CI 另保留验证工具自测、缩小的无 FMA 压力检查和基准冒烟测试，可在 GitHub Actions 手动选择完整验证。
+各级可独立运行。初等函数专项每个函数从 8,192 个候选中取 32 个，完整验证从 131,072 个候选中取 128 个。完整验证会检查标量和数组对参考值的偏差数，在固定的常规和压力样本上要求零偏差。原生比较程序与 Python 包的版本必须相同。通用精度阈值仍见下表。输出按级别放在 `build/reports` 中，重复运行覆盖同名报告。用 `--build` 和 `--out` 指定构建目录和报告根目录。常规 CI 另保留验证工具自测、缩小的无 FMA 压力检查和基准冒烟测试，可在 GitHub Actions 手动选择完整验证。
 
 ### 按模块检查
 
-只修改一个模块时，可以先用 CTest 标签定位问题。可用标签包括 `core`、`arithmetic`、`elementary`、`backend`、`accuracy` 和 `concurrency`。完整验证会另建空安装目录，用独立工程逐个链接公开的 CMake 目标，防止漏装头文件和传递依赖。
+只修改一个模块时，可以先用 CTest 标签定位问题。可用标签包括 `core`、`arithmetic`、`elementary`、`linalg`、`backend`、`accuracy` 和 `concurrency`。完整验证会另建空安装目录，用独立工程逐个链接公开的 CMake 目标，防止漏装头文件和传递依赖。
 
 ```sh
 ctest --test-dir build/native -C Release -L backend --output-on-failure
@@ -35,7 +36,8 @@ python accuracy/check.py --seed 2026 --samples 4096 --json build/reports/accurac
 python accuracy/check.py --stress --seed 728 --samples 32000 --json build/reports/stress.json
 ```
 
-- [C++ 测试](../tests/cpp) 独立链接 Core、基础算术和初等函数。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
+- [C++ 测试](../tests/cpp) 独立链接 Core、基础算术、初等函数和线性代数。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
+- [线性代数参考检查](../accuracy/linalg.py) 用 4,608 位 MPFR 累加随机宽指数、相消及矩阵样本，求和和各类内积要求 0 ULP，二范数允许 1 ULP。精确零按正零处理，非零负数下溢时检查符号。原生和 Python 基准分别测量 4,096 元素向量与 64 阶方阵，矩阵基准的 `n` 表示阶数。
 - [自适应舍入测试](../tests/cpp/test_adaptive.cpp) 直接调用多字浮点区间和整数区间，强制覆盖多轮加精，检查 `atan2` 极小比值、幂的精确中点、指数的上下溢和对数的相消。另用 [BigInt 独立核对多字浮点运算](../tests/cpp/test_multiword.cpp)，覆盖 512 组随机有效数、相消、对齐丢位、倒数、次正规中点及溢出判定。
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。
 - [数值类型测试](../tests/python/test_numbers.py) 对照 Python 原生整数和精确分数，覆盖 6000 位十进制往返、带符号除法、进借位、定点舍入和溢出。
