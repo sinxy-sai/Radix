@@ -113,8 +113,7 @@ RADIX_KERNEL_INLINE Split<V> atan_small(const Split<V>& x) noexcept {
 
 // asin(x) for 0 <= x <= 1/2.
 template<class Ops, class V>
-RADIX_KERNEL_INLINE Split<V> asin_small(const Split<V>& x) noexcept {
-    const auto z = raw_product<Ops>(x, x);
+RADIX_KERNEL_INLINE Split<V> asin_small(const Split<V>& x, const Split<V>& z) noexcept {
     return odd_series<Ops>(x, z, 1. / 6, 0x1.5555555555555p-57,
                            3. / 40, 0x1.999999999999ap-59, polynomial<Ops>(tables::asin_tail, z.hi));
 }

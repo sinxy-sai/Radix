@@ -41,6 +41,36 @@ void run() {
         for (std::size_t i = 0; i < std::size(bases); ++i)
             check(same(powers[i], el::pow(bases[i], exponent)), "constant power");
     }
+    // Move an exceptional value through each overlapping tail and the
+    // final element. Include both size cutoffs.
+    T short_inputs[33];
+    for (std::size_t n = 1; n <= std::size(short_inputs); ++n) {
+        for (std::size_t i = 0; i < n; ++i) short_inputs[i] = bases[i % std::size(bases)];
+        for (const T special : {-T{0}, T{-1}, L::denorm_min(), L::infinity(), L::quiet_NaN()}) {
+            for (std::size_t j = 1; j <= n && j <= 4; ++j) {
+                short_inputs[n-j] = special;
+                const auto out = el::log<T>(View(short_inputs, n));
+                check(out.size() == n, "short log length");
+                for (std::size_t i = 0; i < n; ++i)
+                    check(same(out[i], el::log(short_inputs[i])), "short log repair");
+                short_inputs[n-j] = bases[(n-j) % std::size(bases)];
+            }
+        }
+    }
+    const T angles[]{-T{0}, T{0.25}, T{-0.5}, T{0.875}, T{-0.75}, std::nextafter(T{1}, T{0})};
+    for (std::size_t n = 4; n <= std::size(short_inputs); ++n) {
+        for (std::size_t i = 0; i < n; ++i) short_inputs[i] = angles[i % std::size(angles)];
+        for (std::size_t lane = 0; lane < 4; ++lane) {
+            const auto j = n - 1 - lane;
+            short_inputs[j] = lane == 0 ? L::quiet_NaN() : T{1};
+            const auto a = el::acos<T>(View(short_inputs, n)), b = el::atan<T>(View(short_inputs, n));
+            for (std::size_t i = 0; i < n; ++i) {
+                check(same(a[i], el::acos(short_inputs[i])), "short acos repair");
+                check(same(b[i], el::atan(short_inputs[i])), "short atan repair");
+            }
+            short_inputs[j] = angles[j % std::size(angles)];
+        }
+    }
     // Deliberately offset the input. Exercise full registers, every tail size,
     // special values, both broadcast directions and the scalar-only path.
     const T edge[] = {-L::infinity(), L::quiet_NaN(), -L::denorm_min(), -T{0}, T{0},

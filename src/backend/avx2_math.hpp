@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dispatch.hpp"
+#include "atan_grid.hpp"
 #include "exp_kernel.hpp"
 #include "scaled_exp.hpp"
 #include "log_kernel.hpp"
@@ -407,9 +408,13 @@ RADIX_KERNEL_INLINE unsigned inverse(const D4& x, D4& result) noexcept {
     if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(1.), _CMP_LT_OQ))) return 15;
     const auto small = _mm256_cmp_pd(ax.v, _mm256_set1_pd(0.5), _CMP_LE_OQ);
     const D4 t = (1. - ax) * 0.5;
+    // When |x| > 1/2, t is the exact square of the half-angle
+    // argument. Start the polynomial before sqrt and its correction.
+    const D4 square = ax*ax;
+    const Pair z{select(small, square, t), select(small, Ops::residual(ax, ax, square), 0.)};
     const auto root = math::corrected_root<Ops>(t, D4{_mm256_sqrt_pd(t.v)});
     const auto r = choose(small, {ax, 0.}, root);
-    const auto a = math::asin_small<Ops>(r);
+    const auto a = math::asin_small<Ops>(r, z);
     Pair v;
     if constexpr (Kernel == Op::acos) {
         const auto units = select(small, 1., select(x.v, 2., 0.));
@@ -421,6 +426,41 @@ RADIX_KERNEL_INLINE unsigned inverse(const D4& x, D4& result) noexcept {
     }
     result = Kernel == Op::acos ? v.hi : copy_sign(v.hi, x);
     return unstable<Ops>(v, r.hi, math::asin_guard);
+}
+
+// The first 1024 cells are selected by the exponent and top seven
+// fraction bits of 1+|x|. The final cell uses pi/2 - atan(1/|x|).
+// See accuracy/bounds.py for the reduction and endpoint budget.
+inline constexpr double atan_grid_guard = 0x1p-63;
+
+template<class Ops>
+RADIX_KERNEL_INLINE unsigned grid_atan(D4 x, D4& result) noexcept {
+    // At 2^54 the reciprocal is below half an ulp of pi/2 and the
+    // exact pi/2 lies above its rounded high word. Saturate larger
+    // magnitudes (including infinity) without slowing adjacent lanes.
+    const D4 a = _mm256_min_pd(magnitude(x), _mm256_set1_pd(0x1p54));
+    const auto large = _mm256_cmp_pd(a.v, _mm256_set1_pd(255.), _CMP_GE_OQ);
+    const D4 s = D4{1.} + D4{_mm256_min_pd(a.v, _mm256_set1_pd(255.))};
+    const auto high = _mm256_and_si256(_mm256_castpd_si256(s.v), _mm256_set1_epi64x(-(1LL << 45)));
+    const D4 c = D4{_mm256_castsi256_pd(high)} - 1.;
+    const auto raw = _mm256_sub_epi64(high, _mm256_set1_epi64x(0x3ff0000000000000LL));
+    const auto cell = load_pairs(tables::atan_grid, _mm256_srli_epi64(raw, 44));
+
+    // atan(a) - atan(c) = atan((a-c)/(1+a*c)). Recover the denominator
+    // and quotient residuals with FMA. A single reciprocal serves both.
+    const auto d = math::add_product<Ops>(select(large, 0., 1.), select(large, 1., c), a);
+    const D4 t = select(large, -1., a - c);
+    const D4 w = 1./d.hi;
+    const D4 q = t*w;
+    const D4 low = Ops::difference(Ops::difference(t, q, d.hi), q, d.lo)*w;
+    const D4 z = q*q;
+    const D4 p = Ops::madd(z, D4{1./5}, D4{-1./3});
+    const D4 b = Ops::madd(z, D4{1./9}, D4{-1./7});
+    const auto sum = math::fast_sum(cell.head, q);
+    const D4 tail = Ops::madd(q*z, Ops::madd(z*z, b, p), low + cell.tail);
+    const auto bounds = grid::enclose<Ops>(Pair{sum.hi, sum.lo + tail}, sum.hi, atan_grid_guard);
+    result = copy_sign(bounds.lower, x);
+    return uncertain(bounds) | _mm256_movemask_pd(_mm256_cmp_pd(x.v, x.v, _CMP_UNORD_Q));
 }
 
 template<Op Kernel, class Ops>
@@ -476,6 +516,8 @@ std::size_t math_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out,
             retry = circular<Kernel, Ops>(x, result);
         else if constexpr (Kernel == Op::asin || Kernel == Op::acos)
             retry = inverse<Kernel, Ops>(x, result);
+        else if constexpr (Ops::fused && Kernel == Op::atan)
+            retry = grid_atan<Ops>(x, result);
         else if constexpr (Kernel == Op::atan || Kernel == Op::atan2)
             retry = angle<Kernel, Ops>(x, Kernel == Op::atan ? D4{1.} : y, result);
         else if constexpr (Ops::fused && (Kernel == Op::log || Kernel == Op::log2 || Kernel == Op::log10)) {

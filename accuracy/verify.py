@@ -33,7 +33,7 @@ def verify(tier, build, out, group):
             tests.append("accuracy/test_check.py")
         run(python, "-m", "pytest", "-q", *tests)
     else:
-        selected = ("power or log_cell or exp_centers" if group == "power" else
+        selected = ("power or log_cell or short_log or exp_centers" if group == "power" else
                     "trig or rotation or angle or inverse or reduction")
         run(python, "-m", "pytest", "-q", "accuracy/test_check.py", "-k",
             f"analytic_bounds or fast_paths or {selected}")

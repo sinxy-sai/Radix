@@ -1,12 +1,19 @@
 #pragma once
 
 #include <radix/core/buffer.hpp>
+#include <radix/core/backend.hpp>
 #include "backend/dispatch.hpp"
 
 namespace radix::backend::scalar {
 
 template<Op Kernel, Real T, class Fn>
 Buffer<T> map(VectorView<T> x, Fn op) {
+#ifdef RADIX_HAS_FMA
+    if constexpr (Kernel == Op::log || Kernel == Op::acos || Kernel == Op::atan) {
+        if (x.size() >= 4 && x.size() <= avx2::short_limit && fma_enabled())
+            return avx2::short_unary<Kernel>(x, +op);
+    }
+#endif
     Buffer<T> out(x.size());
     std::size_t i = 0;
     if constexpr (Kernel != Op::none) {

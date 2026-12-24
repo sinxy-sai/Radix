@@ -444,6 +444,48 @@ def power_bounds(src=SRC):
     return check_margins(limits, bounds)
 
 
+def atan_grid_bound(backend):
+    """FMA atan, in units of the high word before the endpoint test."""
+    table = array((backend / "atan_grid.hpp").read_text(encoding="utf-8"), "atan_grid")
+    kernel = (backend / "avx2_math.hpp").read_text(encoding="utf-8")
+    body = kernel.split("unsigned grid_atan(", 1)[1].split("\n}", 1)[0]
+    coeffs = [Q(int(a), int(b)) for a, b in re.findall(r"(-?\d+)\./(\d+)", body)]
+    require(coeffs == [Q(1, 5), Q(-1, 3), Q(1, 9), Q(-1, 7)], "atan polynomial")
+    require(len(table) == 2*1025, "atan grid length")
+    for i in range(1025):
+        head, tail = table[2*i:2*i+2]
+        if i == 1024:
+            truth = enclose(lambda: g.const_pi()/2)
+            # For a >= 2^54, pi/2 - 1/a <= atan(a) <= pi/2.
+            require(1 < head < 2 and head-U < truth[0]-Q(1, 2**54)
+                    and truth[1] < head+U, "atan saturation")
+            r = Q(1, 255)
+        else:
+            level, cell = divmod(i, 128)
+            step = Q(2**level, 128)
+            c = (128+cell)*step - 1
+            truth = enclose(lambda: g.atan(g.mpfr(c)))
+            # The next cell boundary is representable. Allow rounding down
+            # or up when selecting by the high bits of fl(1+a).
+            lo, hi = max(0, (1+c)/(1+U)-1), c+step
+            require(lo >= c/2 and (not c or hi <= 2*c), f"atan exact a-c {i}")
+            require(1+hi*c < 2**16, f"atan exact 1-d.hi {i}")
+            r = max(abs((a-c)/(1+a*c)) for a in (lo, hi))
+        require(abs(tail) <= U*head and distance(truth, head+tail) <= 2*U**2*head,
+                f"atan split {i}")
+        require(r <= Q(1, 128), f"atan remainder {i}")
+        if i:  # For the zero cell the sum is exact in either order.
+            require(r*(1+gamma(4)) <= head, f"atan FastTwoSum {i}")
+
+    # For tiny arguments (< 2^-27) the rounded result is the input.
+    # Otherwise the quotient correction and errors in adding the low
+    # words cost O(U^2). In the nonlinear part allow for a gamma(3)
+    # perturbation of q in each power up to q^9 and the evaluation FMAs.
+    radius = (1+gamma(4))/128
+    error = 256*U**2 + gamma(36)*radius**2/(3*(1-radius**2)) + radius**10/11
+    return error, constant(kernel, "atan_grid_guard")
+
+
 def fused_bounds(src=SRC):
     """Bounds for the FMA endpoint test. See docs/fused-rounding.md."""
     backend = src / "backend"
@@ -525,7 +567,8 @@ def fused_bounds(src=SRC):
     linear = 2*(8*U + slope*(gamma(6) + 2*gamma(18)*large
                              + large**5/(factorial(5)*(1-large))))
     pow_guard = constant(kernel, "pow_guard")
-    checks = {"grid_log": (log_error, constant(kernel, "log_guard")),
+    checks = {"grid_atan": atan_grid_bound(backend),
+              "grid_log": (log_error, constant(kernel, "log_guard")),
               "grid_direct": (direct_error, constant(kernel, "direct_guard")),
               "grid_exp": (fixed, constant(kernel, "exp_guard")),
               "grid_pow": (linear, pow_guard),

@@ -16,7 +16,7 @@ from accuracy.compare_polynomials import compare
 from accuracy.generate_tables import (CIRCULAR, HEADER, INVERSE, MINIMAX, REFINEMENT, approximations,
                                       generate, generate_circular, generate_inverse, generate_minimax,
                                       generate_refinement, generate_power, POWER, FUSED, generate_fused,
-                                      SCALAR, generate_scalar)
+                                      SCALAR, generate_scalar, ATAN_GRID, generate_atan_grid)
 from accuracy.quantize import quantize
 from accuracy.remez import evaluate, remez
 from accuracy.rounding import certified, same, trig_edges, power_edges
@@ -63,6 +63,7 @@ def test_reduction_table():
 def test_log_power_tables():
     assert HEADER.read_text(encoding="utf-8") == generate()
     assert CIRCULAR.read_text(encoding="utf-8") == generate_circular()
+    assert ATAN_GRID.read_text(encoding="utf-8") == generate_atan_grid()
     assert INVERSE.read_text(encoding="utf-8") == generate_inverse()
     assert POWER.read_text(encoding="utf-8") == generate_power()
     assert FUSED.read_text(encoding="utf-8") == generate_fused()
@@ -105,6 +106,21 @@ def test_log_cell_edges():
         for arg, result in zip(args, fn(args), strict=True):
             target, _ = certified(name, [arg], 64)
             assert same(result, target) and same(fn(arg), target), (name, arg)
+
+
+def test_short_log():
+    # Partial final groups overlap earlier ones. Exercise direct, mixed
+    # and exceptional groups, including the last element.
+    near = [math.nextafter(1., 0.), 1., math.nextafter(1., 2.), 1. + 2.**-8]
+    limits = [-0., 0., -1., math.nan, math.inf, 2.**-1074, 2.**-1022, np.finfo(float).max]
+    for n in range(1, 34):
+        x = np.resize(near, n)
+        for j in range(min(5, n+1)):
+            if j:
+                x[-j] = limits[(n+j) % len(limits)]
+            for arg, value in zip(x, elementary.log(x), strict=True):
+                target, _ = certified("log", [arg], 64)
+                assert same(value, target), (n, j, arg)
 
 
 def test_fused_power_seams():
@@ -205,7 +221,12 @@ def test_inverse_seams():
     axes = neighbors(np.concatenate([cells, ends]), np.float64)
     ratios = np.arange(1, 129)/128
     slopes = neighbors(np.concatenate([ratios, 1/ratios, [2.**-27, 2.**55]]), np.float64)
-    for name, x in (("atan", slopes), ("asin", axes), ("acos", axes)):
+    # Check the actual transition in fl(1+|x|) as well as each center.
+    grid = np.concatenate([(1 + np.arange(128)/128)*2.**k - 1 for k in range(8)] + [[255.]])
+    switches = grid - ((1+grid) - np.nextafter(1+grid, -np.inf))/2
+    edges = neighbors(np.concatenate([grid, switches, [2.**54]]), np.float64)
+    mixed = [1., math.inf, 2.**-1074, math.nan, 1.e300, 3., -0., .75]
+    for name, x in (("atan", np.concatenate([mixed, slopes, edges])), ("asin", axes), ("acos", axes)):
         fn = getattr(elementary, name)
         args = np.concatenate([x, -x])
         for arg, value in zip(args, fn(args), strict=True):
@@ -217,6 +238,23 @@ def test_inverse_seams():
         for a, b, result in zip(y, d, elementary.atan2(y, d), strict=True):
             target, _ = certified("atan2", [a, b], 64)
             assert same(result, target) and same(elementary.atan2(a, b), target), (a, b)
+
+
+def test_short_inverse():
+    # Overlap a valid group and a group requiring scalar repair in
+    # both orders. The endpoint and NaN must survive the final store.
+    for name in ("acos", "atan"):
+        fn = getattr(elementary, name)
+        inputs = [-0., -.5, .25, math.nextafter(1., 0.), -.75, .875, math.nextafter(.5, 1.)]
+        limits = [1., -1., math.nan, math.inf, 255., 2.**54, 2.**-1074]
+        for n in range(4, 34):
+            x = np.resize(inputs, n)
+            for j in range(5):
+                if j:
+                    x[-j] = limits[(n+j) % len(limits)]
+                for arg, value in zip(x, fn(x), strict=True):
+                    target, _ = certified(name, [arg], 64)
+                    assert same(value, target), (name, n, j, arg)
 
 
 def test_trig_midpoints():

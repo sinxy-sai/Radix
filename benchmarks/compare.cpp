@@ -56,7 +56,7 @@ struct Operation {
     Batch batch, baseline;
 };
 
-// Both batch paths allocate one zero-initialized Radix buffer and return it.
+// Both batch paths allocate and return one owning Radix buffer.
 // Standard expressions can be inlined/vectorized in the baseline loop.
 template<class T>
 const Operation<T>* operations() {
