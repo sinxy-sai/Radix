@@ -12,7 +12,7 @@
   <a href="examples/cpp">C++ 示例</a> ·
   <a href="docs/architecture.md">架构与算法</a> ·
   <a href="docs/validation.md">验证指南</a> ·
-  <a href="docs/comparison-fused.md">性能实测</a>
+  <a href="docs/release-0.4.0.md">性能实测</a>
 </p>
 
 Radix 用同一套 C++ 内核计算标量和数组。你可以直接链接原生库，也可以在 Python 中传入数值、列表或 NumPy 数组。原生库只依赖 C++ 标准库。
@@ -130,13 +130,9 @@ int main() {
 
 Radix 先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
-开发版 **0.4.0.dev18** 在 1,472,000 个双精度压力样本和 109,349 个含特殊值或边界值的测试数组上，标量和数组结果均与 MPFR 一致。另对单精度 `log` 检查了 1 附近直接计算区间内全部 98,305 个输入，以及筛选出的 3,497 个舍入难例。样本检查不能证明全域正确舍入。
+**0.4.0** 将 CPU 特性检测与各模块的专用内核分开。基础算术和初等函数仍共享同一套存储、广播和数组遍历逻辑。C++ 静态库用户升级时请重新编译并链接。
 
-在 Ryzen 7 7840HS、MSVC Release、AVX2 和 FMA3 环境下，主测的 162 个数组数学配置按配对耗时中位数均快于使用同类结果缓冲区的 C++ 标准库循环。常规单精度 `log` 从长度 6 到 4,097 的 31 个测点，耗时比的几何平均比 dev17 低 8.6%，比标准库低 45.4%。轮换特殊值的 17 个测点比 dev17 低 21.3%。长度 4,096 的十五项双精度运算整体与 dev17 接近，比标准库少用 59.1% 的时间。
-
-同时保留 32 份长度 2 的单精度 `log` 结果时，常规输入在四种测量下比标准库少用 10.8%～13.9% 的时间。相对 dev17，固定输入下快 1.0%，换输入后慢 3.0%，波动仍在。逐次释放时，长度 3～5 的常规单精度 `log` 也比 dev17 慢。使用静态库的 C++ 调用方升级时请重新编译并链接。
-
-详见 [dev18 特殊值与数组对数](docs/comparison-log-repair.md)、[dev17 小块缓存与极短数组](docs/comparison-small-cache.md)、[dev16 极短数组与结果保留](docs/comparison-retained-buffers.md)、[dev15 分配与尾部处理](docs/comparison-allocation.md)、[dev14 极短数组与回退排查](docs/comparison-tiny-arrays.md)和 [dev13 短数组与反三角函数](docs/comparison-short-arrays.md)。标量测试见 [dev11 连续调用报告](docs/comparison-throughput.md)和 [dev10 延迟报告](docs/comparison-scalar.md)。
+在 Windows x64 上，常规、压力和关闭 FMA 的压力测试合计 2,136,966 个样本。Radix 标量、数组与 MPFR 的舍入结果一致。验证范围和性能对比见 [0.4.0 验证报告](docs/release-0.4.0.md)，各轮优化记录见[历史索引](docs/history/README.md)。实测结果不构成全域正确舍入证明。
 
 <details>
 <summary>查看或切换 SIMD 与 FMA 后端</summary>

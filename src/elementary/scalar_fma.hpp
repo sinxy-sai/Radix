@@ -1,6 +1,6 @@
 #pragma once
 
-#include "backend/scaled_exp.hpp"
+#include "kernels/scaled_exp.hpp"
 #include <bit>
 #include <cstdint>
 

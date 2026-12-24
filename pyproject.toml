@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "radix-math"
-version = "0.4.0.dev18"
+version = "0.4.0"
 description = "C++20 arithmetic and elementary functions with Python bindings"
 readme = "README.md"
 license = "MIT"
@@ -23,7 +23,7 @@ accuracy = ["gmpy2>=2.2,<3"]
 cmake.version = ">=3.21"
 wheel.packages = ["python/radix"]
 build-dir = "build/python/{wheel_tag}"
-sdist.exclude = ["/build/**", "/dist/**", "/.venv/**", "**/__pycache__/**", "*.pyc"]
+sdist.exclude = ["/build/**", "/dist/**", "/.venv/**", "/Radix-05.zip", "**/__pycache__/**", "*.pyc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]

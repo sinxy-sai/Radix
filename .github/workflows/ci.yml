@@ -36,6 +36,9 @@ jobs:
         run: python -m pip install ".[test,accuracy]"
       - name: Native, Python and rounding boundary tests
         run: python -m accuracy.verify ${{ inputs.full && 'full' || 'quick' }} --build build/ci
+      - name: Installed CMake targets
+        if: ${{ !inputs.full }}
+        run: python -m accuracy.installed --build build/ci
       - name: Accuracy harness tests
         if: ${{ !inputs.full }}
         run: python -m pytest -q accuracy/test_check.py
@@ -65,6 +68,7 @@ jobs:
           build/ci/benchmarks/radix_compare --near
           build/ci/benchmarks/radix_compare --entry
           python -m benchmarks.interleave build/ci/benchmarks/radix_compare build/ci/benchmarks/radix_compare --mode quick --rounds 1 --out build/reports/paired
+          python -m benchmarks.regression build/reports/paired --mode quick --out build/reports/paired/summary.csv
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512 --focused
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512 --trig
@@ -82,6 +86,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $exe = "build/ci/benchmarks/Release/radix_compare.exe"
           python -m benchmarks.interleave $exe $exe --mode quick --rounds 1 --out build/reports/paired
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m benchmarks.regression build/reports/paired --mode quick --out build/reports/paired/summary.csv
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m accuracy.rounding --native build/ci/benchmarks/Release/radix_compare.exe --samples 512
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

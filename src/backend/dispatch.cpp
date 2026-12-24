@@ -27,7 +27,9 @@ bool available() noexcept {
 #endif
 }
 
-bool enabled() noexcept {
+}  // namespace
+
+bool avx2_enabled() noexcept {
     static const bool result = [] {
         const char* disable = std::getenv("RADIX_DISABLE_SIMD");
         return !(disable && std::string_view(disable) == "1") && available();
@@ -35,16 +37,14 @@ bool enabled() noexcept {
     return result;
 }
 
-}  // namespace
-
-const char* name() noexcept { return enabled() ? "avx2" : "scalar"; }
+const char* name() noexcept { return avx2_enabled() ? "avx2" : "scalar"; }
 
 bool fma_enabled() noexcept {
 #if defined(RADIX_HAS_FMA)
     static const bool fused = []() -> bool {
-        // AVX2 and FMA3 have independent feature bits. enabled() also
+        // AVX2 and FMA3 have independent feature bits. avx2_enabled() also
         // checks the OS support for saving XMM and YMM state.
-        if (!enabled()) return false;
+        if (!avx2_enabled()) return false;
         const char* disable = std::getenv("RADIX_DISABLE_FMA");
         if (disable && std::string_view(disable) == "1") return false;
 #if defined(_MSC_VER)
@@ -60,21 +60,5 @@ bool fma_enabled() noexcept {
     return false;
 #endif
 }
-
-template<Real T>
-std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
-                   Unary<T> fallback, Binary<T> binary) noexcept {
-#ifdef RADIX_HAS_AVX2
-    if (enabled()) return avx2::prefix(op, a, b, out, fallback, binary);
-#else
-    (void)op; (void)a; (void)b; (void)out; (void)fallback; (void)binary;
-#endif
-    return 0;
-}
-
-template std::size_t prefix(Op, VectorView<float>, VectorView<float>, std::span<float>,
-                            Unary<float>, Binary<float>) noexcept;
-template std::size_t prefix(Op, VectorView<double>, VectorView<double>, std::span<double>,
-                            Unary<double>, Binary<double>) noexcept;
 
 }  // namespace radix::backend

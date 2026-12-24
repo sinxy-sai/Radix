@@ -1,6 +1,6 @@
 # FMA 舍入判定
 
-目标是减少常规输入的算术和访存开销，同时保留 [dev8 的加精机制](multiword-rounding.md)。[新内核](../src/backend/fused_power.hpp)供标量和四路 AVX2 共用，处理 `exp`、`exp2`、`expm1`、`log`、`log1p`、`log2`、`log10` 和 `pow`。运行时要求检测到 AVX2 和 FMA3。未启用 FMA 或超出快速路径的范围时仍有原有实现。新增只读表共 24 KiB，运行时不依赖 MPFR。
+目标是减少常规输入的算术和访存开销，同时保留 [dev8 的加精机制](multiword-rounding.md)。[新内核](../src/elementary/kernels/fused_power.hpp)供标量和四路 AVX2 共用，处理 `exp`、`exp2`、`expm1`、`log`、`log1p`、`log2`、`log10` 和 `pow`。运行时要求检测到 AVX2 和 FMA3。未启用 FMA 或超出快速路径的范围时仍有原有实现。新增只读表共 24 KiB，运行时不依赖 MPFR。
 
 ## 一次判定
 
@@ -12,11 +12,11 @@ RN(h + RN(l − ε)) = RN(h + RN(l + ε))
 
 且两侧包住真值，就能直接采用相同的舍入结果。计算加权误差时用 FMA 将乘法和加减合为一次舍入，预算包含修正项自身的舍入误差。使用带符号的权重时，两个端点可能交换位置，相等判定不受影响。
 
-端点不一致时从原始参数执行双字重算，再按需进入六字区间或 BigInt。复合幂的精确中点检查、次正规网格的中点取偶及无穷大、NaN、带符号零的处理沿用通用路径。[数组实现](../src/backend/avx2_math.hpp)将端点不一致的元素记在四位掩码中，只对这些元素调用标量函数。遇到超出对数或幂快速路径输入范围的组时仍允许整组回退。
+端点不一致时从原始参数执行双字重算，再按需进入六字区间或 BigInt。复合幂的精确中点检查、次正规网格的中点取偶及无穷大、NaN、带符号零的处理沿用通用路径。[数组实现](../src/elementary/kernels/avx2_math.hpp)将端点不一致的元素记在四位掩码中，只对这些元素调用标量函数。遇到超出对数或幂快速路径输入范围的组时仍允许整组回退。
 
 ## 对数
 
-对正规正数 x = 2ᵏm，1 ≤ m < 2，用尾数的前 10 个小数位索引 [1,024 格表](../src/backend/fused_tables.hpp)。每格存放整数 j 加上 ln(1024/j) 的高位，另一张表存其低位。高位量化到 2⁻⁴⁰，足以使 k·ln 2 的高位与表高位精确相加。余量 r = mj/1024 − 1 位于 2⁻⁶² 网格，|r| ≤ 0.0012 < 2⁻⁹，融合乘减可精确表示。
+对正规正数 x = 2ᵏm，1 ≤ m < 2，用尾数的前 10 个小数位索引 [1,024 格表](../src/elementary/kernels/fused_tables.hpp)。每格存放整数 j 加上 ln(1024/j) 的高位，另一张表存其低位。高位量化到 2⁻⁴⁰，足以使 k·ln 2 的高位与表高位精确相加。余量 r = mj/1024 − 1 位于 2⁻⁶² 网格，|r| ≤ 0.0012 < 2⁻⁹，融合乘减可精确表示。
 
 令 b 为两项高位之和。用 FastTwoSum 求 b + r 及残差，记舍入后的主项为 h。只有中心恰好代表 1 时 b 为零，此时加法和残差也精确。把残差、表低位和从二次到七次的泰勒多项式合入修正。换底通过拆分的倒数常量和乘积残差完成。非直接计算的 `log1p` 还会加上 1+x 的加法残差除以高位的值。
 
@@ -44,7 +44,7 @@ W 的系数 = 2·(8u + 0.51·(γ(6) + 2γ(18)B + B⁵/(120(1−B))))
 
 ## dev13 的四路反正切
 
-[向量内核](../src/backend/avx2_math.hpp)和[分段表](../src/backend/atan_grid.hpp)用于 AVX2 + FMA3 的 `atan`。取 a = |x|。在 a < 255 时，保留 RN(1 + a) 的指数和前七位小数，减去 1 得到 c。表内存储 atan(c) 的高低两部分。余量 r = (a − c)/(1 + ac)，因此 atan(a) = atan(c) + atan(r)。
+[向量内核](../src/elementary/kernels/avx2_math.hpp)和[分段表](../src/elementary/kernels/atan_grid.hpp)用于 AVX2 + FMA3 的 `atan`。取 a = |x|。在 a < 255 时，保留 RN(1 + a) 的指数和前七位小数，减去 1 得到 c。表内存储 atan(c) 的高低两部分。余量 r = (a − c)/(1 + ac)，因此 atan(a) = atan(c) + atan(r)。
 
 对每个分段，设步长为 Δ。[检查脚本](../accuracy/bounds.py)用 max(0, (1 + c)/(1 + u) − 1) 和 c + Δ 包住 a。上下端点都要检查，因为舍入可能让 a 略小于 c。分母恒正，r 随 a 递增。脚本逐格核对 |r| ≤ 1/128 和快速求和所需的大小关系。非零 c 满足 c/2 ≤ a ≤ 2c，故 a − c 精确。分母高位 d = RN(1 + ac) 在 1 到 2¹⁶ 之间，1 − d 也能精确表示。用 FMA 求出分母残差，再用一次倒数和两次乘减求商的修正。
 
@@ -60,7 +60,7 @@ W 的系数 = 2·(8u + 0.51·(γ(6) + 2γ(18)B + B⁵/(120(1−B))))
 
 ## 单精度数组对数
 
-[向量实现](../src/backend/avx2_math.hpp)在扩展精度前取出 binary32 尾数的高十位。正的正规数有 24 位有效数字，乘以至多 11 位的格号系数 j 后可以用 binary64 精确表示。二的幂缩放和减 1 也精确。
+[向量实现](../src/elementary/kernels/avx2_math.hpp)在扩展精度前取出 binary32 尾数的高十位。正的正规数有 24 位有效数字，乘以至多 11 位的格号系数 j 后可以用 binary64 精确表示。二的幂缩放和减 1 也精确。
 
 记归约余量为 r，合并后的表高位为 b，表低位为 t。内核计算 b + r + t − r²/2 + r³/3 − r⁴/4 + r⁵/5。对数表的逐格检查给出 |r| ≤ R = 0.0012 和 |r| ≤ 4|b+r|。每个非零 b 的格内，b+r 不变号，比值的最大值在端点取得。b 为零的两格中 t 也为零。高阶项和表低位合计小于非零主项绝对值的一半，因而归一化到最终结果时最多放大 8 倍。误差预算为
 
@@ -120,6 +120,6 @@ E = 2 · (A/64 + δ/(1 − δ) + (N + 1) · γ(64))
 
 ## 如何验证
 
-运行 `python -m accuracy.bounds` 检查表值、系数和上述预算不等式。输出的 `grid_*`、`float_acos`、`float_log` 和 `float_log_direct` 数值是估算误差除以预留量，均应小于 1。运行 `python -m accuracy.verify focus` 检查分段接缝、负零、精确中点、混合向量与随机筛选难例。完整样本和计时见 [dev9 对照报告](comparison-fused.md)、[dev14 短数组报告](comparison-tiny-arrays.md)、[dev15 分配与尾部处理报告](comparison-allocation.md)、[dev16 极短数组报告](comparison-retained-buffers.md)和 [dev18 特殊值与数组对数报告](comparison-log-repair.md)。
+运行 `python -m accuracy.bounds` 检查表值、系数和上述预算不等式。输出的 `grid_*`、`float_acos`、`float_log` 和 `float_log_direct` 数值是估算误差除以预留量，均应小于 1。运行 `python -m accuracy.verify focus` 检查分段接缝、负零、精确中点、混合向量与随机筛选难例。完整样本和计时见 [dev9 对照报告](history/comparison-fused.md)、[dev14 短数组报告](history/comparison-tiny-arrays.md)、[dev15 分配与尾部处理报告](history/comparison-allocation.md)、[dev16 极短数组报告](history/comparison-retained-buffers.md)和 [dev18 特殊值与数组对数报告](history/comparison-log-repair.md)。
 
 推导假定 IEEE binary64、最近舍入、中点取偶、保留次正规数、按规定次序求值。单精度入口在最后还要转换到 binary32。误差项的分解和运算次数由人工分析，脚本核验常量和不等式。样本一致不能证明全域正确舍入，也没有验证所有编译器的指令序列。

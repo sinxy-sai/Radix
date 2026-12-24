@@ -33,6 +33,37 @@ void run() {
     check(ar::round(std::nextafter(T{0.5}, T{0})) == 0, "below half");
     check(ar::fmod(L::max(), L::denorm_min()) == 0, "extreme exponent difference");
 
+    check(identical(ar::round(-T{0}), -T{0}), "round negative zero");
+    check(identical(ar::round(-L::infinity()), -L::infinity()), "round infinity");
+    check(std::isnan(ar::round(L::quiet_NaN())), "round nan");
+    for (int i = 0; i < L::digits; ++i) {
+        // Use the two exact integers. MinGW round can round the predecessor
+        // of 0.5 to 1 when its intermediate addition rounds up.
+        const T upper = std::ldexp(T{1}, i);
+        const T tie = upper - T{0.5};
+        for (T v : {std::nextafter(tie, T{0}), tie, std::nextafter(tie, L::infinity())}) {
+            const T expected = v < tie ? upper - T{1} : upper;
+            check(identical(ar::round(v), expected), "round near positive tie");
+            check(identical(ar::round(-v), -expected), "round near negative tie");
+        }
+    }
+
+    T storage[73]{};
+    for (int i = 1; i <= 72; ++i) storage[i] = T(i) / 8;
+    for (std::size_t n = 1; n <= 72; ++n) {
+        const radix::VectorView<T> v(storage + 1, n);
+        const auto left = ar::subtract<T>(b, v);
+        const auto right = ar::divide<T>(v, b);
+        const auto both = ar::multiply<T>(v, v);
+        const auto rounded = ar::floor<T>(v);
+        for (std::size_t i = 0; i < n; ++i) {
+            check(identical(left[i], b[0] - v[i]), "broadcast left");
+            check(identical(right[i], v[i] / b[0]), "broadcast right");
+            check(identical(both[i], v[i] * v[i]), "array operands");
+            check(identical(rounded[i], std::floor(v[i])), "unaligned unary");
+        }
+    }
+
     std::mt19937_64 rng(2026);
     for (int i = 0; i < 5000; ++i) {
         const T x = std::bit_cast<T>(static_cast<UInt>(rng()));

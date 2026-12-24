@@ -1,5 +1,5 @@
 #include <radix/elementary.hpp>
-#include "backend/scalar/elementwise.hpp"
+#include "elementwise.hpp"
 #include "sqrt_kernel.hpp"
 
 namespace radix::elementary {

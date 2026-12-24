@@ -1,13 +1,7 @@
 #include <radix/elementary.hpp>
-#include "backend/scalar/elementwise.hpp"
+#include "elementwise.hpp"
 
 namespace radix::elementary {
-
-#ifdef RADIX_HAS_FMA
-namespace detail {
-bool resolve_native() noexcept;
-}
-#endif
 
 RADIX_SIMD_UNARY(exp);
 RADIX_SIMD_UNARY(expm1);
@@ -39,7 +33,7 @@ Buffer<T> log(VectorView<T> x) {
         }
     }
 #endif
-    return backend::scalar::map<backend::Op::log>(x, scalar);
+    return detail::map<backend::Op::log>(x, scalar);
 }
 template float log(float) noexcept;
 template double log(double) noexcept;

@@ -1,24 +1,6 @@
 # 精度验证与性能基准
 
-[0.4.0.dev18 特殊值与数组对数报告](comparison-log-repair.md) 对照 dev17 和 C++ 标准库，检查含特殊值的数组、同时保留 32 个结果时的波动以及长度 6 到 4,097 的单精度 `log`。
-
-[0.4.0.dev17 小块缓存与极短对数报告](comparison-small-cache.md) 对照 dev16 和 C++ 标准库，分别测量缓冲区复用、长度 2 和 3 的单精度 `log` 及成批保留结果的耗时。
-
-[0.4.0.dev16 极短数组与结果保留报告](comparison-retained-buffers.md) 对照 dev15 和 C++ 标准库，测量长度 1 到 3 的双精度 `acos`，并分别保留 8、32、64、128 个返回结果，检查分配开销。
-
-[0.4.0.dev15 分配与尾部处理报告](comparison-allocation.md) 对照 dev14 和 C++ 标准库，区分连续释放与同时保留结果的成本，并通过预分配输出复测 `log1p`。
-
-[0.4.0.dev14 极短数组报告](comparison-tiny-arrays.md) 对照 dev13 和 C++ 标准库，分别列出长度 4 到 6 的双精度 `acos`、单精度短数组 `log` 以及 `log1p`、`atan2` 的三版本复测结果。
-
-[0.4.0.dev13 短数组与反三角函数报告](comparison-short-arrays.md) 对照 dev12 和 C++ 标准库，列出十五项数组运算、不同长度的 `log` 及多组 `acos`、`atan` 输入的配对结果。
-
-[0.4.0.dev12 数组性能报告](comparison-arrays.md) 对比 dev11、dev12 和 C++ 标准库的十五项数组运算，单独检查数组长度、取值范围和异常元素对 `log` 的影响。
-
-[0.4.0.dev11 连续调用报告](comparison-throughput.md) 对比 dev9、dev10、dev11 和标准库，区分连续调用、串行依赖链和数组吞吐量，并复核接近 1 的 `log10`。
-
-[0.4.0.dev10 标量延迟报告](comparison-scalar.md) 分别对照 `exp`、`log` 和 `log10` 的串行依赖链与独立调用，包含误差预算、分格边界检查及复测命令。
-
-[0.4.0.dev9 对照报告](comparison-fused.md) 给出指数、对数、幂及数组与 dev7、dev8、C++ 标准库的同机对照。历史结果见 [dev8 多字浮点](comparison-multiword.md)、[dev7 自适应舍入](comparison-adaptive.md)、[dev6 三角与对数](comparison-bounds.md)、[dev5 舍入与调度](comparison-rounding.md)、[dev4 系数量化](comparison-quantized.md)、[dev3 极小极大逼近](comparison-minimax.md)、[dev2 融合乘加](comparison-fma.md) 和 [dev1 对数与幂](comparison-0.4.md)。
+[0.4.0 验证报告](release-0.4.0.md) 汇总正式版本结果和适用条件。开发期间的 19 篇专项报告见[历史索引](history/README.md)。
 
 ## 自动测试
 
@@ -31,9 +13,18 @@
 | 日常 | `python -m accuracy.verify` | CTest、Python 接口、186 个固定舍入边界 |
 | 专项 | `python -m accuracy.verify focus` | 指数、对数和幂，含解析预算、分段边界、129 个固定输入和 256 个筛选难例 |
 | 三角专项 | `python -m accuracy.verify focus --group trig` | 三角和反三角，含归约、端点、57 个固定输入和 224 个筛选难例 |
-| 完整 | `python -m accuracy.verify full` | 全部自测、禁用 SIMD 的接口测试、两类固定边界与 1,920 个筛选难例、常规及完整压力组、关闭 FMA 的边界及另一种子的 376,832 个压力结果 |
+| 完整 | `python -m accuracy.verify full` | 全部自测、独立安装和链接、禁用 SIMD 的接口测试、两类固定边界与 1,920 个筛选难例、常规及完整压力组、关闭 FMA 的边界及另一种子的 376,832 个压力结果 |
 
-各级可独立运行。专项每个函数从 8,192 个候选中取 32 个，完整验证从 131,072 个候选中取 128 个。完整验证会检查标量和数组对参考值的偏差数，在固定的常规和压力样本上要求保持 dev8 的零偏差记录。通用精度阈值仍见下表。输出按级别放在 `build/reports` 中，重复运行覆盖同名报告。用 `--build` 和 `--out` 指定构建目录和报告根目录。常规 CI 另保留验证工具自测、缩小的无 FMA 压力检查和基准冒烟测试，可在 GitHub Actions 手动选择完整验证。
+各级可独立运行。专项每个函数从 8,192 个候选中取 32 个，完整验证从 131,072 个候选中取 128 个。完整验证会检查标量和数组对参考值的偏差数，在固定的常规和压力样本上要求零偏差。原生比较程序与 Python 包的版本必须相同。通用精度阈值仍见下表。输出按级别放在 `build/reports` 中，重复运行覆盖同名报告。用 `--build` 和 `--out` 指定构建目录和报告根目录。常规 CI 另保留验证工具自测、缩小的无 FMA 压力检查和基准冒烟测试，可在 GitHub Actions 手动选择完整验证。
+
+### 按模块检查
+
+只修改一个模块时，可以先用 CTest 标签定位问题。可用标签包括 `core`、`arithmetic`、`elementary`、`backend`、`accuracy` 和 `concurrency`。完整验证会另建空安装目录，用独立工程逐个链接公开的 CMake 目标，防止漏装头文件和传递依赖。
+
+```sh
+ctest --test-dir build/native -C Release -L backend --output-on-failure
+python -m accuracy.installed --build build/native
+```
 
 也可以独立运行下列组件。
 
@@ -95,7 +86,7 @@ python -m accuracy.rounding --native build/native/benchmarks/Release/radix_compa
 
 ## 与标准库对比
 
-`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录原生程序实际选中的路径。具体构建方式和结果解读见 [dev8 报告](comparison-multiword.md)。
+`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录原生程序实际选中的路径。具体构建方式和结果解读见 [dev8 报告](history/comparison-multiword.md)。
 
 `radix_compare --elementary` 仅测双精度的 16 个初等函数。`radix_compare --entry` 只测 9 个有短路径的标量入口。除 `pow(x, 1)` 外，测试输入按 2⁻⁸⁰ 缩小，函数能在少量判断后返回。这项测量包括驱动的间接调用、实参读取、分派、内核判断和结果写入，不单独计量某条指令。
 
@@ -159,3 +150,14 @@ C++ 数组耗时含返回结果分配与释放。Python 计时包括输入转换
 | `pow` | 204.9 ns | 824.6 μs |
 
 数据取自本机的一次运行。超大角度、特殊值和大范围广播会触发不同路径，需按实际工作负载另行测量。
+
+## 与基线交替计时
+
+使用同一编译器、优化选项和处理器，分别保留两个构建的 `radix_compare`。每次使用空目录，以免混入旧轮次。下面的路径以 Windows 为例。
+
+```sh
+python -m benchmarks.interleave build/baseline/radix_compare.exe build/native/benchmarks/Release/radix_compare.exe --mode full --rounds 4 --out build/reports/paired
+python -m benchmarks.regression build/reports/paired --out build/reports/paired-summary.csv
+```
+
+`vs_before` 是候选版本除以基线的逐轮耗时比中位数，`vs_std` 使用同轮的标准库时间作分母。数值小于 1 表示候选更快。`vs_min` 使用每轮最快一批，`std_control` 反映相同标准库循环的波动。汇总对各函数等权使用几何平均。耗时受机器状态影响，先复测异常项并检查对照，再判断是否回退。

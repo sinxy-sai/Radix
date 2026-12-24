@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.21)
+project(RadixConsumer LANGUAGES CXX)
+find_package(Radix 0.4 CONFIG REQUIRED)
+enable_testing()
+
+# Each consumer sees only the installed headers and its requested target.
+foreach(module IN ITEMS core arithmetic elementary radix)
+    if(module STREQUAL "radix")
+        set(source ../../examples/cpp/main.cpp)
+    else()
+        set(source ${module}.cpp)
+    endif()
+    add_executable(consumer_${module} ${source})
+    target_link_libraries(consumer_${module} PRIVATE radix::${module})
+    add_test(NAME installed.${module} COMMAND consumer_${module})
+endforeach()

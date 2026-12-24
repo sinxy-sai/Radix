@@ -1,5 +1,5 @@
 #include <radix/radix.hpp>
-#include "backend/dispatch.hpp"
+#include "elementary/kernels/dispatch.hpp"
 #include "check.hpp"
 
 #include <cmath>

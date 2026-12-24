@@ -1,5 +1,5 @@
 #include "reduction.hpp"
-#include "backend/trig_kernel.hpp"
+#include "kernels/trig_kernel.hpp"
 
 #include <algorithm>
 #include <array>

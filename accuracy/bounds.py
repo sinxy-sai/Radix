@@ -88,7 +88,7 @@ def log_cells(header):
 
 
 def log_bounds(src=SRC, far=False):
-    backend = src / "backend"
+    backend = src / "elementary/kernels"
     r = log_cells((backend / "log_tables.hpp").read_text(encoding="utf-8"))
     coeffs = array((backend / "minimax.hpp").read_text(encoding="utf-8"), "log_tail")
     require(len(coeffs) == 8, "log degree")
@@ -293,7 +293,7 @@ def fused_reduction(source, radius):
 
 def refinement_bound(src):
     """Relative error budget after recomputing with double-word Taylor series."""
-    kernel = (src / "backend/trig_kernel.hpp").read_text(encoding="utf-8")
+    kernel = (src / "elementary/kernels/trig_kernel.hpp").read_text(encoding="utf-8")
     a, b, c = map(abs, words(kernel.split("const V first = x -", 1)[1].split("}", 1)[0]))
     pi = enclose(g.const_pi)
     split = distance([x/2 for x in pi], a+b+c)
@@ -338,7 +338,7 @@ def refinement_bound(src):
         require(0 <= point-128 and point+10 <= 256, "table fraction bits")
     frac = Q(1, 2**123)+Q(1, 2**249)+Q(1, 2**96)+128*U**2
     require((frac*pi[1]/512+128*U**2)*2**27 < Q(1, 2**70), "table fraction error")
-    table = (src / "backend/refinement.hpp").read_text(encoding="utf-8")
+    table = (src / "elementary/kernels/refinement.hpp").read_text(encoding="utf-8")
     tails = []
     for name, values in refinement_polynomials():
         pairs = words(table.split(f" {name}_extended[] {{", 1)[1].split("};", 1)[0])
@@ -385,10 +385,10 @@ def short_acos_edges(native):
 def trig_bounds(src=SRC):
     source = (src / "elementary/scalar_trig.hpp").read_text(encoding="utf-8")
     series = series_coefficients(source)
-    radius = angle_reduction((src / "backend/trig_kernel.hpp").read_text(encoding="utf-8"))
+    radius = angle_reduction((src / "elementary/kernels/trig_kernel.hpp").read_text(encoding="utf-8"))
     radius += Q(1, 2**30)
     fused_reduction(source, radius)
-    rotation_table((src / "backend/circular_table.hpp").read_text(encoding="utf-8"), radius)
+    rotation_table((src / "elementary/kernels/circular_table.hpp").read_text(encoding="utf-8"), radius)
     t = Q(1, 320)
     require(radius < t, "Taylor radius")
     # ds is measured relative to |t|, dc in absolute units.
@@ -405,7 +405,7 @@ def trig_bounds(src=SRC):
     rotation = (error + 2*U*mag + 16*U**2 + gamma(6)*(mag + 6*U)) / Q(32, 100)
     tangent = 2*rotation*(1+10*U)/(1-2*rotation) + 300*U**2
     bounds = {"small": small_bound(series), "rotation": rotation, "tangent": tangent}
-    bounds["inverse"] = inverse_bounds((src / "backend/inverse_table.hpp").read_text(encoding="utf-8"))
+    bounds["inverse"] = inverse_bounds((src / "elementary/kernels/inverse_table.hpp").read_text(encoding="utf-8"))
     # The short FMA kernel encloses the unnormalized correction before
     # adding it to the high word. The same polynomial has |terms| < 1/1000.
     native = (src / "elementary/native.cpp").read_text(encoding="utf-8")
@@ -415,13 +415,13 @@ def trig_bounds(src=SRC):
     require(4*bounds["inverse"] + gamma(1)*(Q(1, 512)+guard) < guard, "short acos endpoints")
     short_acos_edges(native)
     bounds["refined"] = refinement_bound(src)
-    limits = (src / "backend/rounding.hpp").read_text(encoding="utf-8")
+    limits = (src / "elementary/kernels/rounding.hpp").read_text(encoding="utf-8")
     return check_margins(source+limits, bounds)
 
 
 def power_bounds(src=SRC):
     """Unscaled exp reconstruction and error amplification in y*ln(x)."""
-    backend = src / "backend"
+    backend = src / "elementary/kernels"
     tables = (backend / "log_tables.hpp").read_text(encoding="utf-8")
     extra = (backend / "power_refinement.hpp").read_text(encoding="utf-8")
     limits = (backend / "rounding.hpp").read_text(encoding="utf-8")
@@ -604,7 +604,7 @@ def float_log_bounds(backend, radius, direct):
 
 def fused_bounds(src=SRC):
     """Bounds for the FMA endpoint test. See docs/fused-rounding.md."""
-    backend = src / "backend"
+    backend = src / "elementary/kernels"
     table = (backend / "fused_tables.hpp").read_text(encoding="utf-8")
     kernel = (backend / "fused_power.hpp").read_text(encoding="utf-8")
     packed, tails = array(table, "packed"), array(table, "tails")
@@ -740,7 +740,7 @@ def scaled_exp_bound(table, backend):
 
 def scalar_bounds(src=SRC):
     """Check the independent scalar FMA grids and both log bases."""
-    backend = src / "backend"
+    backend = src / "elementary/kernels"
     table = (backend / "scalar_tables.hpp").read_text(encoding="utf-8")
     kernel = (src / "elementary/scalar_fma.hpp").read_text(encoding="utf-8")
     shared = (backend / "fused_tables.hpp").read_text(encoding="utf-8")

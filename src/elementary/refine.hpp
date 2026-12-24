@@ -1,6 +1,6 @@
 #pragma once
 
-#include "backend/refinement.hpp"
+#include "kernels/refinement.hpp"
 
 #include <cstddef>
 

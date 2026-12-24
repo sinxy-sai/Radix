@@ -1,6 +1,6 @@
 #pragma once
 
-#include "backend/log_kernel.hpp"
+#include "kernels/log_kernel.hpp"
 #include "scalar_exp.hpp"
 #include "sqrt_kernel.hpp"
 

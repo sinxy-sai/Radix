@@ -2,7 +2,7 @@
 
 #include "backend/compensated.hpp"
 #include "backend/dispatch.hpp"
-#include "backend/exp_coefficients.hpp"
+#include "kernels/exp_coefficients.hpp"
 
 #include <algorithm>
 #include <cmath>

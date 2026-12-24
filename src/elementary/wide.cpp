@@ -2,7 +2,7 @@
 #include "multiword.hpp"
 #include "positive.hpp"
 #include "sqrt_kernel.hpp"
-#include "backend/trig_kernel.hpp"
+#include "kernels/trig_kernel.hpp"
 
 namespace radix::elementary::detail {
 namespace {

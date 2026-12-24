@@ -1,6 +1,6 @@
 #pragma once
 
-#include "backend/trig_kernel.hpp"
+#include "kernels/trig_kernel.hpp"
 
 #include <bit>
 #include <cmath>

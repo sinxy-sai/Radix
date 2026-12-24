@@ -2,11 +2,11 @@
 
 #include <radix/elementary.hpp>
 #include "backend/dispatch.hpp"
-#include "backend/circular_table.hpp"
-#include "backend/inverse_table.hpp"
+#include "kernels/circular_table.hpp"
+#include "kernels/inverse_table.hpp"
 #include "adaptive.hpp"
-#include "backend/trig_kernel.hpp"
-#include "backend/rounding.hpp"
+#include "kernels/trig_kernel.hpp"
+#include "kernels/rounding.hpp"
 #include "reduction.hpp"
 #include "refine.hpp"
 #include "scalar_sign.hpp"

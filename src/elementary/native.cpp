@@ -1,5 +1,5 @@
 #ifdef RADIX_HAS_FMA
-#include "backend/fma_ops.hpp"
+#include "kernels/fma_ops.hpp"
 #endif
 #include "scalar_math.hpp"
 

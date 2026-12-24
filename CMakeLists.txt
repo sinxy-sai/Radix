@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.4.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev18")
+set(RADIX_VERSION "${PROJECT_VERSION}")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
@@ -31,42 +31,9 @@ radix_module(core src/core/memory.cpp src/backend/dispatch.cpp)
 if(MSVC)
     set_source_files_properties(src/backend/dispatch.cpp PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
 endif()
-if(RADIX_ENABLE_SIMD AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$"
-        AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm" AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "ARM")
-    if(MSVC)
-        set(radix_avx2_flags "/arch:AVX2")
-    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        set(radix_avx2_flags "-mavx2")
-        if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-            # Windows x64 guarantees 16-byte stack alignment. MinGW GCC can
-            # emit aligned 32-byte moves for spilled YMM registers, even in
-            # functions using only unaligned loads for the input arrays.
-            include(CheckCXXCompilerFlag)
-            check_cxx_compiler_flag("-Wa,-muse-unaligned-vector-move" RADIX_HAS_UNALIGNED_MOVES)
-            if(RADIX_HAS_UNALIGNED_MOVES)
-                list(APPEND radix_avx2_flags "-Wa,-muse-unaligned-vector-move")
-            else()
-                message(WARNING "No unaligned vector move support in MinGW assembler. Using scalar kernels.")
-                unset(radix_avx2_flags)
-            endif()
-        endif()
-    endif()
-    if(radix_avx2_flags)
-        target_sources(radix_core PRIVATE src/backend/avx2.cpp)
-        target_compile_definitions(radix_core PRIVATE RADIX_HAS_AVX2)
-        set_source_files_properties(src/backend/avx2.cpp PROPERTIES COMPILE_OPTIONS "${radix_avx2_flags}")
-        if(RADIX_ENABLE_FMA)
-            set(radix_fma_flags "${radix_avx2_flags}")
-            if(NOT MSVC)
-                list(APPEND radix_fma_flags "-mfma")
-            endif()
-            target_sources(radix_core PRIVATE src/backend/avx2_fma.cpp)
-            target_compile_definitions(radix_core PRIVATE RADIX_HAS_FMA)
-            set_source_files_properties(src/backend/avx2_fma.cpp src/elementary/native.cpp
-                PROPERTIES COMPILE_OPTIONS "${radix_fma_flags}")
-        endif()
-    endif()
-endif()
+include(cmake/Backends.cmake)
+radix_register_kernels(core)
+radix_register_fma(core)
 target_compile_features(radix_core PUBLIC cxx_std_20)
 target_include_directories(radix_core PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
@@ -74,12 +41,17 @@ target_include_directories(radix_core PUBLIC
 
 radix_module(arithmetic src/arithmetic/arithmetic.cpp src/arithmetic/big_int.cpp
     src/arithmetic/fixed_point.cpp)
+radix_register_kernels(arithmetic src/arithmetic/kernels/avx2.cpp)
+
 radix_module(elementary src/elementary/sqrt.cpp src/elementary/exponential.cpp
-    src/elementary/trigonometry.cpp src/elementary/reduction.cpp src/elementary/adaptive.cpp
-    src/elementary/wide.cpp src/elementary/native.cpp)
+    src/elementary/trigonometry.cpp src/elementary/dispatch.cpp src/elementary/reduction.cpp src/elementary/adaptive.cpp
+    src/elementary/wide.cpp)
 target_link_libraries(radix_elementary PRIVATE radix::arithmetic)
+radix_register_kernels(elementary src/elementary/kernels/avx2.cpp)
 if(radix_fma_flags)
-    target_compile_definitions(radix_elementary PRIVATE RADIX_HAS_FMA)
+    radix_register_fma(elementary src/elementary/kernels/avx2_fma.cpp src/elementary/native.cpp)
+else()
+    target_sources(radix_elementary PRIVATE src/elementary/native.cpp)
 endif()
 
 add_library(radix INTERFACE)

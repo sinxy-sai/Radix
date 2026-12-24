@@ -32,6 +32,8 @@ def verify(tier, build, out, group):
         if tier == "full":
             tests.append("accuracy/test_check.py")
         run(python, "-m", "pytest", "-q", *tests)
+        if tier == "full":
+            run(python, "-m", "accuracy.installed", "--build", build)
     else:
         selected = ("power or log_cell or short_log or exp_centers" if group == "power" else
                     "trig or rotation or angle or inverse or reduction")
@@ -59,10 +61,18 @@ def verify(tier, build, out, group):
             stress = ["--stress"] if label != "normal" else []
             run(python, "-m", "benchmarks.compare", "--native", native, "--quick", *stress,
                 "--samples", str(samples), "--seed", str(seed), "--json", report, **env)
-            # The comparison CLI reports errors but only exits on disagreement
-            # between scalar and batch. Preserve the dev8 zero-error baseline.
-            rows = json.loads(report.read_text(encoding="utf-8"))["results"]
-            for row in rows:
+            # Also reject stale binaries and a silently disabled fallback test.
+            import radix
+            data = json.loads(report.read_text(encoding="utf-8"))
+            if data["version"] != radix.__version__:
+                raise RuntimeError(f"{native} and Python package versions differ")
+            if env and data["fma"]:
+                raise RuntimeError("FMA still active in the portable test")
+            if not data["results"]:
+                raise RuntimeError("empty accuracy report")
+            for row in data["results"]:
+                if row["batch_differences"]:
+                    raise ArithmeticError(f"{label} {row['op']}: scalar/array mismatch")
                 for path in ("radix", "batch"):
                     if row[path]["inexact"] or row[path]["special_errors"]:
                         raise ArithmeticError(f"{label} {row['bits']} {row['op']} {path}: {row[path]}")

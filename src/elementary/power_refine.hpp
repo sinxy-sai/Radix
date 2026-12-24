@@ -1,9 +1,9 @@
 #pragma once
 
 #include "adaptive.hpp"
-#include "backend/log_kernel.hpp"
-#include "backend/power_refinement.hpp"
-#include "backend/rounding.hpp"
+#include "kernels/log_kernel.hpp"
+#include "kernels/power_refinement.hpp"
+#include "kernels/rounding.hpp"
 #include "refine.hpp"
 
 #include <bit>
