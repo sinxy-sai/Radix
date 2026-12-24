@@ -129,7 +129,9 @@ def test_short_log():
 
     # These logs straddle binary32 rounding midpoints at the guard scale.
     # Rotate through the single-element remainder as well as full groups.
-    hard = np.array([0x3f7ffffe, 0x3f800006, 0x3fc0df69, 0x41825125, 0x0080300f],
+    # Include normal and subnormal inputs on both sides of the table guard.
+    hard = np.array([0x3f7ffffe, 0x3f800006, 0x3fc0df69, 0x41825125, 0x0080300f,
+                     0x57c01fc0, 0x451ffebe, 0x0002f4de, 0x00132655],
                     dtype=np.uint32).view(np.float32)
     # Two- and three-element groups must ignore inactive lanes, even when
     # a duplicated lane needs repair. Also cross each direct-series limit.
@@ -146,6 +148,19 @@ def test_short_log():
                     target, _ = certified("log", [a], 32)
                     assert same(value, target), (n, lane, a)
 
+    # Normalize each possible leading-bit position of a subnormal.
+    # Mix these with exceptional lanes and values close to rounding midpoints.
+    bits = np.array([u for i in range(23) for u in (1 << i, (2 << i) - 1)],
+                    dtype=np.uint32)
+    mixed = np.concatenate((hard, cases, bits.view(np.float32)))
+    expected = np.array([certified("log", [v], 32)[0] for v in mixed], dtype=np.float32)
+    for n in (2, 3, 6, 7, 8, 9, 10, 11, 16, 31, 32, 33, 65, 131):
+        for offset in range(0, len(mixed), n):
+            x = np.resize(np.roll(mixed, -offset), n)
+            target = np.resize(np.roll(expected, -offset), n)
+            for j, (value, ref) in enumerate(zip(elementary.log(x), target, strict=True)):
+                assert same(value, ref), (n, offset, j, x[j])
+
     for n in range(5, 33, 4):
         x = np.resize(hard, n)
         for arg in hard:
@@ -156,8 +171,7 @@ def test_short_log():
         target, _ = certified("log", [arg], 32)
         assert same(value, target), arg
 
-    # Partial final groups overlap earlier ones. Exercise direct, mixed
-    # and exceptional groups, including the last element.
+    # Exercise direct, mixed and exceptional groups through the last element.
     near = [math.nextafter(1., 0.), 1., math.nextafter(1., 2.), 1. + 2.**-8]
     limits = [-0., 0., -1., math.nan, math.inf, 2.**-1074, 2.**-1022, np.finfo(float).max]
     for n in range(1, 34):

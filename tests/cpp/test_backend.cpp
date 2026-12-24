@@ -43,10 +43,11 @@ void run() {
     }
     // Move an exceptional value through each overlapping tail and the
     // final element. Include both size cutoffs.
-    T short_inputs[33];
+    T short_inputs[67];
     for (std::size_t n = 1; n <= std::size(short_inputs); ++n) {
         for (std::size_t i = 0; i < n; ++i) short_inputs[i] = bases[i % std::size(bases)];
-        for (const T special : {-T{0}, T{-1}, L::denorm_min(), L::infinity(), L::quiet_NaN()}) {
+        for (const T special : {T{0}, -T{0}, T{-1}, L::denorm_min(), -L::denorm_min(),
+                                L::infinity(), -L::infinity(), L::quiet_NaN()}) {
             for (std::size_t j = 1; j <= n && j <= 4; ++j) {
                 short_inputs[n-j] = special;
                 const auto out = el::log<T>(View(short_inputs, n));
@@ -69,6 +70,17 @@ void run() {
                 check(same(b[i], el::atan(short_inputs[i])), "short atan repair");
             }
             short_inputs[j] = angles[j % std::size(angles)];
+        }
+    }
+    // Mix domain errors and exact endpoints with values requiring the full polynomial.
+    for (const T edge : {T{-1}, T{1}, T{-2}, T{2}, L::infinity(), -L::infinity(), L::quiet_NaN()}) {
+        for (std::size_t lane = 0; lane < 8; ++lane) {
+            T group[]{T{0}, T{0.25}, T{-0.75}, std::nextafter(T{1}, T{0}),
+                      -T{0}, T{0.5}, T{-0.5}, std::nextafter(T{-1}, T{0})};
+            group[lane] = edge;
+            const auto out = el::acos<T>(group);
+            for (std::size_t i = 0; i < 8; ++i)
+                check(same(out[i], el::acos(group[i])), "mixed acos lanes");
         }
     }
     // Force every bit in the repair mask, including bit 31 and overlaps.

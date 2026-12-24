@@ -564,16 +564,33 @@ def acos_grid_bounds(backend):
 
 
 def float_log_bounds(backend, radius, direct):
-    """The reduction is exact for normal binary32 inputs. See fused_bounds."""
+    """The reduction is exact for normalized binary32 significands. See fused_bounds."""
     kernel = (backend / "avx2_math.hpp").read_text(encoding="utf-8")
     body = kernel.split("V float_log_value(", 1)[1].split("\n}", 1)[0]
     coeffs = [Q(int(a), int(b)) for a, b in re.findall(r"(-?\d+)\./(\d+)", body)]
     require(coeffs == [Q(1, 3), -HALF, Q(1, 5), Q(-1, 4)], "float log polynomial")
     tail = (backend / "avx2_fma.cpp").read_text(encoding="utf-8")
-    for source, name in ((kernel, "float_log_series"), (tail, "float_log_tail")):
-        path = source.split(f"unsigned {name}(", 1)[1].split("\n}", 1)[0]
-        require("float_log_value<Ops>(r, base, tail)" in path
-                and all(f"1. {op} float_log_guard" in path for op in "+-"), name)
+    # Group, pair and scalar tail must use the same series and guard.
+    def body_of(source, name):
+        return source.split(f" {name}(", 1)[1].split("\n}", 1)[0]
+
+    for source, name in ((kernel, "round_float_log"), (tail, "store_log_pair")):
+        path = body_of(source, name)
+        require("double guard = float_log_guard" in path
+                and all(f"1. {op} guard" in path for op in "+-"), name)
+    last = body_of(tail, "float_log_tail")
+    require("float_log_value<Ops>(r, base, tail)" in last
+            and all(f"1. {op} float_log_guard" in last for op in "+-"), "float log tail")
+    require("float_log_value<Ops>(r, base, tail)" in body_of(kernel, "float_log_table"),
+            "float log table series")
+    for name in ("float_log", "mixed_float_log"):
+        require("round_float_log(float_log_table<Ops>(" in body_of(kernel, name), name)
+    near = body_of(kernel, "direct_float_log")
+    require("round_float_log(float_log_value<Ops>(" in near and "float_log_direct_guard" in near,
+            "float log direct series")
+    pair = body_of(tail, "float_log_pair")
+    require(pair.count("store_log_pair(float_log_value<LogPair, LogPair>") == 2
+            and "0., 0.), out, float_log_direct_guard)" in pair, "float log pair series")
     # |r| <= 4|base+r|, and the remaining terms perturb the sum by
     # less than 1/2. Allow for binary64 rounding before narrowing.
     error = 8*(gamma(16)/(1-radius) + radius**5/(6*(1-radius))) + gamma(4)
@@ -581,7 +598,8 @@ def float_log_bounds(backend, radius, direct):
     # are present. |log(1+d)| >= |d|/2 throughout the direct interval.
     direct_error = 2*(gamma(16)/(1-direct) + direct**5/(6*(1-direct))) + gamma(4)
     guard = constant(kernel, "float_log_guard")
-    return {"float_log": (error, guard), "float_log_direct": (direct_error, guard)}
+    direct_guard = constant(kernel, "float_log_direct_guard")
+    return {"float_log": (error, guard), "float_log_direct": (direct_error, direct_guard)}
 
 
 def fused_bounds(src=SRC):

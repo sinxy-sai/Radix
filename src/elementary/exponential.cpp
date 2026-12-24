@@ -23,21 +23,18 @@ Buffer<T> log(VectorView<T> x) {
             out[0] = scalar(x[0]);
             return out;
         }
-        if (x.size() >= 2 && x.size() <= 5 &&
-            (&detail::functions() == &detail::native || detail::resolve_native())) {
+        if (x.size() >= 2 && (&detail::functions() == &detail::native || detail::resolve_native())) {
+            if (x.size() == 2) return backend::avx2::tiny_log<2>(x.data(), +scalar);
             switch (x.size()) {
-                case 2: {
-                    if (x[0] > 0 && x[1] > 0) return backend::avx2::tiny_log<2>(x.data(), +scalar);
-                    // At most one ordinary logarithm remains. Skip the vector
-                    // polynomial and repair pass when either input is outside the domain.
-                    auto out = memory::detail::BufferAccess::output<T>(2);
-                    out[0] = scalar(x[0]);
-                    out[1] = scalar(x[1]);
-                    return out;
-                }
                 case 3: return backend::avx2::tiny_log<3>(x.data(), +scalar);
                 case 4: return backend::avx2::tiny_log<4>(x.data(), +scalar);
                 case 5: return backend::avx2::tiny_log<5>(x.data(), +scalar);
+                case 6: return backend::avx2::tiny_log<6>(x.data(), +scalar);
+                case 7: return backend::avx2::tiny_log<7>(x.data(), +scalar);
+                case 8: return backend::avx2::tiny_log<8>(x.data(), +scalar);
+                default:
+                    if (x.size() <= backend::avx2::short_limit) return backend::avx2::short_log(x, +scalar);
+                    return backend::avx2::array_log(x, +scalar);
             }
         }
     }

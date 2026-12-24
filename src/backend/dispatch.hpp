@@ -37,6 +37,12 @@ inline constexpr std::size_t short_limit = 32;
 template<int N>
 Buffer<float> tiny_log(const float* x, Unary<float> fallback);
 
+// The caller checks FMA3 support and 9 <= x.size() <= short_limit.
+Buffer<float> short_log(VectorView<float> x, Unary<float> fallback);
+
+// The caller checks FMA3 support and x.size() > short_limit.
+Buffer<float> array_log(VectorView<float> x, Unary<float> fallback);
+
 // The caller checks FMA3 support and 4 <= x.size() <= short_limit.
 template<Op Kernel, Real T>
 Buffer<T> short_unary(VectorView<T> x, Unary<T> fallback);
