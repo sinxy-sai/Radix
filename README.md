@@ -130,13 +130,13 @@ int main() {
 
 Radix 先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
-开发版 **0.4.0.dev15** 在 1,472,000 个双精度压力样本中，标量和数组结果均与 MPFR 参考值一致。对 `log`、`log1p`、`asin`、`acos`、`atan` 和 `atan2` 额外核对的 1,769,475 个单、双精度样本，以及 12,672 个短数组也全部一致。这些结果仅覆盖已测样本，无法证明全域正确舍入。
+开发版 **0.4.0.dev16** 的 1,472,000 个双精度压力样本和 154,455 个长度 1 到 3 的双精度 `acos` 数组中，标量与数组结果都与 MPFR 一致。这些检查只覆盖已测输入，无法证明全域正确舍入。
 
-在 Ryzen 7 7840HS、MSVC Release、AVX2 和 FMA3 环境下，长度 4,096 的十五项双精度数组运算全部快于 dev14 和 C++ 标准库循环。各项配对耗时比的几何平均较 dev14 低 4.8%，较标准库低 58.9%。
+在 Ryzen 7 7840HS、MSVC Release、AVX2 和 FMA3 环境下，用 32 组输入做 64 轮配对复测。长度 1、2、3 的双精度 `acos` 连续调用耗时比 C++ 标准库循环分别低 8.5%、20.2% 和 12.2%。预热后每批保留 32 份结果，长度 5 的双精度 `acos` 和长度 4 的单精度 `log` 耗时比 dev15 分别低 53.9% 和 59.7%，比使用同类缓冲区的标准库循环分别低 13.6% 和 11.2%。
 
-短数组连续调用并逐次释放时，长度 5 的双精度和单精度 `acos` 分别比标准库少用 7.3% 和 24.6% 的时间，长度 4 和 5 的单精度 `log` 分别少用 21.4% 和 17.5%。同时保留多份结果会削弱复用效果，长度 1 到 3 的双精度 `acos` 仍慢于标准库。升级到 dev15 时，C++ 调用方和静态库需要一起重新编译。
+逐次释放的 52 个常规短数组场景中，50 个快于标准库，长度 2 和 3 的单精度 `log` 未能超过标准库。长度 4,096 的十五项双精度数组运算都快于标准库，配对耗时比的几何平均比标准库低 63.5%，比 dev15 高 1.3%。独立进程复测的几何平均比 dev15 低 0.1%。使用静态库的 C++ 调用方升级时请重新编译并链接。
 
-详见 [dev15 分配与尾部处理](docs/comparison-allocation.md)、[dev14 极短数组与回退排查](docs/comparison-tiny-arrays.md)和 [dev13 短数组与反三角函数](docs/comparison-short-arrays.md)。标量测试见 [dev11 连续调用报告](docs/comparison-throughput.md)和 [dev10 延迟报告](docs/comparison-scalar.md)。
+详见 [dev16 极短数组与结果保留](docs/comparison-retained-buffers.md)、[dev15 分配与尾部处理](docs/comparison-allocation.md)、[dev14 极短数组与回退排查](docs/comparison-tiny-arrays.md)和 [dev13 短数组与反三角函数](docs/comparison-short-arrays.md)。标量测试见 [dev11 连续调用报告](docs/comparison-throughput.md)和 [dev10 延迟报告](docs/comparison-scalar.md)。
 
 <details>
 <summary>查看或切换 SIMD 与 FMA 后端</summary>

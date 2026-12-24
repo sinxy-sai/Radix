@@ -274,6 +274,29 @@ def test_inverse_seams():
 
 
 def test_short_inverse():
+    # Off-center scalar cells, the half-angle cutoff, and the tiny-input
+    # shortcut in every active lane of the one- to three-element path.
+    edges = [1 - (1 - i/128)/2**level for level in (4, 5) for i in range(64)]
+    tiny = neighbors([0., 2.**-55, .5, *edges, 63/64, 1.], np.float64)
+    difficult = [float.fromhex(h) for h in ("0x1.242596721274ep-1", "0x1.541d938051370p-1")]
+    cases = np.concatenate([tiny, -tiny, difficult, [np.nan, np.inf, -np.inf]])
+    reference = [(arg, certified("acos", [arg], 64)[0]) for arg in cases]
+    for n in (1, 2, 3):
+        for j in range(n):
+            x = np.array([.25, -.625, .875])[:n]
+            for arg, target in reference:
+                x[j] = arg
+                result = elementary.acos(x)
+                assert same(result[j], target), (n, j, arg)
+
+    # Both signs in each half-angle lane, including the smallest nonzero z.
+    for k in (7, 8, 16, 32, 50, 53):
+        right = 1. - 2.**-k
+        left = -np.nextafter(63/64, 1.)
+        for args in ([left, right], [right, left, right], [right, right], [left, left]):
+            for x, y in zip(args, elementary.acos(np.array(args)), strict=True):
+                assert same(y, certified("acos", [x], 64)[0]), x
+
     # Near binary32 rounding midpoints, at the polynomial floor, and on
     # both sides of the half-angle split. Rotate through the overlap.
     hard = np.array([0x3e7bf806, 0xbee98d71, 0xbde1ffbc, 0x3f12a599, 0x3f31e36f],

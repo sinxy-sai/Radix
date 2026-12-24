@@ -1,6 +1,8 @@
 #include <radix/core.hpp>
 #include "check.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <ranges>
@@ -76,6 +78,35 @@ void test_small_buffers() {
     check(complex[3] == Complex<double>{} && copy[15] == -3.f, "small complex storage");
 }
 
+void test_retained_buffers() {
+    // Reuse a full batch across types without assuming a particular order.
+    std::array<const void*, 32> released{};
+    {
+        std::array<Buffer<double>, 32> batch;
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            batch[i] = Buffer<double>(5);
+            batch[i][4] = static_cast<double>(i + 1);
+            released[i] = batch[i].data();
+        }
+        for (std::size_t i = 0; i < batch.size(); ++i)
+            check(batch[i][4] == static_cast<double>(i + 1), "independent retained buffers");
+    }
+    // Cross the cache limit with live buffers, then release the excess.
+    std::array<Buffer<float>, 97> live;
+    for (std::size_t i = 0; i < live.size(); ++i) {
+        live[i] = Buffer<float>(16);
+        if (i < released.size()) {
+            auto it = std::ranges::find(released, static_cast<const void*>(live[i].data()));
+            check(it != released.end(), "reuse a batch of small blocks");
+            *it = nullptr;
+        }
+        check(memory::is_aligned(live[i].data()) && live[i][15] == 0.f, "clean retained storage");
+        live[i][15] = static_cast<float>(i + 1);
+    }
+    for (std::size_t i = 0; i < live.size(); ++i)
+        check(live[i][15] == static_cast<float>(i + 1), "no alias after cache overflow");
+}
+
 void test_memory() {
     constexpr auto max = std::numeric_limits<std::size_t>::max();
     check(memory::checked_product(max, 0) == 0 && memory::checked_product(0, max) == 0, "zero extent");
@@ -115,6 +146,7 @@ void test_matrix() {
 int main() {
     test_memory();
     test_small_buffers();
+    test_retained_buffers();
     test_buffer<float>();
     test_buffer<double>();
     test_buffer<radix::Complex<float>>();

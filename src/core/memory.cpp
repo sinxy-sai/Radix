@@ -3,7 +3,6 @@
 #include <atomic>
 #include <limits>
 #include <new>
-#include <utility>
 
 namespace radix::memory {
 
@@ -18,49 +17,61 @@ namespace detail {
 
 namespace {
 
+// Limit retained storage to 4 KiB of payload, even after a large burst.
+// Live blocks never belong to the cache and may move between threads.
+constexpr std::size_t capacity = 4096 / alignment;
+
 #if defined(__MINGW32__)
-// MinGW can retire emulated TLS before running C++ thread destructors.
-// Share one spare instead. Its own address marks shutdown, so later
-// destruction of static buffers goes straight to aligned delete.
-constinit std::atomic<void*> spare{nullptr};
+// MinGW can retire emulated TLS before C++ thread destructors run.
+// Independent shared slots let a late release bypass closed slots.
+constinit std::atomic<void*> spares[capacity]{};
 struct Drain {
     ~Drain() {
-        if (void* p = spare.exchange(&spare)) AlignedDelete{}(p);
+        for (auto& slot : spares)
+            if (void* p = slot.exchange(&slot)) AlignedDelete{}(p);
     }
 };
 Drain drain;
 
 void* take_spare() noexcept {
-    void* p = spare.load(std::memory_order_relaxed);
-    if (p && p != &spare && spare.compare_exchange_strong(p, nullptr, std::memory_order_acquire))
-        return p;
+    for (auto& slot : spares) {
+        void* p = slot.load(std::memory_order_relaxed);
+        if (p && p != &slot && slot.compare_exchange_strong(p, nullptr, std::memory_order_acquire))
+            return p;
+    }
     return nullptr;
 }
 
 bool put_spare(void* p) noexcept {
-    void* empty = nullptr;
-    return spare.compare_exchange_strong(empty, p, std::memory_order_release);
+    for (auto& slot : spares) {
+        if (slot.load(std::memory_order_relaxed)) continue;
+        void* empty = nullptr;
+        if (slot.compare_exchange_strong(empty, p, std::memory_order_release)) return true;
+    }
+    return false;
 }
 #else
-// One free alignment-sized block per thread, independent of element type.
-// A buffer may be destroyed on a different thread from the allocating one.
+// Keep the retirement flag separate so that late thread destructors
+// never access the stack once it has been drained.
 constinit thread_local bool retired = false;
-struct SpareBlock {
-    void* p = nullptr;
-    ~SpareBlock() {
+struct SpareBlocks {
+    void* blocks[capacity]{};
+    std::size_t count = 0;
+    ~SpareBlocks() {
         retired = true;
-        if (p) AlignedDelete{}(p);
+        while (count) AlignedDelete{}(blocks[--count]);
     }
 };
-thread_local SpareBlock spare;
+thread_local SpareBlocks spares;
 
 void* take_spare() noexcept {
-    return retired ? nullptr : std::exchange(spare.p, nullptr);
+    if (retired || !spares.count) return nullptr;
+    return spares.blocks[--spares.count];
 }
 
 bool put_spare(void* p) noexcept {
-    if (retired || spare.p) return false;
-    spare.p = p;
+    if (retired || spares.count == capacity) return false;
+    spares.blocks[spares.count++] = p;
     return true;
 }
 #endif

@@ -7,6 +7,129 @@ namespace radix::elementary::detail {
 
 #ifdef RADIX_HAS_FMA
 using Ops = backend::math::Fused;
+
+// Resolved AVX2/FMA calls only. The endpoint test is checked in accuracy/bounds.py.
+inline constexpr double short_acos_limit = 0x1.f8p-1;  // 63/64
+inline constexpr double short_acos_guard = 0x1p-60;
+
+namespace {
+std::uint64_t cell_index(std::uint64_t bits) noexcept {
+    return (0x3ff0000000000000ULL - bits) >> 46;
+}
+
+// For 63/64 < |x| < 1, z = (1-|x|)/2 is exact and below 1/128.
+// Approximate (asin(sqrt(z))/sqrt(z)-1)/z and correct sqrt in parallel.
+inline constexpr double edge_coeff[] {
+    0x1.5555555555555p-3, 0x1.3333333333333p-4, 0x1.6db6db6db6db7p-5, 0x1.f1c71c71c71c7p-6,
+    0x1.6e8ba2e8ba2e9p-6, 0x1.1c4ec4ec4ec4fp-6, 0x1.c99999999999ap-7, 0x1.7a87878787878p-7
+};
+inline constexpr double edge_guard = 0x1p-51;
+inline constexpr double edge_floor = 0x1p-97;
+
+bool edge_acos(__m128d x, __m128d a, __m128d& result) noexcept {
+    const auto zero = _mm_setzero_pd();
+    const auto z = _mm_mul_pd(_mm_set1_pd(.5), _mm_sub_pd(_mm_set1_pd(1.), a));
+    const auto s = _mm_xor_pd(_mm_sqrt_pd(z), _mm_and_pd(x, _mm_set1_pd(-0.)));
+    const auto correction = _mm_div_pd(_mm_fnmadd_pd(s, s, z), s);
+    const auto linear = [&](int i) {
+        return _mm_fmadd_pd(z, _mm_set1_pd(edge_coeff[i + 1]), _mm_set1_pd(edge_coeff[i]));
+    };
+    const auto z2 = _mm_mul_pd(z, z);
+    const auto p = _mm_fmadd_pd(_mm_mul_pd(z2, z2), _mm_fmadd_pd(z2, linear(6), linear(4)),
+                                _mm_fmadd_pd(z2, linear(2), linear(0)));
+    // For x < 0 add pi to the signed 2*s, keeping the addition residual.
+    const auto base = _mm_blendv_pd(zero, _mm_set1_pd(pi), x);
+    const auto low = _mm_blendv_pd(zero, _mm_set1_pd(2 * math::half_pi_low), x);
+    const auto y = _mm_add_pd(s, s);
+    const auto head = _mm_add_pd(base, y);
+    const auto error = _mm_add_pd(_mm_sub_pd(base, head), y);
+    const auto rest = _mm_fmadd_pd(_mm_mul_pd(y, z), p, _mm_add_pd(_mm_add_pd(error, low), correction));
+    const auto guard = _mm_fmadd_pd(z, _mm_set1_pd(edge_guard), _mm_set1_pd(edge_floor));
+    const auto margin = _mm_mul_pd(head, guard);
+    result = _mm_add_pd(head, _mm_sub_pd(rest, margin));
+    const auto upper = _mm_add_pd(head, _mm_add_pd(rest, margin));
+    return !_mm_movemask_pd(_mm_cmpneq_pd(result, upper));
+}
+}  // namespace
+
+double tiny_acos(double x) noexcept {
+    const double a = std::abs(x);
+    if (!(a <= short_acos_limit)) {
+        __m128d result;
+        if (a < 1 && edge_acos(_mm_set1_pd(x), _mm_set1_pd(a), result))
+            return _mm_cvtsd_f64(result);
+        return inverse<Ops, true>(x);
+    }
+    if (a < 0x1p-55) return half_pi;
+    const auto i = cell_index(std::bit_cast<std::uint64_t>(1. - a));
+    const auto& cell = backend::tables::asin_cells[i];
+    const auto& base = backend::tables::acos_values[2 * i + (std::bit_cast<std::uint64_t>(x) >> 63)];
+    const double t = a - cell.center;
+    const auto p = math::add_product<Ops>(base.hi, cell.slope.hi, t);
+    const double low = Ops::madd(cell.slope.lo, t, base.lo);
+    const double z = t * t;
+    // Form four linear terms, then combine even and odd pairs as in polynomial<Ops>.
+    const auto a0 = _mm256_loadu_pd(cell.tail);
+    const auto a1 = _mm256_loadu_pd(cell.tail + 4);
+    const auto terms = _mm256_fmadd_pd(_mm256_set1_pd(t), _mm256_unpackhi_pd(a0, a1),
+                                       _mm256_unpacklo_pd(a0, a1));
+    const auto halves = _mm_fmadd_pd(_mm_set1_pd(z), _mm256_extractf128_pd(terms, 1),
+                                     _mm256_castpd256_pd128(terms));
+    const double tail = Ops::madd(z * z, _mm_cvtsd_f64(_mm_unpackhi_pd(halves, halves)),
+                                  _mm_cvtsd_f64(halves));
+    const double rest = Ops::madd(z, tail, low + p.lo);
+    const double lower = p.hi + (rest - short_acos_guard);
+    const double upper = p.hi + (rest + short_acos_guard);
+    return lower == upper ? std::abs(lower) : inverse<Ops, true>(x);
+}
+
+// Evaluate the two independent cell polynomials in the same registers.
+void tiny_acos_pair(const double* x, double* out) noexcept {
+    const auto input = _mm_loadu_pd(x);
+    const auto a = _mm_andnot_pd(_mm_set1_pd(-0.), input);
+    if (_mm_movemask_pd(_mm_cmple_pd(a, _mm_set1_pd(short_acos_limit))) != 3 ||
+        _mm_movemask_pd(_mm_cmplt_pd(a, _mm_set1_pd(0x1p-55)))) {
+        __m128d result;
+        if (_mm_movemask_pd(_mm_cmpgt_pd(a, _mm_set1_pd(short_acos_limit))) == 3 &&
+            _mm_movemask_pd(_mm_cmplt_pd(a, _mm_set1_pd(1.))) == 3 && edge_acos(input, a, result)) {
+            _mm_storeu_pd(out, result);
+            return;
+        }
+        out[0] = tiny_acos(x[0]);
+        out[1] = tiny_acos(x[1]);
+        return;
+    }
+    const auto q = _mm_castpd_si128(_mm_sub_pd(_mm_set1_pd(1.), a));
+    const auto i = cell_index(_mm_cvtsi128_si64(q));
+    const auto j = cell_index(_mm_extract_epi64(q, 1));
+    const auto& l = backend::tables::asin_cells[i];
+    const auto& r = backend::tables::asin_cells[j];
+    const auto& v = backend::tables::acos_values[2 * i + (std::bit_cast<std::uint64_t>(x[0]) >> 63)];
+    const auto& w = backend::tables::acos_values[2 * j + (std::bit_cast<std::uint64_t>(x[1]) >> 63)];
+    const auto t = _mm_sub_pd(a, _mm_set_pd(r.center, l.center));
+    const auto slope = _mm_set_pd(r.slope.hi, l.slope.hi);
+    const auto base = _mm_set_pd(w.hi, v.hi);
+    const auto head = _mm_fmadd_pd(slope, t, base);
+    const auto error = _mm_fmadd_pd(slope, t, _mm_sub_pd(base, head));
+    const auto low = _mm_fmadd_pd(_mm_set_pd(r.slope.lo, l.slope.lo), t, _mm_set_pd(w.lo, v.lo));
+    const auto z = _mm_mul_pd(t, t);
+    const auto t4 = _mm256_set_m128d(t, t);
+    // Unpacking puts the two inputs in adjacent lanes within each 128-bit half.
+    const auto half = [&](int k) {
+        const auto c = _mm256_loadu_pd(l.tail + k), d = _mm256_loadu_pd(r.tail + k);
+        const auto terms = _mm256_fmadd_pd(t4, _mm256_unpackhi_pd(c, d), _mm256_unpacklo_pd(c, d));
+        return _mm_fmadd_pd(z, _mm256_extractf128_pd(terms, 1), _mm256_castpd256_pd128(terms));
+    };
+    const auto tail = _mm_fmadd_pd(_mm_mul_pd(z, z), half(4), half(0));
+    const auto rest = _mm_fmadd_pd(z, tail, _mm_add_pd(error, low));
+    const auto margin = _mm_set1_pd(short_acos_guard);
+    const auto lower = _mm_add_pd(head, _mm_sub_pd(rest, margin));
+    const auto upper = _mm_add_pd(head, _mm_add_pd(rest, margin));
+    _mm_storeu_pd(out, _mm_andnot_pd(_mm_set1_pd(-0.), lower));
+    const int mask = _mm_movemask_pd(_mm_cmpneq_pd(lower, upper));
+    if (mask & 1) out[0] = inverse<Ops, true>(x[0]);
+    if (mask & 2) out[1] = inverse<Ops, true>(x[1]);
+}
 #else
 using Ops = backend::math::Portable;
 #endif

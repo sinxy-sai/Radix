@@ -58,9 +58,9 @@ void run() {
         }
     }
     const T angles[]{-T{0}, T{0.25}, T{-0.5}, T{0.875}, T{-0.75}, std::nextafter(T{1}, T{0})};
-    for (std::size_t n = 4; n <= std::size(short_inputs); ++n) {
+    for (std::size_t n = 1; n <= std::size(short_inputs); ++n) {
         for (std::size_t i = 0; i < n; ++i) short_inputs[i] = angles[i % std::size(angles)];
-        for (std::size_t lane = 0; lane < 4; ++lane) {
+        for (std::size_t lane = 0; lane < 4 && lane < n; ++lane) {
             const auto j = n - 1 - lane;
             short_inputs[j] = lane == 0 ? L::quiet_NaN() : T{1};
             const auto a = el::acos<T>(View(short_inputs, n)), b = el::atan<T>(View(short_inputs, n));

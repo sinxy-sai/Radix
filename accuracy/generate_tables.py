@@ -214,7 +214,8 @@ def generate_inverse():
                  "#pragma once", "", '#include "compensated.hpp"', "",
                  "namespace radix::backend::tables {", "",
                  "struct InverseCell { double center; math::Split<double> value, slope; double tail[8]; };", ""]
-        for name, count in (("atan", 129), ("asin", 257)):
+        # Include two additional levels for |x| up to 63/64 in short acos.
+        for name, count in (("atan", 129), ("asin", 385)):
             lines.append("alignas(64) inline constexpr InverseCell " + name + "_cells[] {")
             shifted = []
             for i in range(count):

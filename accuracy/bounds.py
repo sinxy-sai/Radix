@@ -207,14 +207,17 @@ def inverse_bounds(header):
     worst = Q(0)
     pi = enclose(g.const_pi)
     shifted = words(header.split("acos_values[] {", 1)[1].split("};", 1)[0])
-    require(len(shifted) == 4*257, "acos cell count")
+    require(len(shifted) == 4*385, "acos cell count")
     quadrants = words(header.split("atan_values[] {", 1)[1].split("};", 1)[0])
     require(len(quadrants) == 8*129, "atan cell count")
-    for arc, name, count in ((True, "asin", 257), (False, "atan", 129)):
+    for arc, name, count in ((True, "asin", 385), (False, "atan", 129)):
         table = words(header.split(name + "_cells[] {", 1)[1].split("};", 1)[0])
         require(len(table) == count*13, f"{name} cell count")
         for i in range(count):
             level, cell = divmod(i, 64) if arc else (0, i)
+            # Keep the original bounds for the first 257 cells. Only the
+            # additional short-acos range needs a larger slope and scale.
+            scale = 6 if i > 256 else 3
             h = 1 - (1-Q(2*cell+1, 256))/2**level if i else Q(0)
             center, lo, hi, slope, slope_low = table[13*i:13*i+5]
             require(center == h, f"{name} center {i}")
@@ -227,7 +230,8 @@ def inverse_bounds(header):
                     target = [v + sign*w/2 for v in truth for w in pi]
                     require(abs(b) <= 2*U*abs(a) and distance(target, a+b) <= 2*U**2*abs(a),
                             f"acos split {i}")
-                    require(abs(a) > Q(1, 3) and abs(a) > 4*slope/128, "acos linear dominance")
+                    require(Q(1, scale if level else 2) < abs(a) < 4 and abs(a) > 4*slope/(128*2**level),
+                            "acos linear dominance")
             else:
                 d = [1/(1+h*h)]
                 for j, units in enumerate((0, -1, -2, 1)):
@@ -240,7 +244,7 @@ def inverse_bounds(header):
             for target, a, b in ((truth, lo, hi), (d, slope, slope_low)):
                 require(abs(b) <= 2*U*abs(a) and distance(target, a+b) <= 2*U**2*abs(a),
                         f"{name} split {i}")
-            require(0 <= lo <= 2*h and 0 < slope <= 3, "inverse magnitude")
+            require(0 <= lo <= 2*h and 0 < slope <= scale, "inverse magnitude")
             if i:
                 require(2*slope/(256*2**level) < lo*(1-Q(1, 2**40)), f"{name} linear dominance {i}")
             c = [Q(0), Q(1)]
@@ -263,7 +267,8 @@ def inverse_bounds(header):
             require(terms < Q(1, 1000), "inverse final FastTwoSum")
             # In the shifted acos cells the center can be much larger than q.
             # Charge its residual and the final low-word sum to the output.
-            worst = max(worst, error * ((3 if level else 2) if arc else Q(7, 5)) + 2000*U**2)
+            factor = (scale if level else 2) if arc else Q(7, 5)
+            worst = max(worst, error * factor + 2000*U**2)
     return worst
 
 
@@ -359,6 +364,24 @@ def refinement_bound(src):
     return 128*(Q(1, 2**87) + 2**20*U**2 + max(tails))
 
 
+def short_acos_edges(native):
+    """Bound the small half-angle correction in units of the output high word."""
+    radius = (1 - constant(native, "short_acos_limit")) / 2
+    coefficients = array(native, "edge_coeff")
+    require(len(coefficients) == 8, "short acos series degree")
+    for k, c in enumerate(coefficients, 1):
+        exact = Q(comb(2*k, k), (2*k+1)*4**k)
+        require(abs(c-exact) <= U*exact, f"short acos series coefficient {k}")
+    # The exact positive series coefficients decrease. Factor out one z.
+    tail = Q(comb(18, 9), 19*4**9) * radius**8/(1-radius)
+    # Charge the signed-root perturbation, Estrin evaluation, y*z, final
+    # residual FMA and endpoint rounding together. The constant term pays
+    # for the root correction, split pi and low-word accumulation.
+    linear = tail + gamma(16)/(6*(1-radius))
+    require(linear < (1-gamma(4))*constant(native, "edge_guard"), "short acos series error")
+    require(128*U**2 < (1-gamma(4))*constant(native, "edge_floor"), "short acos low words")
+
+
 def trig_bounds(src=SRC):
     source = (src / "elementary/scalar_trig.hpp").read_text(encoding="utf-8")
     series = series_coefficients(source)
@@ -383,6 +406,14 @@ def trig_bounds(src=SRC):
     tangent = 2*rotation*(1+10*U)/(1-2*rotation) + 300*U**2
     bounds = {"small": small_bound(series), "rotation": rotation, "tangent": tangent}
     bounds["inverse"] = inverse_bounds((src / "backend/inverse_table.hpp").read_text(encoding="utf-8"))
+    # The short FMA kernel encloses the unnormalized correction before
+    # adding it to the high word. The same polynomial has |terms| < 1/1000.
+    native = (src / "elementary/native.cpp").read_text(encoding="utf-8")
+    guard = constant(native, "short_acos_guard")
+    require(constant(native, "short_acos_limit") == Q(63, 64), "short acos table range")
+    require((1+gamma(25))/1000 + 64*U < Q(1, 512), "short acos correction")
+    require(4*bounds["inverse"] + gamma(1)*(Q(1, 512)+guard) < guard, "short acos endpoints")
+    short_acos_edges(native)
     bounds["refined"] = refinement_bound(src)
     limits = (src / "backend/rounding.hpp").read_text(encoding="utf-8")
     return check_margins(source+limits, bounds)

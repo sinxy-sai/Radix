@@ -56,6 +56,12 @@ int main() {
             radix::Buffer<double> x(5);
             x[4] = static_cast<double>(i);
             transferred[i] = std::move(x);
+            // Keep a batch of live results separate from the blocks being reused.
+            std::array<radix::Buffer<double>, 32> live;
+            for (std::size_t j = 0; j < live.size(); ++j) {
+                live[j] = radix::Buffer<double>(5);
+                live[j][4] = static_cast<double>(i * live.size() + j);
+            }
             for (unsigned j = 0; j < 256; ++j) {
                 radix::Buffer<double> a(5);
                 if (a[4] != 0.) valid[i] = false;
@@ -63,6 +69,9 @@ int main() {
                 radix::Buffer<float> b(16);
                 if (b[15] != 0.f || a[4] != static_cast<double>(i + j + 1)) valid[i] = false;
                 b[15] = -1.f;
+            }
+            for (std::size_t j = 0; j < live.size(); ++j) {
+                if (live[j][4] != static_cast<double>(i * live.size() + j)) valid[i] = false;
             }
         });
     }
