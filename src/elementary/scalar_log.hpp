@@ -19,9 +19,9 @@ RADIX_KERNEL_INLINE grid::Log<double> grid_log(double x) noexcept {
     const auto fraction = bits & 0xfffffffffffffULL;
     const auto i = fraction >> grid::log_shift;
     const double scaled = std::bit_cast<double>(fraction | grid::scaled_one);
-    const double packed = grid::packed[i];
+    const double packed = grid::log_words[2*i];
     const double j = Ops::clear_bits(packed, grid::log_mask);
-    return grid::logarithm<Ops>(static_cast<double>(k), scaled, j, packed-j, grid::tails[i]);
+    return grid::logarithm<Ops>(static_cast<double>(k), scaled, j, packed-j, grid::log_words[2*i+1]);
 }
 
 // Cells 254 and 255 below 1 and cell 0 above it give base = extra = 0.

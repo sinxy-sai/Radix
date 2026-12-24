@@ -26,7 +26,7 @@ RADIX_KERNEL_INLINE bool grid_exp(double x, double tail, double weight, double& 
     const double inv = Kernel == Op::expm1
         ? std::bit_cast<double>(0x3ff0000000000000ULL - shift) : 0.;
     const auto r = grid::reduce<Kernel, Ops>(x, n, tail);
-    const auto v = grid::reconstruct<Kernel, Ops>(r, grid::powers[i], grid::errors[i], inv);
+    const auto v = grid::reconstruct<Kernel, Ops>(r, grid::power_words[2*i], grid::power_words[2*i+1], inv);
     const auto bounds = grid::finish_exp<Kernel, Ops>(v, weight);
     out = std::bit_cast<double>(0x3ff0000000000000ULL + shift) * bounds.lower;
     return bounds.lower == bounds.upper;

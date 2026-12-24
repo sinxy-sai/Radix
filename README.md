@@ -130,9 +130,11 @@ int main() {
 
 Radix 先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
-开发版 **0.4.0.dev11** 在 1,472,000 个双精度压力样本中，标量和数组结果均与 MPFR 参考值一致。对 `exp`、`log` 和 `log10` 另测的 786,432 个输入也全部一致。该结果仅覆盖测试样本，无法证明所有输入都能正确舍入。
+开发版 **0.4.0.dev12** 在 1,472,000 个双精度压力样本中，标量和数组结果均与 MPFR 参考值一致。对 `log`、`log2` 和 `log10` 另测的 786,432 个双精度输入也全部一致。该结果仅覆盖测试样本，无法证明所有输入都能正确舍入。
 
-在 Ryzen 7 7840HS、MSVC Release、AVX2 和 FMA3 环境中，连续独立调用这三个双精度标量函数的耗时比 dev10 低 25.2%，比 C++ 标准库低 8.2%。更换随机种子和输入长度后，耗时分别低 25.5% 和 8.8%。三项汇总取配对耗时比中位数的几何平均。[连续调用报告](docs/comparison-throughput.md)列出逐项结果、接近 1 的对数和十五项数组复测，另见 [dev10 标量延迟报告](docs/comparison-scalar.md)和 [dev9 对照报告](docs/comparison-fused.md)。
+在 Ryzen 7 7840HS、MSVC Release、AVX2 和 FMA3 环境中，对 4,096 个双精度元素计算 `log`，dev12 每个元素耗时 2.24 ns，比 dev11 低 20.9%，比 C++ 标准库循环低 65.9%。十五项数组运算的综合耗时分别低 10.7% 和 52.5%。汇总取各项配对耗时比中位数的几何平均。
+
+[数组性能报告](docs/comparison-arrays.md)列出逐项结果和不同长度的复测，包括仍慢于标准库的短数组。标量测试见 [dev11 连续调用报告](docs/comparison-throughput.md)和 [dev10 延迟报告](docs/comparison-scalar.md)。
 
 <details>
 <summary>查看或切换 SIMD 与 FMA 后端</summary>

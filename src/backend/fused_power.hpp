@@ -2,6 +2,7 @@
 
 #include "fused_tables.hpp"
 #include "log_kernel.hpp"
+#include <array>
 #include <cstdint>
 
 namespace radix::backend::grid {
@@ -25,6 +26,20 @@ RADIX_KERNEL_INLINE Endpoints<V> enclose(math::Split<V> value, V weight, double 
     return {value.hi + Ops::madd(weight, V{-guard}, value.lo),
             value.hi + Ops::madd(weight, V{guard}, value.lo)};
 }
+
+// Keep both words of a cell on the same cache line for scalar and AVX2 loads.
+template<std::size_t N>
+constexpr auto interleave(const double (&head)[N], const double (&tail)[N]) noexcept {
+    std::array<double, 2*N> words{};
+    for (std::size_t i = 0; i < N; ++i) {
+        words[2*i] = head[i];
+        words[2*i+1] = tail[i];
+    }
+    return words;
+}
+
+alignas(64) inline constexpr auto log_words = interleave(packed, tails);
+alignas(64) inline constexpr auto power_words = interleave(powers, errors);
 
 inline constexpr unsigned log_shift = 52 - 10;
 inline constexpr std::uint64_t log_mask = (std::uint64_t{1} << 43) - 1;

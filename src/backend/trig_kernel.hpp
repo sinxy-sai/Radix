@@ -38,9 +38,9 @@ inline Split<V> subtract_quadrants(const V& x, const V& n) noexcept {
 
 // x + x^3 (c3 + z*c5 + z^2*p(z)), z=x^2. The leading products
 // and the tail can run concurrently. Accumulate the low words once.
-template<class Ops, class V>
+template<class Ops, class V, class C>
 RADIX_KERNEL_INLINE Split<V> odd_series(const Split<V>& x, const Split<V>& z,
-                                        double c3, double c3lo, double c5, double c5lo,
+                                        C c3, C c3lo, C c5, C c5lo,
                                         const V& tail) noexcept {
     const auto lead = add_product<Ops>(V{c3}, z.hi, V{c5});
     const V low = (lead.lo + c3lo) + Ops::madd(z.hi, V{c5lo}, z.lo * c5);

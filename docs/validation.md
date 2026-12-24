@@ -1,5 +1,7 @@
 # 精度验证与性能基准
 
+[0.4.0.dev12 数组性能报告](comparison-arrays.md) 对比 dev11、dev12 和 C++ 标准库的十五项数组运算，单独检查数组长度、取值范围和异常元素对 `log` 的影响。
+
 [0.4.0.dev11 连续调用报告](comparison-throughput.md) 对比 dev9、dev10、dev11 和标准库，区分连续调用、串行依赖链和数组吞吐量，并复核接近 1 的 `log10`。
 
 [0.4.0.dev10 标量延迟报告](comparison-scalar.md) 分别对照 `exp`、`log` 和 `log10` 的串行依赖链与独立调用，包含误差预算、分格边界检查及复测命令。

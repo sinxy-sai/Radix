@@ -1,4 +1,5 @@
 #include <radix/radix.hpp>
+#include "backend/dispatch.hpp"
 #include "check.hpp"
 
 #include <cmath>
@@ -12,6 +13,21 @@ namespace el = radix::elementary;
 template<radix::Real T>
 bool same(T x, T y) {
     return (std::isnan(x) && std::isnan(y)) || (x == y && std::signbit(x) == std::signbit(y));
+}
+
+// A single invalid log must not send its three neighbors to scalar math.
+// A marker returned by the fallback makes every repaired position visible.
+template<radix::Real T>
+void check_log_repair() {
+    const auto marker = +[](T) { return T{999}; };
+    for (int lane = 0; lane < 4; ++lane) {
+        T input[]{T{0.25}, T{2}, T{3}, T{10}}, result[4]{};
+        input[lane] = -T{0};
+        const auto count = radix::backend::prefix<T>(radix::backend::Op::log, input, {}, result, marker);
+        check(count == 4, "log vector length");
+        for (int i = 0; i < 4; ++i)
+            check(same(result[i], i == lane ? marker(input[i]) : el::log(input[i])), "log lane repair");
+    }
 }
 
 template<radix::Real T>
@@ -85,6 +101,10 @@ int main(int argc, char** argv) {
     const bool fused = radix::backend::fma_enabled();
     std::cout << backend << " fma=" << fused << '\n';
     check(!fused || backend == "avx2", "FMA requires AVX2 dispatch");
+    if (fused) {
+        check_log_repair<float>();
+        check_log_repair<double>();
+    }
     if (argc > 1) {
         const std::string_view requested = argv[1];
         if (requested == "no-fma") check(!fused, "disabled FMA");

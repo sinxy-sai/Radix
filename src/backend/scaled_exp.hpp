@@ -8,7 +8,7 @@
 namespace radix::backend::grid {
 
 // Interleaved biased heads and relative errors. Keep both the scalar
-// loads and AVX2 gathers within one array of doubles. A head is a bit
+// and AVX2 loads within one array of doubles. A head is a bit
 // pattern until the full exponent increment has been added.
 alignas(64) inline constexpr auto exp_words =
     std::bit_cast<std::array<double, 2048>>(scalar::powers);

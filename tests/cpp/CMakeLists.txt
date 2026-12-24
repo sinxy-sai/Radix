@@ -30,6 +30,7 @@ target_link_libraries(test_numbers PRIVATE radix::arithmetic)
 add_test(NAME radix.numbers COMMAND test_numbers)
 
 add_executable(test_backend test_backend.cpp)
+target_include_directories(test_backend PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(test_backend PRIVATE radix::radix)
 add_test(NAME radix.backend COMMAND test_backend)
 add_test(NAME radix.backend_scalar COMMAND test_backend scalar)

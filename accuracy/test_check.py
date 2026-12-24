@@ -91,6 +91,17 @@ def test_log_cell_edges():
     for name in ("log", "log2", "log10", "log1p"):
         fn = getattr(elementary, name)
         args = x if name != "log1p" else np.concatenate([mixed, neighbors(edges - 1, np.float64)])
+        if name != "log1p":
+            # Whole groups use the direct series. Move each boundary or
+            # exception through the group and check the other three lanes.
+            near = np.array([1. - 2.**-8, 1., 1. + 2.**-8, math.nextafter(1., 0.)])
+            limits = [math.nextafter(near[0], 0.), math.nextafter(near[2], 2.),
+                      -0., 0., -1., math.inf, -math.inf, math.nan, 2.**-1074,
+                      math.nextafter(2.**-1022, 0.), 2.**-1022, np.finfo(float).max]
+            groups = np.tile(near, (len(limits), 4, 1))
+            for lane in range(4):
+                groups[:, lane, lane] = limits
+            args = np.concatenate([near, groups.ravel(), args])
         for arg, result in zip(args, fn(args), strict=True):
             target, _ = certified(name, [arg], 64)
             assert same(result, target) and same(fn(arg), target), (name, arg)
@@ -163,6 +174,10 @@ def test_rotation_seams():
                                   angles + 2.**-27, angles - 2.**-18, angles + 2.**-18,
                                   [2.**-27, 2.**-7, 4096., 2.**20]]), np.float64)
     x[::2] *= -1
+    # All sixteen choices of sin/cos series across four independent lanes.
+    phases = np.array([[(-1)**i * (.125*(i+1) + ((mask >> i) & 1)*math.pi/2)
+                        for i in range(4)] for mask in range(16)])
+    x = np.concatenate([phases.ravel(), x])
     for name in ("sin", "cos", "tan"):
         fn = getattr(elementary, name)
         for arg, result in zip(x, fn(x), strict=True):

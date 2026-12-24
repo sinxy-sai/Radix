@@ -65,10 +65,41 @@ struct ExpStep {
     }
 };
 
+// Each cell occupies one aligned 16-byte load. The first vector holds
+// rows 0 and 2, the second rows 1 and 3, so two unpacks restore lane order.
+struct TablePair { D4 head, tail; };
+
+RADIX_KERNEL_INLINE TablePair load_pairs(const double* words, unsigned a, unsigned b,
+                                         unsigned c, unsigned d) noexcept {
+    const auto even = _mm256_set_m128d(_mm_load_pd(words + c), _mm_load_pd(words + a));
+    const auto odd = _mm256_set_m128d(_mm_load_pd(words + d), _mm_load_pd(words + b));
+    return {_mm256_unpacklo_pd(even, odd), _mm256_unpackhi_pd(even, odd)};
+}
+
+RADIX_KERNEL_INLINE TablePair load_pairs(const double* words, __m256i offsets) noexcept {
+    return load_pairs(words, _mm256_extract_epi32(offsets, 0), _mm256_extract_epi32(offsets, 2),
+                      _mm256_extract_epi32(offsets, 4), _mm256_extract_epi32(offsets, 6));
+}
+
+// For a contiguous binary64 log input the integer loads can issue
+// independently of the vector reduction. Only the top ten fraction
+// bits contribute to the index, even for a lane due for scalar repair.
+RADIX_KERNEL_INLINE TablePair log_pairs(const double* input, __m256i fraction) noexcept {
+    const auto* words = grid::log_words.data();
+    if (input) {
+        const auto offset = [](double x) {
+            return static_cast<unsigned>(std::bit_cast<std::uint64_t>(x) >> (grid::log_shift - 1)) & 2046u;
+        };
+        return load_pairs(words, offset(input[0]), offset(input[1]), offset(input[2]), offset(input[3]));
+    }
+    const auto i = _mm256_srli_epi64(fraction, grid::log_shift);
+    return load_pairs(words, _mm256_slli_epi64(i, 1));
+}
+
 // The exponent bits become the low bits of a double in [2^52, 2^52+2048).
 // Subtract the bias and 2^52 to convert all four exponents exactly.
 template<class Ops, bool Power>
-RADIX_KERNEL_INLINE auto log_positive(const D4& x) noexcept {
+RADIX_KERNEL_INLINE auto log_positive(const D4& x, const double* input = nullptr) noexcept {
     const auto bits = _mm256_castpd_si256(x.v);
     const auto exponents = _mm256_srli_epi64(bits, 52);
     const auto encoded = _mm256_or_si256(exponents, _mm256_set1_epi64x(0x4330000000000000LL));
@@ -77,18 +108,45 @@ RADIX_KERNEL_INLINE auto log_positive(const D4& x) noexcept {
     constexpr auto one = Ops::fused ? grid::scaled_one : math::scaled_one;
     constexpr auto mask = Ops::fused ? grid::log_mask : math::log_mask;
     const D4 scaled = _mm256_castsi256_pd(_mm256_or_si256(fraction, _mm256_set1_epi64x(one)));
-    const auto i = _mm256_srli_epi64(fraction, Ops::fused ? grid::log_shift : math::log_shift);
-    const D4 packed = gather(Ops::fused ? grid::packed : tables::log_packed, i);
-    const D4 j = _mm256_andnot_pd(_mm256_castsi256_pd(_mm256_set1_epi64x(mask)), packed.v);
+    TablePair cell;
+    if constexpr (Ops::fused) {
+        cell = log_pairs(input, fraction);
+    } else {
+        const auto i = _mm256_srli_epi64(fraction, math::log_shift);
+        cell = {gather(tables::log_packed, i), gather(tables::log_lo, i)};
+    }
+    const D4 j = _mm256_andnot_pd(_mm256_castsi256_pd(_mm256_set1_epi64x(mask)), cell.head.v);
     if constexpr (Ops::fused)
-        return grid::logarithm<Ops>(k, scaled, j, packed - j, gather(grid::tails, i));
+        return grid::logarithm<Ops>(k, scaled, j, cell.head - j, cell.tail);
     else
-        return math::log_kernel<Ops, Power>(k, scaled, j, packed - j, gather(tables::log_lo, i));
+        return math::log_kernel<Ops, Power>(k, scaled, j, cell.head - j, cell.tail);
 }
 
 // A set bit requests scalar repair for that lane only.
 inline unsigned uncertain(const grid::Endpoints<D4>& b) noexcept {
     return _mm256_movemask_pd(_mm256_cmp_pd(b.lower.v, b.upper.v, _CMP_NEQ_UQ));
+}
+
+template<Op Kernel, class Ops>
+RADIX_KERNEL_INLINE unsigned grid_log(D4 x, D4& result, const double* input) noexcept {
+    const D4 d = x - 1.;
+    if (all(_mm256_cmp_pd(magnitude(d), _mm256_set1_pd(grid::direct_limit), _CMP_LE_OQ))) {
+        const auto bounds = grid::direct<Kernel, Ops>(d);
+        result = bounds.lower;
+        return uncertain(bounds);
+    }
+
+    // Translate [min_normal, infinity) to the bottom of the signed
+    // 64-bit range. The index uses just the fraction, and even invalid
+    // lanes give bounded k and r. Only their results need replacing.
+    const auto bits = _mm256_castpd_si256(x.v);
+    const auto shifted = _mm256_add_epi64(bits, _mm256_set1_epi64x(0x7ff0000000000000LL));
+    const auto valid = _mm256_cmpgt_epi64(_mm256_set1_epi64x(-0x0020000000000000LL), shifted);
+    const auto l = log_positive<Ops, false>(x, input);
+    const auto bounds = grid::finish_log<Kernel, Ops>(l, D4{magnitude(l.value.hi)});
+    result = bounds.lower;
+    const auto equal = _mm256_cmp_pd(bounds.lower.v, bounds.upper.v, _CMP_EQ_OQ);
+    return _mm256_movemask_pd(_mm256_and_pd(_mm256_castsi256_pd(valid), equal)) ^ 15;
 }
 
 // Common broadcast exponents can skip both table lookups. The caller
@@ -105,18 +163,18 @@ inline bool simple_power(D4 x, D4 y, D4& result) noexcept {
     return true;
 }
 
-// The same scaled reconstruction as scalar exp. The caller masks any
-// exceptional input to zero before gathering either word of a cell.
+// The same scaled reconstruction as scalar exp. The caller masks
+// exceptional inputs to zero before computing the cell offsets.
 template<class Ops>
 RADIX_KERNEL_INLINE unsigned scaled_exp(D4 x, D4& result) noexcept {
     const D4 encoded = Ops::madd(x, D4{grid::exp_steps}, D4{math::rounding_bias});
     const auto bits = _mm256_castpd_si256(encoded.v);
     const auto i = _mm256_and_si256(_mm256_slli_epi64(bits, 1), _mm256_set1_epi64x(grid::exp_index_mask));
-    const auto* table = grid::exp_words.data();
-    const auto biased = _mm256_castpd_si256(gather(table, i).v);
+    const auto cell = load_pairs(grid::exp_words.data(), i);
+    const auto biased = _mm256_castpd_si256(cell.head.v);
     const auto shift = _mm256_slli_epi64(bits, grid::exp_shift);
     const D4 h = _mm256_castsi256_pd(_mm256_add_epi64(biased, shift));
-    const auto bounds = grid::scaled_exp<Ops>(x, encoded, h, gather(table + 1, i));
+    const auto bounds = grid::scaled_exp<Ops>(x, encoded, h, cell.tail);
     result = bounds.lower;
     return uncertain(bounds);
 }
@@ -126,8 +184,8 @@ RADIX_KERNEL_INLINE unsigned grid_exp(D4 x, D4 tail, D4 weight, D4& result) noex
     constexpr bool two = Kernel == Op::exp2, minus = Kernel == Op::expm1;
     const ExpStep<grid::exp_bits> step(x * (two ? 512. : grid::steps));
     const auto r = grid::reduce<Kernel, Ops>(x, step.n, tail);
-    const auto v = grid::reconstruct<Kernel, Ops>(r, gather(grid::powers, step.i),
-        gather(grid::errors, step.i), minus ? step.inverse() : D4{0.});
+    const auto cell = load_pairs(grid::power_words.data(), _mm256_slli_epi64(step.i, 1));
+    const auto v = grid::reconstruct<Kernel, Ops>(r, cell.head, cell.tail, minus ? step.inverse() : D4{0.});
     const auto bounds = grid::finish_exp<Kernel, Ops>(v, weight);
     result = step.scale(bounds.lower);
     return uncertain(bounds);
@@ -161,6 +219,7 @@ RADIX_KERNEL_INLINE unsigned grid_prefix(D4 x, D4 y, D4& result) noexcept {
         else
             return retry | grid_exp<Kernel, Ops>(safe, 0., 1., result);
     } else {
+        static_assert(Kernel == Op::pow || Kernel == Op::log1p);
         math::Split<D4> u{x, 0.};
         if constexpr (Kernel == Op::log1p) u = math::sum(D4{1.}, x);
         const auto valid = _mm256_and_pd(_mm256_cmp_pd(u.hi.v, _mm256_set1_pd(0x1p-1022), _CMP_GE_OQ),
@@ -177,13 +236,11 @@ RADIX_KERNEL_INLINE unsigned grid_prefix(D4 x, D4 y, D4& result) noexcept {
             const D4 weight = Ops::madd(l.square, D4{magnitude(y)}, D4{grid::pow_floor});
             return grid_exp<Kernel, Ops>(t.hi, t.lo, weight, result);
         } else {
-            unsigned retry = 0;
-            if constexpr (Kernel == Op::log1p) {
-                // Below this threshold the omitted square of the
-                // 1+x correction may exceed the relative floor.
-                retry = _mm256_movemask_pd(_mm256_cmp_pd(magnitude(x), _mm256_set1_pd(0x1p-11), _CMP_LE_OQ));
-                l.value.lo = l.value.lo + u.lo/u.hi;
-            }
+            // For tiny log1p the omitted square of the correction can
+            // exceed the relative floor.
+            const auto tiny = _mm256_cmp_pd(magnitude(x), _mm256_set1_pd(0x1p-11), _CMP_LE_OQ);
+            const unsigned retry = _mm256_movemask_pd(tiny);
+            l.value.lo = l.value.lo + u.lo/u.hi;
             const auto bounds = grid::finish_log<Kernel, Ops>(l, D4{magnitude(l.value.hi)});
             result = bounds.lower;
             return retry | uncertain(bounds);
@@ -277,39 +334,59 @@ RADIX_KERNEL_INLINE bool exponential(const D4& x, D4& result) noexcept {
     return true;
 }
 
-// If any lane is too close to a midpoint, let the scalar path refine it.
+// Refine only the lanes failing the existing midpoint test.
 template<class Ops>
-RADIX_KERNEL_INLINE bool stable(const math::Split<D4>& value, const D4& reduced, double guard) noexcept {
+RADIX_KERNEL_INLINE unsigned unstable(const math::Split<D4>& value, const D4& reduced, double guard) noexcept {
     const auto previous = _mm256_sub_epi64(_mm256_castpd_si256(magnitude(value.hi)), _mm256_set1_epi64x(1));
     const D4 unit = _mm256_castsi256_pd(_mm256_and_si256(previous, _mm256_set1_epi64x(0x7ff0000000000000LL)));
-    return all(_mm256_cmp_pd(magnitude(value.lo), math::midpoint_limit<Ops>(unit, reduced, guard).v, _CMP_LT_OQ));
+    const auto limit = math::midpoint_limit<Ops>(unit, reduced, guard);
+    return _mm256_movemask_pd(_mm256_cmp_pd(magnitude(value.lo), limit.v, _CMP_NLT_UQ));
+}
+
+// sin and cos need only one of the two series in each lane. Choose
+// its leading pair and coefficients before the compensated products.
+template<class Ops>
+RADIX_KERNEL_INLINE math::Split<D4> circular_value(const math::Split<D4>& r,
+                                                  const math::Split<D4>& z, __m256d swap) noexcept {
+    const auto& s = math::circular_coefficients[0];
+    const auto& c = math::circular_coefficients[1];
+    const math::Split<D4> lead{select(swap, 1., r.hi), select(swap, 0., r.lo)};
+    const auto pair = [&](int i) {
+        return Ops::madd(z.hi, select(swap, c.tail[i+1], s.tail[i+1]), select(swap, c.tail[i], s.tail[i]));
+    };
+    const D4 w = z.hi*z.hi;
+    const D4 tail = Ops::madd(w, Ops::madd(w, pair(4), pair(2)), pair(0));
+    return math::odd_series<Ops>(lead, z, select(swap, c.c3, s.c3), select(swap, c.c3lo, s.c3lo),
+                                 select(swap, c.c5, s.c5), select(swap, c.c5lo, s.c5lo), tail);
 }
 
 template<Op Kernel, class Ops>
-RADIX_KERNEL_INLINE bool circular(const D4& x, D4& result) noexcept {
+RADIX_KERNEL_INLINE unsigned circular(const D4& x, D4& result) noexcept {
     const D4 ax = magnitude(x);
-    if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(0x1p20), _CMP_LT_OQ))) return false;
+    if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(0x1p20), _CMP_LT_OQ))) return 15;
     const D4 encoded = ax * math::two_over_pi + math::rounding_bias;
     const auto r = math::subtract_quadrants(ax, encoded - math::rounding_bias);
     if (!all(_mm256_or_pd(_mm256_cmp_pd(ax.v, _mm256_set1_pd(1.), _CMP_LE_OQ),
                           _mm256_cmp_pd(magnitude(r.hi), _mm256_set1_pd(0x1p-27), _CMP_GE_OQ))))
-        return false;  // Need fixed-point reduction.
+        return 15;  // Need fixed-point reduction.
     const auto z = math::raw_product<Ops>(r, r);
-    const auto s = math::sine<Ops>(r, z), c = math::cosine<Ops>(z);
     const auto phase = _mm256_add_epi64(_mm256_castpd_si256(encoded.v), _mm256_set1_epi64x(Kernel == Op::cos));
     const auto swap = _mm256_castsi256_pd(_mm256_slli_epi64(phase, 63));
     auto sign = _mm256_castsi256_pd(_mm256_slli_epi64(phase, 62));
-    math::Split<D4> value{select(swap, c.hi, s.hi), select(swap, c.lo, s.lo)};
+    math::Split<D4> value;
     if constexpr (Kernel == Op::tan) {
+        const auto s = math::sine<Ops>(r, z), c = math::cosine<Ops>(z);
+        value = {select(swap, c.hi, s.hi), select(swap, c.lo, s.lo)};
         const math::Split<D4> b{select(swap, s.hi, c.hi), select(swap, s.lo, c.lo)};
         value = math::quotient<Ops>(value, b);
         sign = swap;
+    } else {
+        value = circular_value<Ops>(r, z, swap);
     }
-    if (!stable<Ops>(value, r.hi, math::circular_guard)) return false;
     result = value.hi;
     if constexpr (Kernel != Op::cos) sign = _mm256_xor_pd(sign, x.v);
     result = _mm256_xor_pd(result.v, _mm256_and_pd(sign, _mm256_set1_pd(-0.0)));
-    return true;
+    return unstable<Ops>(value, r.hi, math::circular_guard);
 }
 
 using Pair = math::Split<D4>;
@@ -325,9 +402,9 @@ inline D4 copy_sign(const D4& value, const D4& x) noexcept {
 }
 
 template<Op Kernel, class Ops>
-RADIX_KERNEL_INLINE bool inverse(const D4& x, D4& result) noexcept {
+RADIX_KERNEL_INLINE unsigned inverse(const D4& x, D4& result) noexcept {
     const D4 ax = magnitude(x);
-    if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(1.), _CMP_LT_OQ))) return false;
+    if (!all(_mm256_cmp_pd(ax.v, _mm256_set1_pd(1.), _CMP_LT_OQ))) return 15;
     const auto small = _mm256_cmp_pd(ax.v, _mm256_set1_pd(0.5), _CMP_LE_OQ);
     const D4 t = (1. - ax) * 0.5;
     const auto root = math::corrected_root<Ops>(t, D4{_mm256_sqrt_pd(t.v)});
@@ -342,13 +419,12 @@ RADIX_KERNEL_INLINE bool inverse(const D4& x, D4& result) noexcept {
         const auto scale = select(small, 1., -2.);
         v = math::offset(select(small, 0., 1.), Pair{scale * a.hi, scale * a.lo});
     }
-    if (!stable<Ops>(v, r.hi, math::asin_guard)) return false;
     result = Kernel == Op::acos ? v.hi : copy_sign(v.hi, x);
-    return true;
+    return unstable<Ops>(v, r.hi, math::asin_guard);
 }
 
 template<Op Kernel, class Ops>
-RADIX_KERNEL_INLINE bool angle(const D4& y, const D4& x, D4& result) noexcept {
+RADIX_KERNEL_INLINE unsigned angle(const D4& y, const D4& x, D4& result) noexcept {
     const D4 ax = magnitude(x), ay = magnitude(y);
     const auto swap = _mm256_cmp_pd(ay.v, ax.v, _CMP_GT_OQ);
     const D4 n = select(swap, ax, ay), d = select(swap, ay, ax);
@@ -356,11 +432,11 @@ RADIX_KERNEL_INLINE bool angle(const D4& y, const D4& x, D4& result) noexcept {
     // sign and exponent rules. This also bounds the Dekker intermediates.
     if constexpr (Kernel == Op::atan) {
         if (!all(_mm256_and_pd(_mm256_cmp_pd(ay.v, _mm256_set1_pd(0x1p-54), _CMP_GE_OQ),
-                               _mm256_cmp_pd(ay.v, _mm256_set1_pd(0x1p54), _CMP_LE_OQ)))) return false;
+                               _mm256_cmp_pd(ay.v, _mm256_set1_pd(0x1p54), _CMP_LE_OQ)))) return 15;
     } else {
         if (!all(_mm256_and_pd(_mm256_cmp_pd(d.v, _mm256_set1_pd(0x1p970), _CMP_LE_OQ),
                                _mm256_cmp_pd(d.v, _mm256_set1_pd(0x1p-900), _CMP_GE_OQ))) ||
-            !all(_mm256_cmp_pd(n.v, (0x1p-54 * d).v, _CMP_GE_OQ))) return false;
+            !all(_mm256_cmp_pd(n.v, (0x1p-54 * d).v, _CMP_GE_OQ))) return 15;
     }
     const auto shift = _mm256_cmp_pd(n.v, ((constants::sqrt2<double> - 1) * d).v, _CMP_GT_OQ);
     const auto a = choose(shift, math::fast_sum(0. - d, n), {n, 0.});
@@ -374,9 +450,8 @@ RADIX_KERNEL_INLINE bool angle(const D4& y, const D4& x, D4& result) noexcept {
         subtract = _mm256_xor_pd(swap, x.v);
     }
     const auto v = math::offset(units, choose(subtract, negate(t), t));
-    if (!stable<Ops>(v, r.hi, math::atan_guard)) return false;
     result = copy_sign(v.hi, y);
-    return true;
+    return unstable<Ops>(v, r.hi, math::atan_guard);
 }
 
 template<bool Broadcast, Real T>
@@ -398,12 +473,15 @@ std::size_t math_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out,
         if constexpr (two_inputs) y = load_group<true>(b, i);
         unsigned retry;
         if constexpr (Kernel == Op::sin || Kernel == Op::cos || Kernel == Op::tan)
-            retry = circular<Kernel, Ops>(x, result) ? 0 : 15;
+            retry = circular<Kernel, Ops>(x, result);
         else if constexpr (Kernel == Op::asin || Kernel == Op::acos)
-            retry = inverse<Kernel, Ops>(x, result) ? 0 : 15;
+            retry = inverse<Kernel, Ops>(x, result);
         else if constexpr (Kernel == Op::atan || Kernel == Op::atan2)
-            retry = angle<Kernel, Ops>(x, Kernel == Op::atan ? D4{1.} : y, result) ? 0 : 15;
-        else if constexpr (Ops::fused)
+            retry = angle<Kernel, Ops>(x, Kernel == Op::atan ? D4{1.} : y, result);
+        else if constexpr (Ops::fused && (Kernel == Op::log || Kernel == Op::log2 || Kernel == Op::log10)) {
+            if constexpr (std::same_as<T, double>) retry = grid_log<Kernel, Ops>(x, result, a.data() + i);
+            else retry = grid_log<Kernel, Ops>(x, result, nullptr);
+        } else if constexpr (Ops::fused)
             retry = grid_prefix<Kernel, Ops>(x, y, result);
         else if constexpr (Kernel == Op::exp || Kernel == Op::exp2 || Kernel == Op::expm1)
             retry = exponential<Kernel, Ops>(x, result) ? 0 : 15;
