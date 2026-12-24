@@ -3,6 +3,7 @@
 #include <radix/core/constants.hpp>
 #include <radix/elementary.hpp>
 #include "kernels/dispatch.hpp"
+#include "backend/dispatch.hpp"
 #include "parallel.hpp"
 
 #include <algorithm>
@@ -116,7 +117,27 @@ T norm(VectorView<T> x) noexcept {
 #ifdef RADIX_HAS_FMA
     if (x.size() >= 4 && backend::fma_enabled()) {
         try {
+            auto fast = detail::simd::norm256<T>;
+#ifdef RADIX_HAS_AVX512
+            if (backend::avx512_enabled()) fast = detail::simd::norm512<T>;
+#endif
             if constexpr (std::same_as<T, float>) {
+                if (x.size() >= 64) {
+                    const auto total = reduce(x, [fast](VectorView<T> chunk, std::size_t) {
+                        return fast(chunk, 1.);
+                    }).approximate();
+                    if (std::isfinite(total)) {
+                        const auto root = elementary::sqrt(total);
+                        // At most 256 serial FMAs in a 4096-element block,
+                        // plus horizontal folds, tails and partial merges.
+                        // All squares are nonnegative. Cover the error of
+                        // computing the root and its interval endpoints too.
+                        const auto radius = root * ((double(x.size() / 4096) + 384.) * 0x1p-51);
+                        const auto lo = static_cast<float>(root - radius);
+                        const auto hi = static_cast<float>(root + radius);
+                        if (lo == hi) return lo;
+                    }
+                }
                 // Even a size_t-sized sum of binary32 squares fits in binary64.
                 const auto total = reduce(x, [](VectorView<T> chunk, std::size_t) {
                     return detail::simd::squares(chunk, 1.);
@@ -125,14 +146,14 @@ T norm(VectorView<T> x) noexcept {
             } else {
                 // Find each scale on the same worker that reads the squares.
                 // Reconcile scales in fixed chunk order before taking the root.
-                const auto result = reduce(x, [](VectorView<T> chunk, std::size_t) {
+                const auto result = reduce(x, [fast](VectorView<T> chunk, std::size_t) {
                     ScaledSquares block;
                     const auto largest = detail::simd::maximum(chunk);
                     if (!std::isfinite(largest)) block.special = true;
                     else if (largest != 0) {
                         if (largest >= 0x1p-400 && largest <= 0x1p400) {
                             block.exponent = 0;
-                            block.total = detail::simd::squares(chunk, 1.);
+                            block.total = chunk.size() >= 64 ? fast(chunk, largest) : detail::simd::squares(chunk, 1.);
                         } else {
                             block.exponent = std::clamp(std::ilogb(largest), -1022, 1022);
                             block.total = detail::simd::squares(chunk, std::scalbn(1., -block.exponent));

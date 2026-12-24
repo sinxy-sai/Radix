@@ -7,6 +7,10 @@
 
 namespace radix {
 
+namespace memory::detail {
+struct MatrixAccess;
+}
+
 // Read-only view. The backing storage must outlive the view. Stride is in elements.
 template<Real T>
 class MatrixView {
@@ -72,6 +76,10 @@ public:
     }
 
 private:
+    friend struct memory::detail::MatrixAccess;
+    Matrix(Buffer<T>&& data, std::size_t rows, std::size_t cols)
+        : values_(std::move(data)), rows_(rows), cols_(cols) {}
+
     Buffer<T> values_;
     std::size_t rows_, cols_;
 };

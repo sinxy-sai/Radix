@@ -10,6 +10,7 @@ from statistics import median
 
 def summarize(paths):
     groups = defaultdict(list)
+    deviations = defaultdict(list)
     configs, cases, seeds = {}, None, defaultdict(set)
     versions = None
     for path in paths:
@@ -31,10 +32,13 @@ def summarize(paths):
             if key in seen or not row["median_ns"]:
                 raise ValueError(f"duplicate or missing case in {path}")
             seen.add(key)
+            dispersion = {}
             for name, value in row["median_ns"].items():
                 batches = row["samples_ns"][name]
                 if value <= 0 or len(batches) != data["repeats"] or value != median(batches):
                     raise ValueError(f"invalid sample in {path}")
+                dispersion[name] = median(abs(t - value) for t in batches)
+            deviations[(threads, *key)].append(dispersion)
             groups[(threads, *key)].append(row["median_ns"])
         if not seen or (cases is not None and seen != cases):
             raise ValueError(f"inconsistent set of cases in {path}")
@@ -52,6 +56,14 @@ def summarize(paths):
         for baseline, candidate in pairs:
             if baseline in runs[0]:
                 record["vs_" + baseline] = median(r[baseline] / r[candidate] for r in runs)
+        # Keep each seed's dispersion paired with its own median. Pooling
+        # batches would mix input-dependent costs with scheduling noise.
+        spreads = deviations[(threads, bits, op, n)]
+        for name in runs[0]:
+            record[name + "_mad_us"] = median(d[name] for d in spreads) / 1000
+            record[name + "_mad_percent"] = median(
+                100 * d[name] / run[name] for d, run in zip(spreads, runs, strict=True)
+            )
         yield record
 
 

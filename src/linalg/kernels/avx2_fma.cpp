@@ -284,6 +284,23 @@ template<Real T>
 double maximum(VectorView<T> x) noexcept {
     auto largest = _mm256_setzero_pd(), nan = largest;
     std::size_t i = 0;
+    if (x.size() >= 64) {
+        auto m1 = largest, m2 = largest, m3 = largest;
+        for (; i + 16 <= x.size(); i += 16) {
+            const auto a = magnitude(load(x.data() + i));
+            const auto b = magnitude(load(x.data() + i + 4));
+            const auto c = magnitude(load(x.data() + i + 8));
+            const auto d = magnitude(load(x.data() + i + 12));
+            const auto ab = _mm256_cmp_pd(a, b, _CMP_UNORD_Q);
+            const auto cd = _mm256_cmp_pd(c, d, _CMP_UNORD_Q);
+            nan = _mm256_or_pd(nan, _mm256_or_pd(ab, cd));
+            largest = _mm256_max_pd(largest, a);
+            m1 = _mm256_max_pd(m1, b);
+            m2 = _mm256_max_pd(m2, c);
+            m3 = _mm256_max_pd(m3, d);
+        }
+        largest = _mm256_max_pd(_mm256_max_pd(largest, m1), _mm256_max_pd(m2, m3));
+    }
     for (; i + 4 <= x.size(); i += 4) {
         const auto a = magnitude(load(x.data() + i));
         nan = _mm256_or_pd(nan, _mm256_cmp_pd(a, a, _CMP_UNORD_Q));

@@ -1,34 +1,10 @@
 #pragma once
 
 #include "gemm.hpp"
-#include "backend/compensated.hpp"
-
-#include <immintrin.h>
+#include "vector_ops.hpp"
 
 namespace radix::linalg::detail::simd {
 namespace {
-
-// This header is instantiated once per ISA with internal linkage. The caller
-// dispatches before entering the separately compiled wide translation unit.
-#ifdef RADIX_GEMM_WIDE
-using V = __m512d;
-constexpr int lanes = 8;
-RADIX_KERNEL_INLINE V read(const double* p) noexcept { return _mm512_load_pd(p); }
-RADIX_KERNEL_INLINE void write(double* p, V v) noexcept { _mm512_store_pd(p, v); }
-RADIX_KERNEL_INLINE V splat(double x) noexcept { return _mm512_set1_pd(x); }
-RADIX_KERNEL_INLINE V plus(V a, V b) noexcept { return _mm512_add_pd(a, b); }
-RADIX_KERNEL_INLINE V minus(V a, V b) noexcept { return _mm512_sub_pd(a, b); }
-RADIX_KERNEL_INLINE V madd(V a, V b, V c) noexcept { return _mm512_fmadd_pd(a, b, c); }
-#else
-using V = __m256d;
-constexpr int lanes = 4;
-RADIX_KERNEL_INLINE V read(const double* p) noexcept { return _mm256_load_pd(p); }
-RADIX_KERNEL_INLINE void write(double* p, V v) noexcept { _mm256_store_pd(p, v); }
-RADIX_KERNEL_INLINE V splat(double x) noexcept { return _mm256_set1_pd(x); }
-RADIX_KERNEL_INLINE V plus(V a, V b) noexcept { return _mm256_add_pd(a, b); }
-RADIX_KERNEL_INLINE V minus(V a, V b) noexcept { return _mm256_sub_pd(a, b); }
-RADIX_KERNEL_INLINE V madd(V a, V b, V c) noexcept { return _mm256_fmadd_pd(a, b, c); }
-#endif
 
 // One row, two vectors. For binary64 the large common bias keeps both
 // successive high parts in the same binade. Their subtraction is exact.
@@ -37,11 +13,13 @@ struct Row {
     V h0, h1, l0, l1;
 
     RADIX_KERNEL_INLINE void begin(const Block& p, std::size_t offset) noexcept {
-        h0 = p.first ? splat(p.bias) : read(p.high + offset);
-        h1 = p.first ? splat(p.bias) : read(p.high + offset + lanes);
         if constexpr (Compensate) {
+            h0 = p.first ? splat(p.bias) : read(p.high + offset);
+            h1 = p.first ? splat(p.bias) : read(p.high + offset + lanes);
             l0 = p.first ? splat(0.) : read(p.low + offset);
             l1 = p.first ? splat(0.) : read(p.low + offset + lanes);
+        } else {
+            h0 = h1 = splat(0.);
         }
     }
 
@@ -56,6 +34,13 @@ struct Row {
     }
 
     RADIX_KERNEL_INLINE void end(const Block& p, std::size_t offset) const noexcept {
+        if constexpr (!Compensate) {
+            if (!p.first) {
+                write(p.high + offset, plus(read(p.high + offset), h0));
+                write(p.high + offset + lanes, plus(read(p.high + offset + lanes), h1));
+                return;
+            }
+        }
         write(p.high + offset, h0);
         write(p.high + offset + lanes, h1);
         if constexpr (Compensate) {

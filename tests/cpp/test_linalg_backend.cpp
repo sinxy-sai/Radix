@@ -75,6 +75,18 @@ void matrices() {
             check(z.data()[i] == retry.data()[i], "concurrent matrix outputs");
     });
     for (auto& job : jobs) job.get();
+
+    // Force both phases of the shared worker group. Odd dimensions keep
+    // the last row/column partial even on machines with narrow vectors.
+    radix::Matrix<T> lhs(133, 257), rhs(257, 129);
+    std::fill_n(lhs.data(), 133 * 257, T{1});
+    std::fill_n(rhs.data(), 257 * 129, T{1});
+    for (auto& job : jobs) job = std::async(std::launch::async, [&] {
+        const auto z = la::matmul(lhs.view(), rhs.view());
+        for (std::size_t i = 0; i < 133 * 129; ++i)
+            check(z.data()[i] == T{257}, "shared packing barrier");
+    });
+    for (auto& job : jobs) job.get();
 }
 
 int main(int argc, char** argv) {

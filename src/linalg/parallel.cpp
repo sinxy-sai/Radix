@@ -42,7 +42,7 @@ struct Job {
     const std::size_t count;
     const void* context;
     Task task;
-    std::atomic<std::size_t> next{};
+    std::atomic<std::size_t>& next;
     std::atomic<bool> failed{};
     std::exception_ptr error{};
 
@@ -60,9 +60,20 @@ struct Job {
 };
 
 #ifdef _WIN32
-void CALLBACK worker(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) noexcept {
-    static_cast<Job*>(context)->work();
-}
+// One reusable OS work item. The busy flag serializes publication and
+// callbacks are always joined before the stack-based Job goes out of scope.
+struct WorkItem {
+    std::atomic<Job*> active{};
+    PTP_WORK handle = CreateThreadpoolWork(worker, this, nullptr);
+
+    static void CALLBACK worker(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) noexcept {
+        static_cast<WorkItem*>(context)->active.load(std::memory_order_acquire)->work();
+    }
+
+    ~WorkItem() {
+        if (handle) CloseThreadpoolWork(handle);
+    }
+};
 #endif
 
 }  // namespace
@@ -77,17 +88,19 @@ void run_team(std::size_t tasks, std::size_t threads, const void* context, Task 
     struct Release {
         ~Release() { busy.clear(std::memory_order_release); }
     } release;
-    Job job{tasks, context, task};
+    // Keep the ticket counter off the read-mostly descriptor's cache line.
+    alignas(64) std::atomic<std::size_t> next{};
+    alignas(64) Job job{tasks, context, task, next};
 #ifdef _WIN32
-    // Reuse OS workers. No persistent Radix threads survive DLL unloading.
-    auto* pool_work = CreateThreadpoolWork(worker, &job, nullptr);
-    if (pool_work) {
-        for (std::size_t i = 1; i < threads; ++i) SubmitThreadpoolWork(pool_work);
+    static WorkItem pool;
+    if (pool.handle) {
+        pool.active.store(&job, std::memory_order_release);
+        for (std::size_t i = 1; i < threads; ++i) SubmitThreadpoolWork(pool.handle);
     }
     job.work();
-    if (pool_work) {
-        WaitForThreadpoolWorkCallbacks(pool_work, TRUE);
-        CloseThreadpoolWork(pool_work);
+    if (pool.handle) {
+        WaitForThreadpoolWorkCallbacks(pool.handle, TRUE);
+        pool.active.store(nullptr, std::memory_order_relaxed);
     }
 #else
     {

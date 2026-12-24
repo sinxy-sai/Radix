@@ -178,12 +178,70 @@ def test_maximum_packed_depth(dtype, k):
     np.testing.assert_array_equal(la.matmul(a, b), expected)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("k", [31, 32, 63, 64, 65, 129, 4097, 8192, 8193])
+def test_gemv_rounding_and_independent_rows(dtype, k):
+    info = np.finfo(dtype)
+    a = np.zeros((19, k), dtype=dtype)
+    x = np.ones(k, dtype=dtype)
+    # Results on either side of a tie, with the perturbation in a tail.
+    a[:, 0] = 1
+    a[:, 1] = info.eps / 2
+    a[0::3, -1] = info.smallest_subnormal
+    a[1::3, -1] = -info.smallest_subnormal
+    a[4, 2] = np.nan
+    a[10, -1] = np.inf
+    a[12, [0, 1, 2, -1]] = [info.max, 1, -info.max, 0]
+    a[16, [0, 1, -1]] = [1, -1, -info.smallest_subnormal]
+    x[-1] = 0.5
+    actual = la.matvec(a, x)
+    expected = np.array([la.dot(row, x) for row in a], dtype=dtype)
+    np.testing.assert_array_equal(actual, expected)
+    assert actual[0] == 1 + float(info.eps)
+    assert actual[1] == actual[2] == actual[12] == 1
+    assert actual[16] == 0 and np.signbit(actual[16])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n", [63, 64, 65, 4095, 4096, 4097, 65537])
+def test_norm_scale_and_tail(dtype, n):
+    x = np.zeros(n, dtype=dtype)
+    scales = (1., 2.**-400, 2.**397, 2.**450, 2.**-451) if dtype == np.float64 else (1., 2.**-125, 2.**124)
+    for scale in scales:
+        x[0], x[-1] = 3 * scale, -4 * scale
+        assert la.norm(x) == 5 * scale
+    x[n // 2] = np.nan
+    assert math.isnan(la.norm(x))
+    x[n // 2 + 1] = np.inf
+    assert math.isinf(la.norm(x))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_parallel_pack_barrier(dtype):
+    # Cross both the packing and compute thresholds, including the last
+    # partial panels. Reuse the workspace through every exit path.
+    a = np.ones((133, 257), dtype=dtype)
+    b = np.ones((257, 129), dtype=dtype)
+    expected = la.matmul(a, b)
+    np.testing.assert_array_equal(expected, 257)
+    a.fill(0)
+    np.testing.assert_array_equal(la.matmul(a, b), 0)
+    a.fill(1)
+    b[-1, -1] = np.nan
+    changed = la.matmul(a, b)
+    np.testing.assert_array_equal(changed[:, :-1], 257)
+    assert np.isnan(changed[:, -1]).all()
+    b[-1, -1] = -1
+    np.testing.assert_array_equal(la.matmul(a, b)[:, -1], 255)
+    np.testing.assert_array_equal(expected, 257)
+
+
 def test_parallel_calls_with_live_outputs():
     from concurrent.futures import ThreadPoolExecutor
 
     rng = np.random.default_rng(803)
-    a = rng.normal(size=(65, 129))
-    b = rng.normal(size=(129, 49))
+    a = rng.normal(size=(129, 257))
+    b = rng.normal(size=(257, 129))
     expected = la.matmul(a, b)
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: la.matmul(a, b), range(12)))

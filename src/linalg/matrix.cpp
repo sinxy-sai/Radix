@@ -7,6 +7,19 @@
 #include <algorithm>
 #include <array>
 
+namespace radix::memory::detail {
+
+// Every nonempty product kernel overwrites the complete result, including
+// partial tiles. Keep the public zero-initializing constructor unchanged.
+struct MatrixAccess {
+    template<Real T>
+    static Matrix<T> output(std::size_t rows, std::size_t cols) {
+        return Matrix<T>(BufferAccess::output<T>(checked_product(rows, cols)), rows, cols);
+    }
+};
+
+}  // namespace radix::memory::detail
+
 namespace radix::linalg {
 
 const char* gemm_backend() noexcept {
@@ -38,8 +51,27 @@ void scalar_tile(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result, std::size_
 template<Real T>
 Buffer<T> matvec(MatrixView<T> a, VectorView<T> x) {
     if (a.cols() != x.size()) throw ShapeError("matvec requires a.cols == x.size");
-    Buffer<T> result(a.rows());
-    if (!a.cols()) return result;
+    if (!a.cols()) return Buffer<T>(a.rows());
+    auto result = memory::detail::BufferAccess::output<T>(a.rows());
+#ifdef RADIX_HAS_FMA
+    if (a.rows() >= 4 && a.cols() >= 32 && a.cols() <= 8192 && backend::fma_enabled()) {
+        double peak = 1.;
+        if constexpr (std::same_as<T, double>) peak = detail::simd::maximum(x);
+        if (peak >= 0x1p-450 && peak <= 0x1p450) {
+            auto kernel = detail::simd::gemv256<T>;
+#ifdef RADIX_HAS_AVX512
+            if (backend::avx512_enabled()) kernel = detail::simd::gemv512<T>;
+#endif
+            constexpr std::size_t batch = 16;
+            const auto blocks = (a.rows() + batch - 1) / batch;
+            const auto useful = a.rows() * a.cols() / (std::same_as<T, float> ? 131072 : 65536);
+            detail::parallel_for(blocks, useful, [&](std::size_t task) {
+                kernel(a, x, result.data(), task * batch, std::min(a.rows(), (task + 1) * batch), peak);
+            });
+            return result;
+        }
+    }
+#endif
     constexpr std::size_t block = 8;
     const auto tasks = (a.rows() + block - 1) / block;
     const auto grain = std::max<std::size_t>(1, 32768 / a.cols());
@@ -54,8 +86,8 @@ Buffer<T> matvec(MatrixView<T> a, VectorView<T> x) {
 template<Real T>
 Matrix<T> matmul(MatrixView<T> a, MatrixView<T> b) {
     if (a.cols() != b.rows()) throw ShapeError("matmul requires a.cols == b.rows");
-    Matrix<T> result(a.rows(), b.cols());
-    if (!a.rows() || !b.cols() || !a.cols()) return result;
+    if (!a.rows() || !b.cols() || !a.cols()) return Matrix<T>(a.rows(), b.cols());
+    auto result = memory::detail::MatrixAccess::output<T>(a.rows(), b.cols());
 #ifdef RADIX_HAS_FMA
     if (a.rows() >= 4 && b.cols() >= 4 && a.cols() >= 4 && backend::fma_enabled() &&
         detail::simd::gemm(a, b, result)) return result;

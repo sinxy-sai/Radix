@@ -73,14 +73,15 @@ def verify(samples, seed, backend=False):
 
             shapes = [(3, n, w) for n, w in [(1, 1), (3, 31), (7, 32), (17, 33), (65, 5)]]
             if backend:
-                for n in (1023, 1024, 1025, 65537):
+                for n in (63, 64, 65, 1023, 1024, 1025, 4095, 4096, 4097, 65537):
                     reductions(data(n, False), data(n, False))
                 # A tie across workers, nudged by one smallest subnormal.
                 x = np.zeros(65537, dtype=dtype)
                 x[[0, 32768, -1]] = [1, np.finfo(dtype).eps / 2, np.finfo(dtype).smallest_subnormal]
                 reductions(x, np.ones_like(x))
                 shapes += [(4, 4, 4), (7, 15, 13), (8, 16, 16), (9, 17, 7), (15, 127, 15),
-                           (16, 128, 16), (17, 129, 17), (17, 257, 19), (33, 257, 65), (5, 1025, 9)]
+                           (16, 128, 16), (17, 129, 17), (17, 257, 19), (33, 257, 65), (5, 1025, 9),
+                           (12, 32, 3), (19, 1024, 4), (4, 4097, 5)]
 
             for height, n, width in shapes:
                 for wide in (False, True) if height == 3 else (False,):

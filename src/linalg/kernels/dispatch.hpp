@@ -11,6 +11,15 @@ inline constexpr std::size_t cols_per_tile = 16;
 #ifdef RADIX_HAS_FMA
 namespace simd {
 
+template<Real T>
+void gemv256(MatrixView<T>, VectorView<T>, T*, std::size_t, std::size_t, double);
+template<Real T> Accumulator<double> norm256(VectorView<T>, double) noexcept;
+#ifdef RADIX_HAS_AVX512
+template<Real T>
+void gemv512(MatrixView<T>, VectorView<T>, T*, std::size_t, std::size_t, double);
+template<Real T> Accumulator<double> norm512(VectorView<T>, double) noexcept;
+#endif
+
 template<Real T> Accumulator<T> sum(VectorView<T> x) noexcept;
 template<Real T> Accumulator<T> dot(VectorView<T> x, VectorView<T> y) noexcept;
 template<Real T> double maximum(VectorView<T> x) noexcept;

@@ -1,9 +1,11 @@
 #include "dispatch.hpp"
 #include "registers.hpp"
+#include "guard.hpp"
 #include "../parallel.hpp"
 #include "backend/dispatch.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -81,28 +83,6 @@ Cache& workspace_cache() {
     static Cache cache;
     return cache;
 }
-
-struct Guard {
-    double bias{}, bound{};
-
-    template<Real T>
-    static Guard make(double product, double k) noexcept {
-        if constexpr (std::same_as<T, float>) {
-            // Each widened product is exact. Before rounding the j-th
-            // prefix its magnitude is <= j * product * (1+u)^j. Summing
-            // j*u for j<=k and allowing k*u for endpoint rounding costs
-            // (k/2 + 1.5)*k*u. For k<=8192, (1+u)^(k+2) < 1.000001.
-            return {0., product * (k * (0.51 * k + 1.6) * 0x1p-53)};
-        } else {
-            // B >= 4*k*max|a*b|. Starting at 1.5*B keeps the high part
-            // in [B,2B) for all prefixes. The FMA residual has magnitude
-            // at most u*B. Allow 8*k^2*u^2*B for rounding and accumulation
-            // of the residuals. The exponent limits leave subnormal slack.
-            const double base = std::scalbn(1., std::ilogb(product * k) + 3);
-            return {1.5 * base, base * (k * k * 0x1p-103)};
-        }
-    }
-};
 
 template<Real T>
 void finish(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result, std::size_t row,
@@ -189,7 +169,7 @@ bool small_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     }
     const double x = lhs.value(), y = rhs.value();
     if (x > 0x1p450 || y > 0x1p450 || x < 0x1p-450 || y < 0x1p-450) return false;
-    const auto guard = Guard::make<T>(x * y, double(k));
+    const auto guard = Guard::make<T>(x * y, k);
     choose_kernel<T>()({left, right, high, low, 16, m, k, guard.bias, true});
     for (std::size_t i = 0; i < m; ++i)
         finish(a, b, result, i, 0, n, high + i * nc, low + i * nc, guard);
@@ -203,8 +183,9 @@ void compute_tile(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
                   Guard guard) {
     alignas(64) double high[mc * nc], low[mc * nc];
     const auto k = a.cols();
-    for (std::size_t start = 0; start < k; start += kc) {
-        const auto n = std::min(kc, k - start);
+    constexpr auto depth = std::same_as<T, float> ? single_depth : kc;
+    for (std::size_t start = 0; start < k; start += depth) {
+        const auto n = std::min(depth, k - start);
         for (std::size_t j = 0; j < cols; j += panel_cols) {
             kernel({left + start, right + j * k + start * panel_cols, high + j, low + j,
                     stride, rows, n, guard.bias, start == 0});
@@ -232,7 +213,7 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     Workspace local;
     const auto count = padded_m * stride + padded_n * k;
     std::unique_lock lock(cache.mutex, std::defer_lock);
-    auto& scratch = count <= 1024 * 1024 && lock.try_lock() ? cache.storage : local;
+    auto& scratch = count <= 3 * 1024 * 1024 && lock.try_lock() ? cache.storage : local;
     try {
         scratch.reserve(count, row_blocks + panels);
     } catch (const std::bad_alloc&) {
@@ -241,8 +222,7 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     auto& peaks = scratch.peaks;
     auto* left = scratch.data.data();
     auto* right = left + padded_m * stride;
-    const auto amount = (m + n) * k;
-    parallel_for(peaks.size(), amount / 32768, [&](std::size_t index) {
+    const auto pack = [&](std::size_t index) noexcept {
         Peak peak;
         if (index < row_blocks) {
             for (std::size_t i = index * 8; i < index * 8 + 8; ++i) {
@@ -259,14 +239,23 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
             }
         }
         peaks[index] = peak.value();
-    });
-    const auto mid = peaks.begin() + row_blocks;
-    const auto lhs = *std::max_element(peaks.begin(), mid);
-    const auto rhs = *std::max_element(mid, peaks.end());
-    if (!std::isfinite(lhs) || !std::isfinite(rhs)) return false;
-    if (lhs == 0 || rhs == 0) return true;  // the owning matrix starts at +0
-    if (lhs > 0x1p450 || rhs > 0x1p450 || lhs < 0x1p-450 || rhs < 0x1p-450) return false;
-    const auto guard = Guard::make<T>(lhs * rhs, double(k));
+    };
+    enum class Mode { fallback, zero, product };
+    Mode mode = Mode::fallback;
+    Guard guard{};
+    const auto prepare = [&]() noexcept {
+        const auto mid = peaks.begin() + row_blocks;
+        const auto lhs = *std::max_element(peaks.begin(), mid);
+        const auto rhs = *std::max_element(mid, peaks.end());
+        if (!std::isfinite(lhs) || !std::isfinite(rhs)) return;
+        if (lhs == 0 || rhs == 0) {
+            mode = Mode::zero;
+            return;
+        }
+        if (lhs > 0x1p450 || rhs > 0x1p450 || lhs < 0x1p-450 || rhs < 0x1p-450) return;
+        guard = Guard::make<T>(lhs * rhs, k);
+        mode = Mode::product;
+    };
     const auto kernel = choose_kernel<T>();
     const auto height = m <= 64 ? 16u : mc;
     const auto width = n <= 64 ? panel_cols : nc;
@@ -274,13 +263,42 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     const auto down = (m + height - 1) / height;
     constexpr std::size_t grain = std::same_as<T, float> ? 196608 : 147456;
     const auto threads = m * n / std::max<std::size_t>(1, grain / k);
-    parallel_for(across * down, threads, [&](std::size_t index) {
-        const auto row = (index / across) * height;
-        const auto col = (index % across) * width;
+    const auto compute = [&](std::size_t index) {
+        // Reuse the wider B panels on long products. For shorter
+        // reductions, keep the left rows hot and write contiguous tiles.
+        const bool vertical = k >= 768;
+        const auto row = (vertical ? index % down : index / across) * height;
+        const auto col = (vertical ? index / down : index % across) * width;
         compute_tile(a, b, result, row, col, std::min(height, m - row), std::min(width, n - col),
                      left + row * stride, right + col * k, stride, kernel, guard);
-    });
-    return true;
+    };
+    const auto tiles = across * down;
+    if (threads > 1 && tiles > 1 && (m + n) * k >= 65536 && thread_limit() > 1) {
+        // One team for both phases. Ticket order guarantees that all
+        // packing tasks are already running or complete before any worker
+        // waits. The barrier counts panels, not requested OS threads.
+        std::atomic<std::size_t> remaining{peaks.size()};
+        std::atomic<bool> ready{false};
+        parallel_for(peaks.size() + tiles, std::min(threads, tiles), [&](std::size_t t) {
+            if (t < peaks.size()) {
+                pack(t);
+                if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                    prepare();
+                    ready.store(true, std::memory_order_release);
+                    ready.notify_all();
+                }
+            } else {
+                ready.wait(false, std::memory_order_acquire);
+                if (mode == Mode::product) compute(t - peaks.size());
+            }
+        });
+    } else {
+        for (std::size_t i = 0; i < peaks.size(); ++i) pack(i);
+        prepare();
+        if (mode == Mode::product) parallel_for(tiles, threads, compute);
+    }
+    if (mode == Mode::zero) std::fill_n(result.data(), m * n, T{0});
+    return mode != Mode::fallback;
 }
 
 template bool gemm(MatrixView<float>, MatrixView<float>, Matrix<float>&);
