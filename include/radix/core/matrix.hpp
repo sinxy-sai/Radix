@@ -28,6 +28,10 @@ public:
     [[nodiscard]] std::size_t rows() const noexcept { return rows_; }
     [[nodiscard]] std::size_t cols() const noexcept { return cols_; }
     [[nodiscard]] std::size_t row_stride() const noexcept { return stride_; }
+    // Unchecked like operator(). A zero-width view need not have backing rows.
+    [[nodiscard]] VectorView<T> row(std::size_t index) const noexcept {
+        return cols_ ? values_.subspan(index * stride_, cols_) : VectorView<T>{};
+    }
     [[nodiscard]] T operator()(std::size_t row, std::size_t col) const noexcept {
         return values_[row * stride_ + col];
     }

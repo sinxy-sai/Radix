@@ -6,7 +6,12 @@ from numpy.typing import ArrayLike
 from ._arrays import RealArray, _buffer, _read, _single
 from ._core import linalg as _native
 
-__all__ = ["sum", "dot", "norm", "matvec", "matmul"]
+__all__ = ["sum", "dot", "norm", "matvec", "matmul", "thread_limit"]
+
+
+def thread_limit() -> int:
+    """Return the maximum participants in a parallel operation, including the caller."""
+    return _native.thread_limit()
 
 
 def _vector(x: ArrayLike) -> RealArray:

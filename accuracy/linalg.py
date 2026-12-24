@@ -13,13 +13,13 @@ from radix import linalg
 from .check import ulps
 
 
-def verify(samples, seed):
+def verify(samples, seed, backend=False):
     rng = np.random.default_rng(seed)
     results = []
     # Products of finite doubles are integer multiples of 2^-2148 and
-    # smaller than 2^2048. Even 128 such terms fit exactly at 4608 bits.
+    # smaller than 2^2048. Even 65,537 such terms fit exactly at 4608 bits.
     for dtype, bits in [(np.float32, 32), (np.float64, 64)]:
-        rows = {op: dict(bits=bits, op=op, count=0, max_ulp=0, inexact=0) for op in linalg.__all__}
+        rows = {op: dict(bits=bits, op=op, count=0, max_ulp=0, inexact=0) for op in linalg.__all__ if op != "thread_limit"}
         target = g.ieee(bits)
 
         def check(op, actual, reference):
@@ -55,6 +55,12 @@ def verify(samples, seed):
         def dot(a, b):
             return g.fsum([x * y for x, y in zip(a, b, strict=True)])
 
+        def reductions(x, y):
+            a, b = vector(x), vector(y)
+            check("sum", linalg.sum(x), g.fsum(a))
+            check("dot", linalg.dot(x, y), dot(a, b))
+            check("norm", linalg.norm(x), g.sqrt(dot(a, a)))
+
         with g.context(precision=4608):
             for i in range(samples):
                 n = (1, 2, 3, 7, 16, 31, 65, 127)[i % 8]
@@ -63,14 +69,21 @@ def verify(samples, seed):
                 if i % 4 == 2:
                     x[-1] = -x[0]
                     y[-1] = y[0]
-                a, b = vector(x), vector(y)
-                check("sum", linalg.sum(x), g.fsum(a))
-                check("dot", linalg.dot(x, y), dot(a, b))
-                check("norm", linalg.norm(x), g.sqrt(dot(a, a)))
+                reductions(x, y)
 
-            for n, width in [(1, 1), (3, 31), (7, 32), (17, 33), (65, 5)]:
-                for wide in (False, True):
-                    a = data(3 * n, wide).reshape(3, n)
+            shapes = [(3, n, w) for n, w in [(1, 1), (3, 31), (7, 32), (17, 33), (65, 5)]]
+            if backend:
+                for n in (1023, 1024, 1025, 65537):
+                    reductions(data(n, False), data(n, False))
+                # A tie across workers, nudged by one smallest subnormal.
+                x = np.zeros(65537, dtype=dtype)
+                x[[0, 32768, -1]] = [1, np.finfo(dtype).eps / 2, np.finfo(dtype).smallest_subnormal]
+                reductions(x, np.ones_like(x))
+                shapes += [(15, 127, 15), (16, 128, 16), (17, 129, 17), (17, 257, 19)]
+
+            for height, n, width in shapes:
+                for wide in (False, True) if height == 3 else (False,):
+                    a = data(height * n, wide).reshape(height, n)
                     b = data(n * width, wide).reshape(n, width)
                     y = linalg.matvec(a, b[:, 0])
                     c = linalg.matmul(a, b)
@@ -81,18 +94,20 @@ def verify(samples, seed):
                             check("matmul", c[i, j], dot(row, col))
         results.extend(rows.values())
     return dict(version=radix.__version__, mpfr=g.mpfr_version(), precision=4608,
-                seed=seed, samples=samples, results=results)
+                seed=seed, samples=samples, backend=radix.core.backend, fma=radix.core.fma_enabled,
+                threads=linalg.thread_limit(), extended=backend, results=results)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=256)
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--backend", action="store_true", help="include SIMD, panel and thread boundaries")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("--samples must be positive")
-    report = verify(args.samples, args.seed)
+    report = verify(args.samples, args.seed, args.backend)
     for row in report["results"]:
         print(row["bits"], row["op"], row["count"], "max ULP", row["max_ulp"])
     if args.json:

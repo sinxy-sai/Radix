@@ -44,7 +44,7 @@ jobs:
         run: python -m pytest -q accuracy/test_check.py
       - name: Linear algebra MPFR checks
         if: ${{ !inputs.full }}
-        run: python -m accuracy.linalg --samples 32
+        run: python -m accuracy.linalg --backend --samples 32
       - name: MPFR checks
         if: ${{ !inputs.full }}
         run: python accuracy/check.py --json build/reports/accuracy.json

@@ -1,19 +1,46 @@
 #include <radix/linalg.hpp>
-#include "reduction.hpp"
+#include <radix/core/backend.hpp>
+#include "kernels/dispatch.hpp"
+#include "parallel.hpp"
 
 #include <algorithm>
 #include <array>
 
 namespace radix::linalg {
+namespace {
+
+template<Real T>
+void scalar_tile(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result, std::size_t row,
+                 std::size_t col, std::size_t rows, std::size_t cols) {
+    for (std::size_t i = row; i < row + rows; ++i) {
+        std::array<detail::Accumulator<T>, detail::cols_per_tile> sums{};
+        for (std::size_t k = 0; k < a.cols(); ++k) {
+            const T aik = a(i, k);
+            for (std::size_t j = 0; j < cols; ++j)
+                sums[j].product(aik, b(k, col + j));
+        }
+        for (std::size_t j = 0; j < cols; ++j)
+            result(i, col + j) = sums[j].finish(a.cols(), [&](std::size_t k) {
+                return std::pair{a(i, k), b(k, col + j)};
+            });
+    }
+}
+
+}  // namespace
 
 template<Real T>
 Buffer<T> matvec(MatrixView<T> a, VectorView<T> x) {
     if (a.cols() != x.size()) throw ShapeError("matvec requires a.cols == x.size");
     Buffer<T> result(a.rows());
-    for (std::size_t i = 0; i < a.rows(); ++i)
-        result[i] = detail::products<T>(a.cols(), [&](std::size_t k) {
-            return std::pair{a(i, k), x[k]};
-        });
+    if (!a.cols()) return result;
+    constexpr std::size_t block = 8;
+    const auto tasks = (a.rows() + block - 1) / block;
+    const auto grain = std::max<std::size_t>(1, 32768 / a.cols());
+    detail::parallel_for(tasks, a.rows() / grain, [&](std::size_t task) {
+        const auto last = std::min(a.rows(), (task + 1) * block);
+        for (auto i = task * block; i < last; ++i)
+            result[i] = dot(a.row(i), x);
+    });
     return result;
 }
 
@@ -22,25 +49,24 @@ Matrix<T> matmul(MatrixView<T> a, MatrixView<T> b) {
     if (a.cols() != b.rows()) throw ShapeError("matmul requires a.cols == b.rows");
     Matrix<T> result(a.rows(), b.cols());
     if (!a.rows() || !b.cols() || !a.cols()) return result;
-
-    // Walk B by contiguous row segments. Each cell sees the same sequence
-    // of products as dot, including the final partial block.
-    constexpr std::size_t block = 32;
-    for (std::size_t i = 0; i < a.rows(); ++i) {
-        for (std::size_t start = 0; start < b.cols(); start += block) {
-            const auto width = std::min(block, b.cols() - start);
-            std::array<detail::Accumulator<T>, block> sums{};
-            for (std::size_t k = 0; k < a.cols(); ++k) {
-                const T aik = a(i, k);
-                for (std::size_t j = 0; j < width; ++j)
-                    sums[j].product(aik, b(k, start + j));
-            }
-            for (std::size_t j = 0; j < width; ++j)
-                result(i, start + j) = sums[j].finish(a.cols(), [&](std::size_t k) {
-                    return std::pair{a(i, k), b(k, start + j)};
-                });
-        }
-    }
+    constexpr auto height = detail::rows_per_tile, width = detail::cols_per_tile;
+    const auto row_tiles = (a.rows() + height - 1) / height;
+    const auto col_tiles = (b.cols() + width - 1) / width;
+    const auto grain = std::max<std::size_t>(1, 32768 / a.cols());
+#ifdef RADIX_HAS_FMA
+    const bool packed = a.cols() >= 8 && b.cols() >= 4 && backend::fma_enabled();
+#endif
+    // Each tile owns all k contributions to its output cells. Scheduling
+    // never changes the sum order or requires an atomic matrix update.
+    detail::parallel_for(row_tiles * col_tiles, a.rows() * b.cols() / grain, [&](std::size_t t) {
+        const auto row = (t / col_tiles) * height, col = (t % col_tiles) * width;
+        const auto rows = std::min(height, a.rows() - row);
+        const auto cols = std::min(width, b.cols() - col);
+#ifdef RADIX_HAS_FMA
+        if (packed && detail::simd::tile(a, b, result, row, col, rows, cols)) return;
+#endif
+        scalar_tile(a, b, result, row, col, rows, cols);
+    });
     return result;
 }
 

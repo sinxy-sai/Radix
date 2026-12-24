@@ -27,7 +27,7 @@ def verify(tier, build, out, group):
         run("ctest", "--test-dir", build, "-C", "Release", "-L", "linalg",
             "--no-tests=error", "--output-on-failure")
         run(python, "-m", "pytest", "-q", "tests/python/test_linalg.py")
-        run(python, "-m", "accuracy.linalg", "--json", out / "linalg.json")
+        run(python, "-m", "accuracy.linalg", "--backend", "--json", out / "linalg.json")
         print(f"linalg passed ({out})", flush=True)
         return
     native = driver(build)
@@ -41,7 +41,8 @@ def verify(tier, build, out, group):
         run(python, "-m", "pytest", "-q", *tests)
         if tier == "full":
             run(python, "-m", "accuracy.installed", "--build", build)
-            run(python, "-m", "accuracy.linalg", "--samples", "1024", "--json", out / "linalg.json")
+            run(python, "-m", "accuracy.linalg", "--samples", "1024", "--backend",
+                "--json", out / "linalg.json")
     else:
         selected = ("power or log_cell or short_log or exp_centers" if group == "power" else
                     "trig or rotation or angle or inverse or reduction")

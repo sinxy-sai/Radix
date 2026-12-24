@@ -20,6 +20,17 @@ target_link_libraries(test_multiword PRIVATE radix::arithmetic)
 add_test(NAME radix.multiword COMMAND test_multiword)
 
 find_package(Threads REQUIRED)
+add_executable(test_linalg_backend test_linalg_backend.cpp)
+target_link_libraries(test_linalg_backend PRIVATE radix::linalg Threads::Threads)
+add_test(NAME radix.linalg_parallel COMMAND test_linalg_backend)
+add_test(NAME radix.linalg_serial COMMAND test_linalg_backend serial)
+add_test(NAME radix.linalg_portable COMMAND test_linalg_backend)
+set_tests_properties(radix.linalg_parallel PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=4")
+set_tests_properties(radix.linalg_serial PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=1")
+set_tests_properties(radix.linalg_portable PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=3;RADIX_DISABLE_SIMD=1")
+set_tests_properties(radix.linalg_parallel radix.linalg_serial radix.linalg_portable
+    PROPERTIES LABELS "linalg;backend;concurrency" TIMEOUT 60)
+
 add_executable(test_dispatch test_dispatch.cpp)
 target_link_libraries(test_dispatch PRIVATE radix::elementary Threads::Threads)
 add_test(NAME radix.dispatch COMMAND test_dispatch)

@@ -1,0 +1,85 @@
+#include <radix/linalg.hpp>
+#include "check.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <future>
+#include <limits>
+#include <vector>
+
+namespace la = radix::linalg;
+
+template<class T>
+void reductions() {
+    const T tiny = std::numeric_limits<T>::denorm_min();
+    const T huge = std::numeric_limits<T>::max();
+    std::vector<T> a(131076), b(a.size(), T{1});
+    for (auto n : {15, 16, 17, 23, 24, 25, 65535, 65536, 65537, 131075}) {
+        std::fill(a.begin(), a.end(), T{0});
+        radix::VectorView<T> x(a.data() + 1, n), y(b.data(), n);
+        a[1] = huge;
+        a[2] = tiny;
+        a[n] = -huge;
+        check(la::sum(x) == tiny && la::dot(x, y) == tiny, "offset cancellation");
+        a[1] = tiny;
+        a[n] = 0;
+        check(la::norm(x) == tiny, "subnormal norm");
+        a[2] = std::numeric_limits<T>::quiet_NaN();
+        a[n] = std::numeric_limits<T>::infinity();
+        check(std::isinf(la::norm(x)) && std::isnan(la::sum(x)), "mixed special values");
+    }
+    std::array<T, 35> u{}, v{};
+    u[0] = u[34] = tiny;
+    v[0] = v[34] = T{0.5};
+    check(la::dot<T>(u, v) == tiny, "SIMD and tail underflow");
+    u[0] = huge;
+    u[34] = -huge;
+    v[0] = v[34] = 2;
+    u[5] = v[5] = 1;
+    check(la::dot<T>(u, v) == 1, "overflow replay");
+}
+
+template<class T>
+void matrices() {
+    constexpr std::size_t m = 35, k = 257, n = 39;
+    std::vector<T> x(m * (k + 3), T{99}), y(k * (n + 1), T{99});
+    const radix::MatrixView<T> a(x, m, k, k + 3), b(y, k, n, n + 1);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t l = 0; l < k; ++l)
+            x[i * (k + 3) + l] = static_cast<T>(int((i * 53 + l) % 29) - 12) / 13;
+    for (std::size_t l = 0; l < k; ++l)
+        for (std::size_t j = 0; j < n; ++j)
+            y[l * (n + 1) + j] = static_cast<T>(int((l * 17 + j) % 31) - 17) / 19;
+    const auto c = la::matmul(a, b);
+    for (std::size_t j = 0; j < n; ++j) {
+        std::array<T, k> col;
+        for (std::size_t l = 0; l < k; ++l) col[l] = b(l, j);
+        const auto v = la::matvec<T>(a, col);
+        for (std::size_t i = 0; i < m; ++i)
+            check(c(i, j) == v[i] && c(i, j) == la::dot<T>(a.row(i), col), "packed panel");
+    }
+    // A partial final panel must not expose partially accumulated output
+    // when a tiny operand requests a scalar replay.
+    y[(k - 1) * (n + 1) + n - 1] = std::numeric_limits<T>::denorm_min();
+    const auto retry = la::matmul(a, b);
+    std::array<T, k> last;
+    for (std::size_t l = 0; l < k; ++l) last[l] = b(l, n - 1);
+    check(retry(m - 1, n - 1) == la::dot<T>(a.row(m - 1), last), "last panel retry");
+
+    std::array<std::future<void>, 4> jobs;
+    for (auto& job : jobs) job = std::async(std::launch::async, [&] {
+        const auto z = la::matmul(a, b);
+        for (std::size_t i = 0; i < m * n; ++i)
+            check(z.data()[i] == retry.data()[i], "concurrent matrix outputs");
+    });
+    for (auto& job : jobs) job.get();
+}
+
+int main(int argc, char**) {
+    if (argc > 1) check(la::thread_limit() == 1, "thread limit");
+    reductions<float>();
+    reductions<double>();
+    matrices<float>();
+    matrices<double>();
+}

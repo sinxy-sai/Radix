@@ -1,0 +1,65 @@
+"""Aggregate matched linalg_compare JSON files without pooling unequal workloads."""
+
+import argparse
+import csv
+import json
+from collections import defaultdict
+from pathlib import Path
+from statistics import median
+
+PAIRS = (("dev1", "dev2"), ("numpy", "python"), ("openblas", "dev2"), ("mkl", "dev2"))
+
+
+def summarize(paths):
+    groups = defaultdict(list)
+    configs, cases, seeds = {}, None, defaultdict(set)
+    for path in paths:
+        data = json.loads(path.read_text(encoding="utf8"))
+        threads = data["threads"]
+        config = {k: data[k] for k in ("radix", "numpy", "platform", "backend", "fma", "repeats", "blas")}
+        if configs.setdefault(threads, config) != config or data["seed"] in seeds[threads]:
+            raise ValueError(f"unmatched environment or repeated seed in {path}")
+        seeds[threads].add(data["seed"])
+        seen = set()
+        for row in data["results"]:
+            key = (row["bits"], row["op"], row["n"])
+            if key in seen or not row["median_ns"]:
+                raise ValueError(f"duplicate or missing case in {path}")
+            seen.add(key)
+            for name, value in row["median_ns"].items():
+                batches = row["samples_ns"][name]
+                if value <= 0 or len(batches) != data["repeats"] or value != median(batches):
+                    raise ValueError(f"invalid sample in {path}")
+            groups[(threads, *key)].append(row["median_ns"])
+        if not seen or (cases is not None and seen != cases):
+            raise ValueError(f"inconsistent set of cases in {path}")
+        cases = seen
+    if len({frozenset(v) for v in seeds.values()}) != 1:
+        raise ValueError("each thread limit must use the same seeds")
+    for (threads, bits, op, n), runs in groups.items():
+        record = dict(threads=threads, bits=bits, op=op, n=n, seeds=len(runs))
+        for name in ("dev1", "dev2", "python", "numpy", "openblas", "mkl"):
+            if name in runs[0]:
+                record[name + "_us"] = median(r[name] for r in runs) / 1000
+        for baseline, candidate in PAIRS:
+            if baseline in runs[0]:
+                record["vs_" + baseline] = median(r[baseline] / r[candidate] for r in runs)
+        yield record
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reports", nargs="+", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    rows = list(summarize(args.reports))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("w", newline="", encoding="utf8") as f:
+        writer = csv.DictWriter(f, fieldnames=dict.fromkeys(k for r in rows for k in r))
+        writer.writeheader()
+        writer.writerows(rows)
+    print(len(rows), "matched cases")
+
+
+if __name__ == "__main__":
+    main()

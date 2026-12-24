@@ -44,7 +44,7 @@ RADIX_COLD T exact(std::size_t count, const Terms& terms) {
 template<Real T>
 class Accumulator {
     double hi_{}, lo_{}, lost_{};
-    bool retry_{};
+    bool retry_{}, bounded_{};
 
     void correct(double residual) noexcept {
         const auto next = backend::math::sum(lo_, residual);
@@ -70,6 +70,34 @@ public:
         }
     }
 
+    void merge(const Accumulator& part) noexcept {
+        add(part.hi_);
+        correct(part.lo_);
+        lost_ += part.lost_;
+        retry_ |= part.retry_;
+        bounded_ |= part.bounded_;
+    }
+
+    // The SIMD kernel supplies an absolute bound on all discarded low bits.
+    static Accumulator bounded(double hi, double lo, double error) noexcept {
+        Accumulator value;
+        value.hi_ = hi;
+        value.lo_ = lo;
+        value.lost_ = error;
+        value.bounded_ = error != 0;
+        return value;
+    }
+
+    // Norm only. The exponent change is nonpositive and no rounding
+    // decision is based on the scaled accumulator's error estimate.
+    void rescale(int exponent) noexcept {
+        if (exponent) {
+            hi_ = std::scalbn(hi_, exponent);
+            lo_ = std::scalbn(lo_, exponent);
+            lost_ = std::scalbn(lost_, exponent);
+        }
+    }
+
     [[nodiscard]] double approximate() const noexcept { return hi_ + lo_; }
 
     template<class Terms>
@@ -83,11 +111,22 @@ public:
             // for fewer than 2^50 terms (at most two corrections per term).
             if (rounded != 0 && count < (std::uint64_t{1} << 50)) {
                 const T magnitude = std::abs(rounded);
-                const double half = 0.5 * (static_cast<double>(magnitude) -
-                                            std::nextafter(magnitude, T{0}));
+                using UInt = std::conditional_t<std::same_as<T, float>, std::uint32_t, std::uint64_t>;
+                const T previous = std::bit_cast<T>(UInt(std::bit_cast<UInt>(magnitude) - 1));
+                const double half = 0.5 * (static_cast<double>(magnitude) - previous);
                 const double distance = std::abs(value.hi - rounded) + std::abs(value.lo);
                 if (distance + 4 * lost_ < half) return rounded;
             }
+        }
+        // A bound can straddle a midpoint even when no bits were lost.
+        // Replay the scalar compensation before paying for integer arithmetic.
+        if (bounded_ && !retry_ && std::isfinite(value.hi)) {
+            Accumulator replay;
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto [a, b] = terms(i);
+                replay.product(a, b);
+            }
+            return replay.finish(count, terms);
         }
         return exact<T>(count, terms);
     }

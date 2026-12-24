@@ -8,7 +8,8 @@ from radix import core, linalg as la
 
 
 def test_vectors():
-    assert set(la.__all__) == {"sum", "dot", "norm", "matvec", "matmul"}
+    assert set(la.__all__) == {"sum", "dot", "norm", "matvec", "matmul", "thread_limit"}
+    assert 1 <= la.thread_limit() <= 32
     assert la.sum([]) == la.dot([], []) == la.norm([]) == 0.0
     assert la.sum([1e16, 1, -1e16]) == 1.0
     assert la.dot(a=[1, 2, 3], b=(4, 5, 6)) == 32.0
@@ -98,3 +99,54 @@ def test_no_broadcast(fn, args):
 def test_real_only():
     with pytest.raises(TypeError):
         la.dot([1j], [1])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_parallel_reduction_boundaries(dtype):
+    info = np.finfo(dtype)
+    x = np.zeros(65537, dtype=dtype)
+    y = np.ones_like(x)
+    x[[0, 32768, -1]] = [1, info.eps / 2, info.smallest_subnormal]
+    expected = 1 + float(info.eps)
+    assert la.sum(x) == la.dot(x, y) == expected
+    x[-1] = -info.smallest_subnormal
+    assert la.sum(x) == la.dot(x, y) == 1
+    x.fill(0)
+    x[[1, 32770]] = [info.max / 2, info.smallest_subnormal]
+    assert la.norm(x) == info.max / 2
+    x[-1] = np.nan
+    assert math.isnan(la.norm(x))
+    x[2] = np.inf
+    assert math.isinf(la.norm(x))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_packed_rounding_and_specials(dtype):
+    info = np.finfo(dtype)
+    a = np.zeros((17, 257), dtype=dtype)
+    b = np.ones((257, 19), dtype=dtype)
+    a[:, [0, 127, 128, -1]] = [info.max, 1, info.eps / 2, -info.max]
+    # The first and last rows of B span different depth panels.
+    b[0, 0] = b[-1, 0] = 2
+    b[128, 16] = np.nextafter(dtype(1), dtype(2))
+    b[-1, 17] = np.inf
+    b[-2, 18] = np.nan
+    c = la.matmul(a, b)
+    assert np.all(c[:, :16] == 1)
+    assert np.all(c[:, 16] == 1 + float(info.eps))
+    assert np.all(np.isneginf(c[:, 17]))
+    assert np.all(np.isnan(c[:, 18]))
+
+
+def test_parallel_calls_with_live_outputs():
+    from concurrent.futures import ThreadPoolExecutor
+
+    rng = np.random.default_rng(803)
+    a = rng.normal(size=(65, 129))
+    b = rng.normal(size=(129, 49))
+    expected = la.matmul(a, b)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: la.matmul(a, b), range(12)))
+    for value in results:
+        np.testing.assert_array_equal(value, expected)
+        assert not np.shares_memory(value, expected)

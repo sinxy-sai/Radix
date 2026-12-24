@@ -1,28 +1,55 @@
 #include <radix/linalg.hpp>
+#include <radix/core/backend.hpp>
 #include <radix/core/constants.hpp>
 #include <radix/elementary.hpp>
-#include "reduction.hpp"
+#include "kernels/dispatch.hpp"
+#include "parallel.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace radix::linalg {
+namespace {
 
-template<Real T>
-T sum(VectorView<T> x) {
-    detail::Accumulator<T> result;
-    for (T v : x) result.add(v);
-    return result.finish(x.size(), [&](std::size_t i) { return std::pair{x[i], T{1}}; });
+// Chunk boundaries and merge order are independent of the worker count.
+template<Real T, class Fn>
+auto reduce(VectorView<T> x, const Fn& block) {
+    constexpr std::size_t grain = 32768;
+    if (x.size() < 2 * grain) return block(x, 0);
+    const auto chunks = std::min<std::size_t>(64, x.size() / grain);
+    using Partial = decltype(block(x, 0));
+    std::array<Partial, 64> partials;
+    const auto length = x.size() / chunks;
+    detail::parallel_for(chunks, chunks, [&](std::size_t i) {
+        const auto first = length * i;
+        const auto count = i + 1 == chunks ? x.size() - first : length;
+        partials[i] = block(x.subspan(first, count), first);
+    });
+    Partial result;
+    for (std::size_t i = 0; i < chunks; ++i) result.merge(partials[i]);
+    return result;
 }
 
-template<Real T>
-T dot(VectorView<T> a, VectorView<T> b) {
-    if (a.size() != b.size()) throw ShapeError("dot requires equal vector lengths");
-    return detail::products<T>(a.size(), [&](std::size_t i) { return std::pair{a[i], b[i]}; });
-}
+#ifdef RADIX_HAS_FMA
+struct ScaledSquares {
+    detail::Accumulator<double> total;
+    int exponent{-1022};
+    bool special{};
+
+    void merge(ScaledSquares other) noexcept {
+        special |= other.special;
+        const auto scale = std::max(exponent, other.exponent);
+        total.rescale(2 * (exponent - scale));
+        other.total.rescale(2 * (other.exponent - scale));
+        total.merge(other.total);
+        exponent = scale;
+    }
+};
+#endif
 
 template<Real T>
-T norm(VectorView<T> x) noexcept {
+T scalar_norm(VectorView<T> x) noexcept {
     T largest{};
     bool nan = false;
     for (T v : x) {
@@ -32,9 +59,6 @@ T norm(VectorView<T> x) noexcept {
     }
     if (nan) return constants::quiet_nan<T>;
     if (largest == 0) return T{0};
-
-    // Scale by a power of two so squaring the largest entry is safe.
-    // Keep the square root and the inverse scaling in binary64 for float.
     const int exponent = std::ilogb(largest);
     detail::Accumulator<double> squares;
     for (T v : x) {
@@ -42,6 +66,71 @@ T norm(VectorView<T> x) noexcept {
         squares.product(t, t);
     }
     return static_cast<T>(std::scalbn(elementary::sqrt(squares.approximate()), exponent));
+}
+
+}  // namespace
+
+template<Real T>
+T sum(VectorView<T> x) {
+    const auto result = reduce(x, [](VectorView<T> chunk, std::size_t) {
+#ifdef RADIX_HAS_FMA
+        if (chunk.size() >= 16 && backend::fma_enabled()) return detail::simd::sum(chunk);
+#endif
+        detail::Accumulator<T> partial;
+        for (T v : chunk) partial.add(v);
+        return partial;
+    });
+    return result.finish(x.size(), [&](std::size_t i) { return std::pair{x[i], T{1}}; });
+}
+
+template<Real T>
+T dot(VectorView<T> a, VectorView<T> b) {
+    if (a.size() != b.size()) throw ShapeError("dot requires equal vector lengths");
+    const auto result = reduce(a, [&](VectorView<T> chunk, std::size_t first) {
+        const auto y = b.subspan(first, chunk.size());
+#ifdef RADIX_HAS_FMA
+        if (chunk.size() >= 16 && backend::fma_enabled()) return detail::simd::dot(chunk, y);
+#endif
+        detail::Accumulator<T> partial;
+        for (std::size_t i = 0; i < chunk.size(); ++i) partial.product(chunk[i], y[i]);
+        return partial;
+    });
+    return result.finish(a.size(), [&](std::size_t i) { return std::pair{a[i], b[i]}; });
+}
+
+template<Real T>
+T norm(VectorView<T> x) noexcept {
+#ifdef RADIX_HAS_FMA
+    if (x.size() >= 16 && backend::fma_enabled()) {
+        try {
+            if constexpr (std::same_as<T, float>) {
+                // Even a size_t-sized sum of binary32 squares fits in binary64.
+                const auto total = reduce(x, [](VectorView<T> chunk, std::size_t) {
+                    return detail::simd::squares(chunk, 1.);
+                }).approximate();
+                if (std::isfinite(total)) return static_cast<T>(elementary::sqrt(total));
+            } else {
+                // Find each scale on the same worker that reads the squares.
+                // Reconcile scales in fixed chunk order before taking the root.
+                const auto result = reduce(x, [](VectorView<T> chunk, std::size_t) {
+                    ScaledSquares block;
+                    const auto largest = detail::simd::maximum(chunk);
+                    if (!std::isfinite(largest)) block.special = true;
+                    else if (largest != 0) {
+                        block.exponent = std::clamp(std::ilogb(largest), -1022, 1022);
+                        block.total = detail::simd::squares(chunk, std::scalbn(1., -block.exponent));
+                    }
+                    return block;
+                });
+                if (!result.special)
+                    return std::scalbn(elementary::sqrt(result.total.approximate()), result.exponent);
+            }
+        } catch (const std::bad_alloc&) {
+            // The nonthrowing norm remains usable without worker storage.
+        }
+    }
+#endif
+    return scalar_norm(x);
 }
 
 template float sum(VectorView<float>);

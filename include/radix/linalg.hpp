@@ -4,6 +4,10 @@
 
 namespace radix::linalg {
 
+// Maximum participants per operation, including the caller. Set
+// RADIX_NUM_THREADS before the first parallel operation to override it.
+[[nodiscard]] std::size_t thread_limit() noexcept;
+
 // Real vectors. Empty reductions return +0. Dot requires equal lengths.
 template<Real T> [[nodiscard]] T sum(VectorView<T> x);
 template<Real T> [[nodiscard]] T dot(VectorView<T> a, VectorView<T> b);

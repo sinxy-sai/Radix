@@ -19,12 +19,14 @@ graph LR
 | `radix::core` | [core.hpp](../include/radix/core.hpp) · [src/core](../src/core) | 类型、常量、内存、缓冲区、矩阵存储与错误分类 |
 | `radix::arithmetic` | [arithmetic.hpp](../include/radix/arithmetic.hpp) · [src/arithmetic](../src/arithmetic) | 任意精度整数、定点数、浮点四则运算、绝对值、取整、余数 |
 | `radix::elementary` | [elementary.hpp](../include/radix/elementary.hpp) · [src/elementary](../src/elementary) | 自研开方、幂、指数、对数、三角和反三角内核 |
-| `radix::linalg` | [linalg.hpp](../include/radix/linalg.hpp) · [src/linalg](../src/linalg) | 归约、二范数、矩阵向量乘法与分块矩阵乘法 |
+| `radix::linalg` | [linalg.hpp](../include/radix/linalg.hpp) · [src/linalg](../src/linalg) | 归约、二范数、矩阵乘积、SIMD、面板打包与线程调度 |
 | `radix::radix` | [radix.hpp](../include/radix/radix.hpp) | 聚合公共接口及链接依赖 |
 
 三个运算模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[标量逐元素后端](../src/backend/scalar/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
 
 [线性代数](linalg.md) 使用独立的[补偿累加器](../src/linalg/reduction.hpp)，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
+
+[线性代数内核](../src/linalg/kernels/avx2_fma.cpp)沿向量方向或输出列计算多个部分和。大矩阵分块和向量的固定分段由[线程调度器](../src/linalg/parallel.cpp)分配，工作线程只写入自己的分段或输出块。应用依赖的系统线程库通过 `Threads::Threads` 导出。Radix 不链接 OpenBLAS 或 oneMKL。
 
 批量计算在 C++ 中遍历连续内存。后端独立于 Python。新增算法先规定标量的定义域和精度，再实现两种精度的批量入口、绑定、独立参考检查和基准用例。
 
@@ -37,7 +39,7 @@ graph LR
 
 ### 运行时分派与硬件加速
 
-[运行时分派](../src/backend/dispatch.cpp) 在第一次使用时检测 CPU 和操作系统对 AVX2 寄存器的支持。在此基础上独立检测 FMA3。编译时仅[算术 AVX2 内核](../src/arithmetic/kernels/avx2.cpp)、[初等函数 AVX2 内核](../src/elementary/kernels/avx2.cpp)和两个 FMA 专用源文件使用扩展指令集。未通过检测时，基础代码可以直接运行。
+[运行时分派](../src/backend/dispatch.cpp) 在第一次使用时检测 CPU 和操作系统对 AVX2 寄存器的支持。在此基础上独立检测 FMA3。编译时仅[算术 AVX2 内核](../src/arithmetic/kernels/avx2.cpp)、[初等函数 AVX2 内核](../src/elementary/kernels/avx2.cpp)、初等函数的两个 FMA 专用源文件和线性代数 FMA 内核使用扩展指令集。未通过检测时，基础代码可以直接运行。
 
 [标量入口](../include/radix/elementary.hpp) 除开方外都内联读取[函数表指针](../include/radix/detail/elementary_dispatch.hpp)。启用 FMA 构建时，指针初始指向[首次调用入口](../src/elementary/dispatch.cpp)，检测后指向普通表或[硬件加速表](../src/elementary/native.cpp)。多线程同时首次进入时会选中同一张表。两张表都以常量初始化，指针只切换目标，不发布动态数据，因此可以使用宽松原子读写。
 
