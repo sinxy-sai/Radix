@@ -9,6 +9,11 @@ namespace radix::backend::math {
 struct Fused {
     static constexpr bool fused = true;
 
+    static inline double significand(double x) noexcept {
+        const auto mask = _mm_castsi128_pd(_mm_set1_epi64x(0xfffffffffffffLL));
+        return _mm_cvtsd_f64(_mm_or_pd(_mm_and_pd(_mm_set_sd(x), mask), _mm_set_sd(1.)));
+    }
+
     static inline double clear_bits(double x, long long mask) noexcept {
         const auto bits = _mm_castsi128_pd(_mm_set1_epi64x(mask));
         return _mm_cvtsd_f64(_mm_andnot_pd(bits, _mm_set_sd(x)));

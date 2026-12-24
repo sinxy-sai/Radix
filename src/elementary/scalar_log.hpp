@@ -70,25 +70,54 @@ inline bool positive_normal(double x) noexcept {
 }
 
 template<backend::Op Kernel, class Ops>
+RADIX_KERNEL_INLINE double log_near_one(double x) noexcept {
+    const auto bounds = grid::direct<Kernel, Ops>(x-1.);
+    if (bounds.lower == bounds.upper) return bounds.lower;
+    return refinement::refined_log<Kernel, Ops>(x);
+}
+
+// A tighter grid test usually resolves ambiguous endpoints before
+// starting the double-double and exact passes.
+template<backend::Op Kernel, class Ops>
+RADIX_COLD double retry_log(double x) noexcept {
+    const auto l = grid_log<Ops>(x);
+    const auto bounds = grid::finish_log<Kernel, Ops>(l, std::abs(l.value.hi));
+    if (bounds.lower == bounds.upper) return bounds.lower;
+    return refinement::refined_log<Kernel, Ops>(x);
+}
+
+template<backend::Op Kernel, class Ops>
 double logarithm(double x) noexcept {
-    if constexpr (Ops::fused) {
+    if constexpr (!Ops::fused) {
+        return general_log<Kernel, Ops>(x);
+    } else if constexpr (Kernel != backend::Op::log2) {
+        // Classify once using the sign, exponent and ten table bits.
+        // Both direct-path boundaries coincide with cell boundaries.
+        constexpr unsigned first = std::bit_cast<std::uint64_t>(1. - grid::direct_limit) >> 42;
+        constexpr unsigned last = std::bit_cast<std::uint64_t>(1. + grid::direct_limit) >> 42;
+        const auto top = static_cast<unsigned>(std::bit_cast<std::uint64_t>(x) >> 42);
+        if (top - 1024 >= 2046*1024) return general_log<Kernel, Ops>(x);
+        if (top - first >= last - first) {
+            const auto bounds = scalar_log<Kernel, Ops>(x, top);
+            if (same_rounding(bounds)) return bounds.lower;
+            return retry_log<Kernel, Ops>(x);
+        }
+        return log_near_one<Kernel, Ops>(x);
+    } else {
         // Use the same bit pattern as exponent extraction. Only the
         // direct path needs x-1; the subtraction there is exact.
         constexpr auto first = std::bit_cast<std::uint64_t>(1. - grid::direct_limit);
         constexpr auto last = std::bit_cast<std::uint64_t>(1. + grid::direct_limit);
-        if (std::bit_cast<std::uint64_t>(x) - first <= last - first) {
-            const auto bounds = grid::direct<Kernel, Ops>(x-1.);
-            if (bounds.lower == bounds.upper) return bounds.lower;
-            return refinement::refined_log<Kernel, Ops>(x);
-        }
+        if (std::bit_cast<std::uint64_t>(x) - first <= last - first)
+            return log_near_one<Kernel, Ops>(x);
         if (positive_normal(x)) {
             const auto l = grid_log<Ops>(x);
             const auto bounds = grid::finish_log<Kernel, Ops>(l, std::abs(l.value.hi));
             if (bounds.lower == bounds.upper) return bounds.lower;
             return refinement::refined_log<Kernel, Ops>(x);
         }
+        return general_log<Kernel, Ops>(x);
     }
-    return general_log<Kernel, Ops>(x);
 }
 
 template<class Ops>

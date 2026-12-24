@@ -1,7 +1,7 @@
 #pragma once
 
 #include "power_refine.hpp"
-#include "backend/fused_power.hpp"
+#include "scalar_fma.hpp"
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -65,6 +65,14 @@ double general_exp(double x) noexcept {
     return refinement::refined_exp<Kernel, Ops>(x);
 }
 
+// Reuse the two-word grid before paying for full refinement.
+template<class Ops>
+RADIX_COLD double retry_exp(double x) noexcept {
+    double out;
+    if (grid_exp<backend::Op::exp, Ops>(x, 0., 1., out)) return out;
+    return refinement::refined_exp<backend::Op::exp, Ops>(x);
+}
+
 template<backend::Op Kernel, class Ops>
 double exponential(double x) noexcept {
     if constexpr (Ops::fused) {
@@ -78,9 +86,15 @@ double exponential(double x) noexcept {
             }
         }
         if (std::abs(x) <= (two ? 1022. : 700.) && (!minus || x > -18.)) {
-            double out;
-            if (grid_exp<Kernel, Ops>(x, 0., 1., out)) return out;
-            return refinement::refined_exp<Kernel, Ops>(x);
+            if constexpr (Kernel == backend::Op::exp) {
+                const auto bounds = scalar_exp<Ops>(x);
+                if (same_rounding(bounds)) return bounds.lower;
+                return retry_exp<Ops>(x);
+            } else {
+                double out;
+                if (grid_exp<Kernel, Ops>(x, 0., 1., out)) return out;
+                return refinement::refined_exp<Kernel, Ops>(x);
+            }
         }
     }
     return general_exp<Kernel, Ops>(x);

@@ -10,12 +10,13 @@ import pytest
 
 from radix import arithmetic, elementary
 from accuracy.bounds import (check_margins, fused_bounds, log_bounds, log_cells, power_bounds,
-                             trig_bounds, wide_constants, U)
+                             scalar_bounds, trig_bounds, wide_constants, U)
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
 from accuracy.compare_polynomials import compare
 from accuracy.generate_tables import (CIRCULAR, HEADER, INVERSE, MINIMAX, REFINEMENT, approximations,
                                       generate, generate_circular, generate_inverse, generate_minimax,
-                                      generate_refinement, generate_power, POWER, FUSED, generate_fused)
+                                      generate_refinement, generate_power, POWER, FUSED, generate_fused,
+                                      SCALAR, generate_scalar)
 from accuracy.quantize import quantize
 from accuracy.remez import evaluate, remez
 from accuracy.rounding import certified, same, trig_edges, power_edges
@@ -65,12 +66,14 @@ def test_log_power_tables():
     assert INVERSE.read_text(encoding="utf-8") == generate_inverse()
     assert POWER.read_text(encoding="utf-8") == generate_power()
     assert FUSED.read_text(encoding="utf-8") == generate_fused()
+    assert SCALAR.read_text(encoding="utf-8") == generate_scalar()
 
 
 def test_analytic_bounds():
     wide_constants()
     assert max(log_bounds().values()) < g.mpq(502, 1000)
-    for error, margin in (*trig_bounds().values(), *power_bounds().values(), *fused_bounds().values()):
+    for error, margin in (*trig_bounds().values(), *power_bounds().values(), *fused_bounds().values(),
+                          *scalar_bounds().values()):
         assert error < margin
     with pytest.raises(ValueError, match="midpoint margin"):
         check_margins("double rotation_limit = 0x1.ffffp-54;", {"rotation": U / 4096})
@@ -115,6 +118,22 @@ def test_fused_power_seams():
         for base, value in zip(x, elementary.pow(x, y), strict=True):
             target, _ = certified("pow", [base, y], 64)
             assert same(elementary.pow(base, y), target) and same(value, target), (base, y)
+
+
+def test_scalar_power_seams():
+    # The scalar exp grid has twice as many cells as AVX2. Exercise
+    # both signs of the index and the largest normal scale adjustments.
+    with g.context(precision=256, round=g.RoundToNearest):
+        step = g.log(g.mpfr(2))/1024
+        cuts = [float((k*1024+i+.5)*step) for k in (-1009, -1, 0, 1008) for i in range(1024)]
+        decades = [float(g.mpfr(10)**i) for i in range(-323, 309)]
+    powers = np.ldexp(np.ones(2046), np.arange(-1022, 1024))
+    for name, points in (("exp", cuts), ("log", powers), ("log10", np.concatenate((decades, powers)))):
+        fn = getattr(elementary, name)
+        x = neighbors(points, np.float64)
+        for arg, value in zip(x, fn(x), strict=True):
+            target, _ = certified(name, [arg], 64)
+            assert same(fn(arg), target) and same(value, target), (name, arg)
 
 
 def test_power_lane_repair():

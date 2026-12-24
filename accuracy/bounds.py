@@ -535,6 +535,98 @@ def fused_bounds(src=SRC):
     return checks
 
 
+def scalar_exp_bound(table, kernel, backend):
+    """Absolute error in the argument to the last, scaled FMA."""
+    step, low = constant(table, "step"), constant(table, "step_low")
+    true_step = [v/1024 for v in enclose(lambda: g.log(g.mpfr(2)))]
+    require((step*2**63).denominator == 1 and abs(low) < Q(1, 2**65)
+            and distance(true_step, step+low) <= U/2**65, "scalar exp step")
+    inv = constant((backend / "exp_coefficients.hpp").read_text(encoding="utf-8"), "inv_ln2")
+    limit = 700*1024*inv + HALF
+    radius = Q(34, 100000)
+    # If n != 0 then |x| >= 2^-12. Both terms of the FMA are on a
+    # 2^-64 grid and their difference fits in 53 bits, even for large n.
+    require(limit < 1011*1024 and 1024*inv/2**12 < HALF and
+            700*abs(1-1024*inv*step) + step/2 < radius < Q(1, 2048), "scalar exp radius")
+    cubic = Q(1, 6) + radius**2/160
+    require(abs(constant(table, "cubic") - cubic) <= U*cubic, "scalar exp cubic")
+    cells = re.findall(r"\{(0x[0-9a-f]+)ULL, (" + HEX + r")\}", table)
+    require(len(cells) == 1024, "scalar exp table")
+    for i, (bits, tail) in enumerate(cells):
+        h = 1 + Q(int(bits, 16) + (i << 42) - (1023 << 52), 2**52)
+        t = Q(float.fromhex(tail))
+        ref = enclose(lambda: g.exp2(g.mpfr(i)/1024))
+        require(1 <= h < 2 and abs(t) <= U and distance(ref, h*(1+t)) <= 4*U**2,
+                f"scalar exp cell {i}")
+        if i == 0:
+            require(h == 1 and t == 0, "scalar exp origin")
+    # After adjusting the cubic the fifth-degree residual is bounded by
+    # R^5/480, since |y^3*(y^2-3/4)| <= 1/4 on [-1,1].
+    b = Q(1, 2**45)
+    require(limit*(abs(low)+U/2**65) + U < b, "scalar exp small correction")
+    error = (radius**5/480 + radius**6/(720*(1-radius)) + b*radius**2/(2*(1-radius))
+             + 4*b*b + limit*U/2**65 + gamma(14)*(radius**2+b) + 16*Q(1, 2**1022))
+    guard = constant(kernel, "scalar_exp_guard")
+    # For n != 0, a +/- guard is exact and |a*t| <= R*u. For n=0
+    # the table residual vanishes and the first addition may round.
+    # The final addition costs at most half a spacing below 2^-11.
+    require((guard*2**64).denominator == 1 and radius + radius**2 + b + 2*guard < Q(1, 2048),
+            "scalar exp endpoint range")
+    return error + max(radius*U, Q(1, 2**65)) + Q(1, 2**65), guard
+
+
+def scalar_bounds(src=SRC):
+    """Check the independent scalar FMA grids and both log bases."""
+    backend = src / "backend"
+    table = (backend / "scalar_tables.hpp").read_text(encoding="utf-8")
+    kernel = (src / "elementary/scalar_fma.hpp").read_text(encoding="utf-8")
+    shared = (backend / "fused_tables.hpp").read_text(encoding="utf-8")
+    checks = {"scalar_exp": scalar_exp_bound(table, kernel, backend)}
+    inverse = array(table, "inverse")
+    radius = Q(12, 10000)
+    guard = constant(kernel, "scalar_log_guard")
+    for name, fn in (("natural", g.log), ("decimal", g.log10)):
+        ten = name == "decimal"
+        heads = array(table, name)
+        tails = array(table, "decimal_low") if ten else array(shared, "tails")
+        require(len(inverse) == len(heads) == len(tails) == 1024 and inverse[-1] == HALF,
+                f"scalar {name} table")
+        scale = constant(table, "scale") if ten else Q(1)
+        actual = [1/v for v in enclose(lambda: g.log(g.mpfr(10)))] if ten else (Q(1),)
+        factor = max(actual)
+        for i, (inv, h, t) in enumerate(zip(inverse, heads, tails)):
+            require(HALF <= inv <= 1 and (inv*1024).denominator == 1
+                    and 0 <= h <= heads[-1] < 1 and (h*2**40).denominator == 1,
+                    f"scalar {name} head {i}")
+            ref = enclose(lambda: fn(1/g.mpfr(inv)))
+            require(abs(t) <= Q(1, 2**41) and distance(ref, h+t) <= U/2**41,
+                    f"scalar {name} tail {i}")
+            for m in (1024+i, 1025+i):
+                r = inv*m/1024-1
+                require(abs(r) <= radius < Q(1, 512), f"scalar {name} remainder {i}")
+                # The nearest bases on each side suffice. The excluded
+                # cells lie in [1-2^-8, 1+2^-8), handled by grid::direct.
+                for k in (-2, -1, 0, 1):
+                    if (k == -1 and i >= 1016) or (k == 0 and i < 4):
+                        continue
+                    require(abs(k*heads[-1]+h) > 2*abs(scale*r), f"scalar {name} residual {i}")
+        # The omitted sixth term becomes R^6 * t*(t-3/4)^2 / 6,
+        # t=(r/R)^2 in [0,1]. The maximum at t=1/4 or 1 is R^6/96.
+        terms = [-HALF+3*radius**4/32, Q(1, 3), -Q(1, 4)-radius**2/4, Q(1, 5)]
+        for c, ref in zip(array(table, name + "_terms"), terms, strict=True):
+            require(max(abs(c-ref*s) for s in actual) <= U*abs(ref)*factor, f"{name} coefficient")
+        truncation = radius**6/96 + radius**7/(7*(1-radius))
+        # The two-word leading sum leaves at most a rounded product
+        # residual. Include table quantization, both endpoint additions,
+        # the rounded linear coefficient and the polynomial arithmetic.
+        error = (factor*truncation + radius*distance(actual, scale)
+                 + gamma(16)*(radius**2 + Q(1024, 2**41) + guard) + 8192*U**2)
+        checks["scalar_log10" if ten else "scalar_log"] = error, guard
+    for name, (error, guard) in checks.items():
+        require(error < guard, name)
+    return checks
+
+
 def wide_constants(src=SRC):
     source = (src / "elementary/wide.cpp").read_text(encoding="utf-8")
     for name, fn in (("pi_half", lambda: g.const_pi()/2), ("log2_value", lambda: g.log(g.mpfr(2))),
@@ -570,5 +662,5 @@ if __name__ == "__main__":
         print(f"{name:12} pre-rounding error / (u*|hi|) <= {upper(error)} < {margin}")
     for name, (error, margin) in power_bounds().items():
         print(f"{name:12} pre-rounding error / (u*|hi|) <= {upper(error)} < {margin}")
-    for name, (error, guard) in fused_bounds().items():
+    for name, (error, guard) in {**fused_bounds(), **scalar_bounds()}.items():
         print(f"{name:12} endpoint budget / guard <= {upper(error/guard)} < 1")

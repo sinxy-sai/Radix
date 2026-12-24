@@ -1,5 +1,7 @@
 # 精度验证与性能基准
 
+[0.4.0.dev10 标量延迟报告](comparison-scalar.md) 分别对照 `exp`、`log` 和 `log10` 的串行依赖链与独立调用，包含误差预算、分格边界检查及复测命令。
+
 [0.4.0.dev9 对照报告](comparison-fused.md) 给出指数、对数、幂及数组与 dev7、dev8、C++ 标准库的同机对照。历史结果见 [dev8 多字浮点](comparison-multiword.md)、[dev7 自适应舍入](comparison-adaptive.md)、[dev6 三角与对数](comparison-bounds.md)、[dev5 舍入与调度](comparison-rounding.md)、[dev4 系数量化](comparison-quantized.md)、[dev3 极小极大逼近](comparison-minimax.md)、[dev2 融合乘加](comparison-fma.md) 和 [dev1 对数与幂](comparison-0.4.md)。
 
 ## 自动测试
