@@ -79,7 +79,9 @@ RADIX_KERNEL_INLINE double log_near_one(double x) noexcept {
 // A tighter grid test usually resolves ambiguous endpoints before
 // starting the double-double and exact passes.
 template<backend::Op Kernel, class Ops>
-RADIX_COLD double retry_log(double x) noexcept {
+RADIX_COLD double retry_log(std::uint64_t bits) noexcept {
+    const double x = std::bit_cast<double>(bits);
+    if (!positive_normal(x)) return general_log<Kernel, Ops>(x);
     const auto l = grid_log<Ops>(x);
     const auto bounds = grid::finish_log<Kernel, Ops>(l, std::abs(l.value.hi));
     if (bounds.lower == bounds.upper) return bounds.lower;
@@ -87,7 +89,7 @@ RADIX_COLD double retry_log(double x) noexcept {
 }
 
 template<backend::Op Kernel, class Ops>
-double logarithm(double x) noexcept {
+RADIX_KERNEL_INLINE double logarithm(double x) noexcept {
     if constexpr (!Ops::fused) {
         return general_log<Kernel, Ops>(x);
     } else if constexpr (Kernel != backend::Op::log2) {
@@ -95,14 +97,14 @@ double logarithm(double x) noexcept {
         // Both direct-path boundaries coincide with cell boundaries.
         constexpr unsigned first = std::bit_cast<std::uint64_t>(1. - grid::direct_limit) >> 42;
         constexpr unsigned last = std::bit_cast<std::uint64_t>(1. + grid::direct_limit) >> 42;
-        const auto top = static_cast<unsigned>(std::bit_cast<std::uint64_t>(x) >> 42);
-        if (top - 1024 >= 2046*1024) return general_log<Kernel, Ops>(x);
-        if (top - first >= last - first) {
+        const auto bits = std::bit_cast<std::uint64_t>(x);
+        const auto top = static_cast<unsigned>(bits >> 42);
+        if (top - first < last - first) return log_near_one<Kernel, Ops>(x);
+        if (top - 1024 < 2046*1024) {
             const auto bounds = scalar_log<Kernel, Ops>(x, top);
             if (same_rounding(bounds)) return bounds.lower;
-            return retry_log<Kernel, Ops>(x);
         }
-        return log_near_one<Kernel, Ops>(x);
+        return retry_log<Kernel, Ops>(bits);
     } else {
         // Use the same bit pattern as exponent extraction. Only the
         // direct path needs x-1; the subtraction there is exact.

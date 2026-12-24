@@ -65,17 +65,31 @@ double general_exp(double x) noexcept {
     return refinement::refined_exp<Kernel, Ops>(x);
 }
 
-// Reuse the two-word grid before paying for full refinement.
+// Keep the original input in an integer register across the fast path.
+// Both exceptional inputs and uncertain roundings can tail-call here.
 template<class Ops>
-RADIX_COLD double retry_exp(double x) noexcept {
+RADIX_COLD double retry_exp(std::uint64_t bits) noexcept {
+    const double x = std::bit_cast<double>(bits);
+    if (!(std::abs(x) <= 700.)) return general_exp<backend::Op::exp, Ops>(x);
     double out;
     if (grid_exp<backend::Op::exp, Ops>(x, 0., 1., out)) return out;
     return refinement::refined_exp<backend::Op::exp, Ops>(x);
 }
 
 template<backend::Op Kernel, class Ops>
-double exponential(double x) noexcept {
-    if constexpr (Ops::fused) {
+RADIX_KERNEL_INLINE double exponential(double x) noexcept {
+    if constexpr (Ops::fused && Kernel == backend::Op::exp) {
+        const auto bits = std::bit_cast<std::uint64_t>(x);
+        // 700 has a zero low word. Test |x| < 700 from the high word,
+        // including either sign of zero and excluding every NaN.
+        constexpr unsigned limit = std::bit_cast<std::uint64_t>(700.) >> 32;
+        const auto magnitude = static_cast<unsigned>(bits >> 32) & 0x7fffffffu;
+        if (magnitude < limit) {
+            const auto bounds = scalar_exp<Ops>(x);
+            if (same_rounding(bounds)) return bounds.lower;
+        }
+        return retry_exp<Ops>(bits);
+    } else if constexpr (Ops::fused) {
         constexpr bool two = Kernel == backend::Op::exp2, minus = Kernel == backend::Op::expm1;
         if constexpr (minus) {
             if (std::abs(x) <= grid::direct_limit) {
@@ -86,18 +100,14 @@ double exponential(double x) noexcept {
             }
         }
         if (std::abs(x) <= (two ? 1022. : 700.) && (!minus || x > -18.)) {
-            if constexpr (Kernel == backend::Op::exp) {
-                const auto bounds = scalar_exp<Ops>(x);
-                if (same_rounding(bounds)) return bounds.lower;
-                return retry_exp<Ops>(x);
-            } else {
-                double out;
-                if (grid_exp<Kernel, Ops>(x, 0., 1., out)) return out;
-                return refinement::refined_exp<Kernel, Ops>(x);
-            }
+            double out;
+            if (grid_exp<Kernel, Ops>(x, 0., 1., out)) return out;
+            return refinement::refined_exp<Kernel, Ops>(x);
         }
+        return general_exp<Kernel, Ops>(x);
+    } else {
+        return general_exp<Kernel, Ops>(x);
     }
-    return general_exp<Kernel, Ops>(x);
 }
 
 }  // namespace radix::elementary::detail

@@ -535,8 +535,9 @@ def fused_bounds(src=SRC):
     return checks
 
 
-def scalar_exp_bound(table, kernel, backend):
+def scaled_exp_bound(table, backend):
     """Absolute error in the argument to the last, scaled FMA."""
+    kernel = (backend / "scaled_exp.hpp").read_text(encoding="utf-8")
     step, low = constant(table, "step"), constant(table, "step_low")
     true_step = [v/1024 for v in enclose(lambda: g.log(g.mpfr(2)))]
     require((step*2**63).denominator == 1 and abs(low) < Q(1, 2**65)
@@ -566,7 +567,7 @@ def scalar_exp_bound(table, kernel, backend):
     require(limit*(abs(low)+U/2**65) + U < b, "scalar exp small correction")
     error = (radius**5/480 + radius**6/(720*(1-radius)) + b*radius**2/(2*(1-radius))
              + 4*b*b + limit*U/2**65 + gamma(14)*(radius**2+b) + 16*Q(1, 2**1022))
-    guard = constant(kernel, "scalar_exp_guard")
+    guard = constant(kernel, "scaled_exp_guard")
     # For n != 0, a +/- guard is exact and |a*t| <= R*u. For n=0
     # the table residual vanishes and the first addition may round.
     # The final addition costs at most half a spacing below 2^-11.
@@ -581,7 +582,7 @@ def scalar_bounds(src=SRC):
     table = (backend / "scalar_tables.hpp").read_text(encoding="utf-8")
     kernel = (src / "elementary/scalar_fma.hpp").read_text(encoding="utf-8")
     shared = (backend / "fused_tables.hpp").read_text(encoding="utf-8")
-    checks = {"scalar_exp": scalar_exp_bound(table, kernel, backend)}
+    checks = {"scaled_exp": scaled_exp_bound(table, backend)}
     inverse = array(table, "inverse")
     radius = Q(12, 10000)
     guard = constant(kernel, "scalar_log_guard")

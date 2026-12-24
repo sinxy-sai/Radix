@@ -1,6 +1,7 @@
 #pragma once
 
 // Included only from the two translation units compiled for AVX2 + FMA3.
+#include "compensated.hpp"
 #include <immintrin.h>
 #include <cmath>
 
@@ -9,9 +10,22 @@ namespace radix::backend::math {
 struct Fused {
     static constexpr bool fused = true;
 
+    // Evaluate the two independent linear terms in one packed FMA,
+    // keeping exactly the same rounding points as scalar Estrin.
+    static inline double cubic(double x, double z, const double* c) noexcept {
+        const auto terms = _mm_fmadd_pd(_mm_set1_pd(x), _mm_set_pd(c[3], c[1]), _mm_set_pd(c[2], c[0]));
+        return std::fma(z, _mm_cvtsd_f64(_mm_unpackhi_pd(terms, terms)), _mm_cvtsd_f64(terms));
+    }
+
+    static inline Split<double> log_parts(int k, const double* step, const double* cell) noexcept {
+        const auto d = _mm_cvtepi32_pd(_mm_set1_epi32(k));
+        const auto v = _mm_fmadd_pd(d, _mm_load_pd(step), _mm_load_pd(cell));
+        return {_mm_cvtsd_f64(v), _mm_cvtsd_f64(_mm_unpackhi_pd(v, v))};
+    }
+
     static inline double significand(double x) noexcept {
         const auto mask = _mm_castsi128_pd(_mm_set1_epi64x(0xfffffffffffffLL));
-        return _mm_cvtsd_f64(_mm_or_pd(_mm_and_pd(_mm_set_sd(x), mask), _mm_set_sd(1.)));
+        return _mm_cvtsd_f64(_mm_or_pd(_mm_and_pd(_mm_set1_pd(x), mask), _mm_set1_pd(1.)));
     }
 
     static inline double clear_bits(double x, long long mask) noexcept {

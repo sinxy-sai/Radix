@@ -24,7 +24,11 @@ C++ 应用 ──────────────┤        ↑       ├─
 
 [运行时分派](../src/backend/dispatch.cpp) 在第一次使用时检测 CPU 和操作系统对 AVX2 寄存器的支持。在此基础上独立检测 FMA3。编译时仅 [AVX2 内核](../src/backend/avx2.cpp) 和两个 FMA 专用源文件使用扩展指令集。未通过检测时，基础代码可以直接运行。
 
-[标量入口](../include/radix/elementary.hpp) 除开方外都内联读取[函数表指针](../include/radix/detail/elementary_dispatch.hpp)。启用 FMA 构建时，指针初始指向[首次调用入口](../src/elementary/trigonometry.cpp)，检测后指向普通或 [FMA 内核](../src/elementary/fma.cpp)。多线程同时首次进入时会选中同一张表。两张表都以常量初始化，指针只切换目标，不发布动态数据，因此可以使用宽松原子读写。禁用 FMA 构建时直接指向普通表。后续调用只需读取一次指针，再间接调用对应函数。更新到此版后，C++ 调用端与静态库需一起重编译。
+[标量入口](../include/radix/elementary.hpp) 除开方外都内联读取[函数表指针](../include/radix/detail/elementary_dispatch.hpp)。启用 FMA 构建时，指针初始指向[首次调用入口](../src/elementary/trigonometry.cpp)，检测后指向普通表或[硬件加速表](../src/elementary/native.cpp)。多线程同时首次进入时会选中同一张表。两张表都以常量初始化，指针只切换目标，不发布动态数据，因此可以使用宽松原子读写。
+
+从 dev11 开始，`exp`、`log` 和 `log10` 在选中 `native` 表后直接跳到对应函数。首次检测和运行时禁用 FMA 的调用保留间接路径。编译时关闭 FMA 的构建将 `native` 直接绑定到通用实现。其他函数继续通过函数表调用。更新到此版后，C++ 调用端与静态库需一起重编译。
+
+FMA 标量和四路 AVX2 的 `exp` 共享 [1,024 格表与还原公式](../src/backend/scaled_exp.hpp)。向量先把越界或非有限输入替换成零再查表，保留原始掩码，最后只对越界元素和舍入不确定的元素调用标量入口。`exp2`、`expm1` 和 `pow` 继续使用各自的归约和修正步骤。
 
 数组入口按批选择 [AVX2 + FMA 内核](../src/backend/avx2_fma.cpp) 或普通 AVX2 内核。[融合乘加](../src/backend/fma_ops.hpp) 用一条指令计算乘积的舍入残差 `a*b − p` 或求商、开方时的 `x − a*b`。普通实现用 Dekker 拆分求残差。多项式和部分补偿步骤显式选择融合乘加，编译器不自动合并其他乘加表达式。两种配置的中间舍入可能不同，最后一位允许在精度阈值内变化。三角函数有独立的标量快速路径和舍入检查，测试逐项核对两种入口的结果。
 

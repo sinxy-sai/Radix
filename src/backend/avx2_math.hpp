@@ -2,7 +2,7 @@
 
 #include "dispatch.hpp"
 #include "exp_kernel.hpp"
-#include "fused_power.hpp"
+#include "scaled_exp.hpp"
 #include "log_kernel.hpp"
 #include "rounding.hpp"
 #include "trig_kernel.hpp"
@@ -105,6 +105,22 @@ inline bool simple_power(D4 x, D4 y, D4& result) noexcept {
     return true;
 }
 
+// The same scaled reconstruction as scalar exp. The caller masks any
+// exceptional input to zero before gathering either word of a cell.
+template<class Ops>
+RADIX_KERNEL_INLINE unsigned scaled_exp(D4 x, D4& result) noexcept {
+    const D4 encoded = Ops::madd(x, D4{grid::exp_steps}, D4{math::rounding_bias});
+    const auto bits = _mm256_castpd_si256(encoded.v);
+    const auto i = _mm256_and_si256(_mm256_slli_epi64(bits, 1), _mm256_set1_epi64x(grid::exp_index_mask));
+    const auto* table = grid::exp_words.data();
+    const auto biased = _mm256_castpd_si256(gather(table, i).v);
+    const auto shift = _mm256_slli_epi64(bits, grid::exp_shift);
+    const D4 h = _mm256_castsi256_pd(_mm256_add_epi64(biased, shift));
+    const auto bounds = grid::scaled_exp<Ops>(x, encoded, h, gather(table + 1, i));
+    result = bounds.lower;
+    return uncertain(bounds);
+}
+
 template<Op Kernel, class Ops>
 RADIX_KERNEL_INLINE unsigned grid_exp(D4 x, D4 tail, D4 weight, D4& result) noexcept {
     constexpr bool two = Kernel == Op::exp2, minus = Kernel == Op::expm1;
@@ -139,7 +155,11 @@ RADIX_KERNEL_INLINE unsigned grid_prefix(D4 x, D4 y, D4& result) noexcept {
             valid = _mm256_cmp_pd(magnitude(x), _mm256_set1_pd(limit), _CMP_LE_OQ);
         }
         const unsigned retry = _mm256_movemask_pd(valid) ^ 15;
-        return retry | grid_exp<Kernel, Ops>(_mm256_and_pd(valid, x.v), 0., 1., result);
+        const D4 safe = _mm256_and_pd(valid, x.v);
+        if constexpr (Kernel == Op::exp)
+            return retry | scaled_exp<Ops>(safe, result);
+        else
+            return retry | grid_exp<Kernel, Ops>(safe, 0., 1., result);
     } else {
         math::Split<D4> u{x, 0.};
         if constexpr (Kernel == Op::log1p) u = math::sum(D4{1.}, x);

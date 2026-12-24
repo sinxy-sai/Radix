@@ -130,9 +130,9 @@ int main() {
 
 Radix 先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
-开发版 **0.4.0.dev10** 在 1,472,000 个双精度压力样本中，标量和数组结果均与 MPFR 参考值一致。对 `exp`、`log` 和 `log10` 另测的 786,432 个输入也全部一致。该结果仅覆盖测试样本，无法证明所有输入都能正确舍入。
+开发版 **0.4.0.dev11** 在 1,472,000 个双精度压力样本中，标量和数组结果均与 MPFR 参考值一致。对 `exp`、`log` 和 `log10` 另测的 786,432 个输入也全部一致。该结果仅覆盖测试样本，无法证明所有输入都能正确舍入。
 
-在 Ryzen 7 7840HS、MSVC Release、AVX2 和 FMA3 环境中，这三个双精度标量函数在串行依赖链上的耗时比 C++ 标准库低 14.1%。常规独立调用的耗时比 dev9 降低 17.9%，仍比标准库高 21.2%。三项汇总取耗时比的几何平均。[标量延迟报告](docs/comparison-scalar.md)列出十八轮实测与复测方法，[dev9 对照报告](docs/comparison-fused.md)保留了十五项标量与数组的对比。
+在 Ryzen 7 7840HS、MSVC Release、AVX2 和 FMA3 环境中，连续独立调用这三个双精度标量函数的耗时比 dev10 低 25.2%，比 C++ 标准库低 8.2%。更换随机种子和输入长度后，耗时分别低 25.5% 和 8.8%。三项汇总取配对耗时比中位数的几何平均。[连续调用报告](docs/comparison-throughput.md)列出逐项结果、接近 1 的对数和十五项数组复测，另见 [dev10 标量延迟报告](docs/comparison-scalar.md)和 [dev9 对照报告](docs/comparison-fused.md)。
 
 <details>
 <summary>查看或切换 SIMD 与 FMA 后端</summary>

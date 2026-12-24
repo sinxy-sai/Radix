@@ -2,7 +2,9 @@
 
 #include <array>
 #include <barrier>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <thread>
 
 int main() {
@@ -15,12 +17,29 @@ int main() {
     for (std::size_t i = 0; i < workers.size(); ++i) {
         workers[i] = std::thread([&, i] {
             start.arrive_and_wait();
-            const double first = i % 2 == 0 ? el::exp2(3.) : el::pow(2., 3.);
-            valid[i] = first == 8. && el::log2(8.) == 3. && el::cos(0.f) == 1.f
+            bool first;
+            switch (i % 5) {
+                case 0: first = el::exp(1.) == 0x1.5bf0a8b145769p+1; break;
+                case 1: first = el::log(2.) == 0x1.62e42fefa39efp-1; break;
+                case 2: first = el::log10(1000.) == 3.; break;
+                case 3: first = el::exp2(3.) == 8.; break;
+                default: first = el::pow(2., 3.) == 8.; break;
+            }
+            valid[i] = first && el::log2(8.) == 3. && el::cos(0.f) == 1.f
                        && el::atan2(0., 1.) == 0. && el::sin(0.5) == 0x1.eaee8744b05f0p-2;
         });
     }
     for (auto& worker : workers) worker.join();
     for (bool ok : valid) if (!ok) return 1;
+    // After resolution the inline path must agree with the table,
+    // including the high-word range check, infinities and signed zero.
+    const auto& table = el::detail::functions();
+    const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+    for (double x : {-701., -700., -0., 0., 0x1.fffffffffffffp-1, 1., 1.00390625,
+                     2., 699.9999999999999, 700., 701., 0x1.fffffffffffffp+1023}) {
+        if (bits(el::exp(x)) != bits(table.exp(x))) return 1;
+        if (x >= 0 && (bits(el::log(x)) != bits(table.log(x)) ||
+                      bits(el::log10(x)) != bits(table.log10(x)))) return 1;
+    }
     return 0;
 }

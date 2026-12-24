@@ -22,4 +22,20 @@ inline const Functions& functions() noexcept {
     return *selected.load(std::memory_order_relaxed);
 }
 
+// Use a direct tail call on the native path. The first call still goes
+// through the resolver, so unsupported CPUs never enter the FMA object.
+extern const Functions native;
+double native_exp(double) noexcept;
+double native_log(double) noexcept;
+double native_log10(double) noexcept;
+
+template<Functions::Unary Functions::*Member>
+double fallback(double x) noexcept;
+
+template<Functions::Unary Functions::*Member, Functions::Unary Fast>
+inline double dispatch(double x) noexcept {
+    if (&functions() == &native) return Fast(x);
+    return fallback<Member>(x);
+}
+
 }  // namespace radix::elementary::detail

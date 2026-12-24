@@ -9,7 +9,7 @@ namespace radix::elementary {
 template<Real T> [[nodiscard]] T sqrt(T x) noexcept;
 template<Real T> [[nodiscard]] Buffer<T> sqrt(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T exp(T x) noexcept {
-    return static_cast<T>(detail::functions().exp(x));
+    return static_cast<T>(detail::dispatch<&detail::Functions::exp, detail::native_exp>(x));
 }
 template<Real T> [[nodiscard]] Buffer<T> exp(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T expm1(T x) noexcept {
@@ -21,7 +21,7 @@ template<Real T> [[nodiscard]] inline T exp2(T x) noexcept {
 }
 template<Real T> [[nodiscard]] Buffer<T> exp2(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T log(T x) noexcept {
-    return static_cast<T>(detail::functions().log(x));
+    return static_cast<T>(detail::dispatch<&detail::Functions::log, detail::native_log>(x));
 }
 template<Real T> [[nodiscard]] Buffer<T> log(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T log1p(T x) noexcept {
@@ -33,7 +33,7 @@ template<Real T> [[nodiscard]] inline T log2(T x) noexcept {
 }
 template<Real T> [[nodiscard]] Buffer<T> log2(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T log10(T x) noexcept {
-    return static_cast<T>(detail::functions().log10(x));
+    return static_cast<T>(detail::dispatch<&detail::Functions::log10, detail::native_log10>(x));
 }
 template<Real T> [[nodiscard]] Buffer<T> log10(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T sin(T x) noexcept {

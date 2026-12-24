@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.4.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev10")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev11")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
@@ -62,7 +62,7 @@ if(RADIX_ENABLE_SIMD AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X8
             endif()
             target_sources(radix_core PRIVATE src/backend/avx2_fma.cpp)
             target_compile_definitions(radix_core PRIVATE RADIX_HAS_FMA)
-            set_source_files_properties(src/backend/avx2_fma.cpp src/elementary/fma.cpp
+            set_source_files_properties(src/backend/avx2_fma.cpp src/elementary/native.cpp
                 PROPERTIES COMPILE_OPTIONS "${radix_fma_flags}")
         endif()
     endif()
@@ -76,10 +76,9 @@ radix_module(arithmetic src/arithmetic/arithmetic.cpp src/arithmetic/big_int.cpp
     src/arithmetic/fixed_point.cpp)
 radix_module(elementary src/elementary/sqrt.cpp src/elementary/exponential.cpp
     src/elementary/trigonometry.cpp src/elementary/reduction.cpp src/elementary/adaptive.cpp
-    src/elementary/wide.cpp)
+    src/elementary/wide.cpp src/elementary/native.cpp)
 target_link_libraries(radix_elementary PRIVATE radix::arithmetic)
 if(radix_fma_flags)
-    target_sources(radix_elementary PRIVATE src/elementary/fma.cpp)
     target_compile_definitions(radix_elementary PRIVATE RADIX_HAS_FMA)
 endif()
 

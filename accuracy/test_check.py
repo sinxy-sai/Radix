@@ -121,8 +121,9 @@ def test_fused_power_seams():
 
 
 def test_scalar_power_seams():
-    # The scalar exp grid has twice as many cells as AVX2. Exercise
-    # both signs of the index and the largest normal scale adjustments.
+    # Exercise all 1024 shared exp cells, both signs of the index and
+    # large normal scale adjustments. The MPFR check is independent of
+    # both scalar and AVX2, which now use the same polynomial.
     with g.context(precision=256, round=g.RoundToNearest):
         step = g.log(g.mpfr(2))/1024
         cuts = [float((k*1024+i+.5)*step) for k in (-1009, -1, 0, 1008) for i in range(1024)]
@@ -140,7 +141,7 @@ def test_power_lane_repair():
     # Shift each difficult input through every AVX2 position. Neighbors
     # must survive partial scalar repair, including in a short final group.
     for name, difficult in (("expm1", [-0., 2.**-52, -37., 709.75]),
-                            ("exp", [2.**-53, -745., 709.78]),
+                            ("exp", [2.**-53, -745., -700., 700., 709.78, math.inf, -math.inf, math.nan]),
                             ("log1p", [-0., -2.**-52, 2.**-11])):
         fn = getattr(elementary, name)
         for value in difficult:
