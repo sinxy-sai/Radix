@@ -1,10 +1,11 @@
 #pragma once
 
 #include "gemm.hpp"
-#include "vector_ops.hpp"
+#include "backend/simd/fp64.hpp"
 
 namespace radix::linalg::detail::simd {
 namespace {
+using namespace backend::simd;
 
 // One row, two vectors. For binary64 the large common bias keeps both
 // successive high parts in the same binade. Their subtraction is exact.

@@ -6,6 +6,22 @@ import pytest
 from radix import elementary
 
 
+@pytest.mark.parametrize("op", ["sin", "cos", "tan", "exp"])
+def test_float32_vector_rounding(op):
+    fn = getattr(elementary, op)
+    limit = 87 if op == "exp" else 2**20
+    rng = np.random.default_rng(741)
+    x = np.concatenate((rng.uniform(-limit, limit, 1025),
+                        rng.uniform(-2, 2, 256),
+                        np.arange(-20, 21) * np.pi / 2,
+                        [-0., 0., 1e-42, -1e-42, -limit, limit, limit + 1, -limit - 1,
+                         np.inf, -np.inf, np.nan])).astype(np.float32)
+    expected = np.array([fn(t) for t in x], dtype=np.float32)
+    got = fn(x)
+    np.testing.assert_array_equal(got, expected)
+    np.testing.assert_array_equal(np.signbit(got[got == 0]), np.signbit(expected[expected == 0]))
+
+
 def test_sqrt_boundaries():
     tiny = np.finfo(np.float64).smallest_subnormal
     for x in (0.0, 1.0, 2.0, 9.0, tiny, np.finfo(float).max, math.inf):

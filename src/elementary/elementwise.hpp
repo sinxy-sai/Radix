@@ -1,6 +1,6 @@
 #pragma once
 
-#include "backend/scalar/elementwise.hpp"
+#include "backend/elementwise.hpp"
 #include "kernels/dispatch.hpp"
 
 namespace radix::elementary::detail {
@@ -21,12 +21,12 @@ Buffer<T> map(VectorView<T> x, Fn op) {
             return backend::avx2::short_unary<Kernel>(x, +op);
     }
 #endif
-    return backend::scalar::map<Kernel, backend::prefix<T>>(x, op);
+    return backend::map<Kernel, backend::prefix<T>>(x, op);
 }
 
 template<Op Kernel, Real T, class Fn>
 Buffer<T> map(VectorView<T> x, VectorView<T> y, Fn op) {
-    return backend::scalar::map<Kernel, backend::prefix<T>>(x, y, op);
+    return backend::map<Kernel, backend::prefix<T>>(x, y, op);
 }
 
 }  // namespace radix::elementary::detail

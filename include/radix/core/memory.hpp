@@ -23,6 +23,7 @@ inline constexpr std::size_t alignment = 64;
 namespace detail {
 struct BufferAccess;
 [[nodiscard]] void* allocate_bytes(std::size_t bytes);
+void release_bytes(void* p, std::size_t bytes) noexcept;
 [[nodiscard]] void* acquire_small();
 void release_small(void* p) noexcept;
 struct AlignedDelete {

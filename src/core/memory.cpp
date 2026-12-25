@@ -17,7 +17,7 @@ namespace detail {
 
 namespace {
 
-// Limit retained storage to 4 KiB of payload, even after a large burst.
+// Limit single-cache-line storage to 4 KiB, even after a large burst.
 // Live blocks never belong to the cache and may move between threads.
 constexpr std::size_t capacity = 4096 / alignment;
 
@@ -61,14 +61,36 @@ struct SpareBlocks {
 constinit thread_local SpareBlocks spares{inactive, {}};
 constinit thread_local bool retired = false;
 
+// At most one inactive allocation per size class, with exact byte
+// matching. The ten classes together retain less than 128 KiB per
+// thread. No live allocation or computed value is ever cached.
+struct SpareArray {
+    void* address;
+    std::size_t bytes;
+};
+constexpr std::size_t array_limit = 65536;
+constinit thread_local SpareArray arrays[10]{};
+
+SpareArray& spare(std::size_t bytes) noexcept {
+    return arrays[std::bit_width(bytes - 1) - 7];
+}
+
 struct Drain {
     ~Drain() {
         retired = true;
         auto count = spares.count;
         spares.count = inactive;
-        while (count) AlignedDelete{}(spares.blocks[--count]);
+        if (count < inactive)
+            while (count) AlignedDelete{}(spares.blocks[--count]);
+        for (auto& array : arrays)
+            if (array.address) AlignedDelete{}(array.address);
     }
 };
+
+void ensure_drain() noexcept {
+    thread_local Drain drain;
+    (void)drain;
+}
 
 // The first release on this thread may own a buffer allocated elsewhere.
 #ifdef _MSC_VER
@@ -79,8 +101,7 @@ void release_uncached(void* p) noexcept {
         AlignedDelete{}(p);
         return;
     }
-    thread_local Drain drain;
-    (void)drain;
+    ensure_drain();
     spares.blocks[0] = p;
     spares.count = 1;
 }
@@ -119,7 +140,33 @@ void release_small(void* p) noexcept {
 
 void* allocate_bytes(std::size_t bytes) {
     if (!bytes) return nullptr;
+#if !defined(__MINGW32__)
+    if (bytes > alignment && bytes <= array_limit && !retired) {
+        auto& entry = spare(bytes);
+        if (entry.bytes == bytes && entry.address) {
+            auto* p = entry.address;
+            entry.address = nullptr;
+            return ::new (p) std::byte[bytes];
+        }
+    }
+#endif
     return ::operator new(bytes, std::align_val_t{alignment});
+}
+
+void release_bytes(void* p, std::size_t bytes) noexcept {
+#if !defined(__MINGW32__)
+    if (bytes > alignment && bytes <= array_limit && !retired) {
+        ensure_drain();
+        auto& entry = spare(bytes);
+        auto* previous = entry.address;
+        entry = {p, bytes};
+        if (!previous) return;
+        p = previous;
+    }
+#else
+    (void)bytes;
+#endif
+    AlignedDelete{}(p);
 }
 
 void AlignedDelete::operator()(void* p) const noexcept {

@@ -1,3 +1,4 @@
+#include "core/buffer_access.hpp"
 #include "fma_ops.hpp"
 #include "avx2_math.hpp"
 #include <radix/core/constants.hpp>

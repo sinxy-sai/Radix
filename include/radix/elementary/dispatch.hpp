@@ -4,6 +4,14 @@
 
 namespace radix::elementary::detail {
 
+namespace single {
+float expm1(float x) noexcept;
+float exp2(float x) noexcept;
+float sin(float x) noexcept;
+float cos(float x) noexcept;
+float tan(float x) noexcept;
+}  // namespace single
+
 struct Functions {
     using Unary = double (*)(double) noexcept;
     Unary sin, cos, tan, asin, acos, atan;

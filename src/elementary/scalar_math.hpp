@@ -1,6 +1,6 @@
 #pragma once
 
-#include <radix/detail/elementary_dispatch.hpp>
+#include <radix/elementary/dispatch.hpp>
 #include "scalar_exp.hpp"
 #include "scalar_log.hpp"
 #include "scalar_trig.hpp"

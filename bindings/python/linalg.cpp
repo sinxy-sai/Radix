@@ -16,16 +16,6 @@ radix::MatrixView<T> matrix_view(const Array<T>& a) {
     return {values(a), static_cast<std::size_t>(a.shape(0)), static_cast<std::size_t>(a.shape(1))};
 }
 
-// check_ verifies that the input is a native-endian ndarray of the right
-// dtype and layout, without invoking NumPy's conversion machinery. Keep
-// natural alignment as a separate requirement, even for contiguous views.
-template<radix::Real T>
-bool ready(py::handle x) {
-    if (!Array<T>::check_(x)) return false;
-    const auto a = py::reinterpret_borrow<Array<T>>(x);
-    return !a.size() || radix::memory::is_aligned(a.data(), alignof(T));
-}
-
 template<class Fn, class... Inputs>
 auto dispatch(Fn fn, py::handle normalize, Inputs... inputs) {
     if ((ready<double>(inputs) && ...))

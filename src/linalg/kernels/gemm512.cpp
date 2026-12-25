@@ -1,4 +1,4 @@
-#define RADIX_GEMM_WIDE
+#define RADIX_SIMD_512
 #include "registers.hpp"
 #include "inner.hpp"
 
@@ -19,6 +19,9 @@ void gemv512(MatrixView<T> a, VectorView<T> x, T* out, std::size_t first, std::s
 
 template<Real T>
 Accumulator<double> norm512(VectorView<T> x, double peak) noexcept {
+    if constexpr (std::same_as<T, double>) {
+        if (peak == 0.) return fast_squares<T, true>(x, 16.);
+    }
     return fast_squares(x, peak);
 }
 

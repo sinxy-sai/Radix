@@ -3,10 +3,11 @@
 #include "dispatch.hpp"
 #include <radix/linalg.hpp>
 #include "guard.hpp"
-#include "vector_ops.hpp"
+#include "backend/simd/fp64.hpp"
 
 namespace radix::linalg::detail::simd {
 namespace {
+using namespace backend::simd;
 
 // Use the same shifted FMA as GEMM. After removing the bias every lane
 // is an integer multiple of ulp(B), and even the sum of the absolute
@@ -26,7 +27,7 @@ struct Shifted {
 
 // A fixed number of independent chains breaks the add latency. For
 // binary32 the caller checks the rounding interval after the final sqrt.
-template<Real T>
+template<Real T, bool Validate = false>
 Accumulator<double> square_block(VectorView<T> x, double peak) noexcept {
     const auto n = x.size();
     constexpr auto step = 4 * lanes;
@@ -46,14 +47,24 @@ Accumulator<double> square_block(VectorView<T> x, double peak) noexcept {
     } else {
         const auto guard = Guard::make<double>(peak * peak, n);
         Shifted a(guard.bias), b(guard.bias), c(guard.bias), d(guard.bias);
+        V largest = splat(0.);
         for (; i + step <= n; i += step) {
             const V p = unaligned(x.data() + i), q = unaligned(x.data() + i + lanes);
             const V r = unaligned(x.data() + i + 2 * lanes), s = unaligned(x.data() + i + 3 * lanes);
+            if constexpr (Validate) {
+                const auto pq = greater(absolute(p), absolute(q));
+                const auto rs = greater(absolute(r), absolute(s));
+                largest = greater(greater(pq, rs), largest);
+            }
             a.add(p, p);
             b.add(q, q);
             c.add(r, r);
             d.add(s, s);
         }
+        // A NaN in the input also makes the square sum nonfinite.
+        if constexpr (Validate)
+            if (peak_lane(largest) > peak)
+                return Accumulator<double>::bounded(std::numeric_limits<double>::infinity(), 0., 0.);
         const V bias = splat(guard.bias);
         const V ab = plus(minus(a.high, bias), minus(b.high, bias));
         const V cd = plus(minus(c.high, bias), minus(d.high, bias));
@@ -65,14 +76,14 @@ Accumulator<double> square_block(VectorView<T> x, double peak) noexcept {
     return sum;
 }
 
-template<Real T>
+template<Real T, bool Validate = false>
 Accumulator<double> fast_squares(VectorView<T> x, double peak) noexcept {
     // Keep the bias and its error bound local for long norm reductions.
     constexpr std::size_t limit = 4096;
-    if (x.size() <= limit) return square_block(x, peak);
+    if (x.size() <= limit) return square_block<T, Validate>(x, peak);
     Accumulator<double> total;
     for (std::size_t offset = 0; offset < x.size(); offset += limit)
-        total.merge(square_block(x.subspan(offset, std::min(limit, x.size() - offset)), peak));
+        total.merge(square_block<T, Validate>(x.subspan(offset, std::min(limit, x.size() - offset)), peak));
     return total;
 }
 
@@ -106,6 +117,38 @@ void rows(MatrixView<T> a, VectorView<T> x, T* out, std::size_t begin, std::size
     const auto count = x.size() / lanes * lanes;
     const auto stride = a.row_stride();
     auto i = begin;
+#ifdef RADIX_SIMD_512
+    if constexpr (std::same_as<T, double>) {
+        // Check a speculative bound while reading each row. If the
+        // estimate fails, redo this group and subsequent groups with
+        // the measured bound below. Never publish an unchecked result.
+        auto guard = Guard::make<double>(16. * x_peak, count);
+        guard.bound = guard.bias * (double(count) * double(count / lanes + 4) * 0x1p-106);
+        for (; i + 4 <= end; i += 4) {
+            const auto* p = a.row(i).data();
+            DotRow<T> r0(guard.bias), r1(guard.bias), r2(guard.bias), r3(guard.bias);
+            V p0 = splat(0.), p1 = p0, p2 = p0, p3 = p0;
+            for (std::size_t k = 0; k < count; k += lanes) {
+                const auto y = unaligned(x.data() + k);
+                const auto update = [&](DotRow<T>& row, V& peak, const double* data) {
+                    const V v = unaligned(data + k);
+                    peak = greater(absolute(v), peak);
+                    row.update(v, y);
+                };
+                update(r0, p0, p);
+                update(r1, p1, p + stride);
+                update(r2, p2, p + 2 * stride);
+                update(r3, p3, p + 3 * stride);
+            }
+            const auto peak = peak_lane(greater(greater(p0, p1), greater(p2, p3)));
+            if (!(peak >= 0x1p-8 && peak <= 16.)) break;
+            out[i] = r0.finish(p, x, count, guard);
+            out[i + 1] = r1.finish(p + stride, x, count, guard);
+            out[i + 2] = r2.finish(p + 2 * stride, x, count, guard);
+            out[i + 3] = r3.finish(p + 3 * stride, x, count, guard);
+        }
+    }
+#endif
     for (; i + 4 <= end; i += 4) {
         const auto* p = a.row(i).data();
         Guard guard{};

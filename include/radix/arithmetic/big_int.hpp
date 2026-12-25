@@ -1,5 +1,7 @@
 #pragma once
 
+#include <radix/core/memory.hpp>
+
 #include <compare>
 #include <concepts>
 #include <cstdint>
@@ -10,6 +12,29 @@
 #include <vector>
 
 namespace radix::arithmetic {
+
+namespace detail {
+// Short-lived magnitudes share Buffer's bounded allocation cache. The
+// standard vector still owns its storage and handles growth and moves.
+template<class T>
+struct LimbAllocator {
+    using value_type = T;
+    LimbAllocator() = default;
+    template<class U> LimbAllocator(const LimbAllocator<U>&) noexcept {}
+    bool operator==(const LimbAllocator&) const noexcept = default;
+
+    T* allocate(std::size_t count) {
+        if (count <= memory::alignment / sizeof(T))
+            return static_cast<T*>(memory::detail::acquire_small());
+        return static_cast<T*>(memory::detail::allocate_bytes(memory::checked_product(count, sizeof(T))));
+    }
+
+    void deallocate(T* p, std::size_t count) noexcept {
+        if (count <= memory::alignment / sizeof(T)) memory::detail::release_small(p);
+        else memory::detail::release_bytes(p, count * sizeof(T));
+    }
+};
+}  // namespace detail
 
 // Signed magnitude, least significant 32-bit word first. Zero has no words.
 class BigInt {
@@ -44,7 +69,7 @@ public:
     [[nodiscard]] bool operator==(const BigInt&) const noexcept = default;
     [[nodiscard]] std::strong_ordering operator<=>(const BigInt& other) const noexcept;
     friend BigInt operator+(const BigInt&, const BigInt&);
-    friend BigInt operator-(const BigInt& a, const BigInt& b) { return a + (-b); }
+    friend BigInt operator-(const BigInt&, const BigInt&);
     friend BigInt operator*(const BigInt&, const BigInt&);
     // The C++ quotient truncates toward zero. The remainder has the dividend's sign.
     [[nodiscard]] std::pair<BigInt, BigInt> divmod(const BigInt& divisor) const;
@@ -53,10 +78,11 @@ public:
 
 private:
     using Word = std::uint32_t;
-    std::vector<Word> words_;
+    std::vector<Word, detail::LimbAllocator<Word>> words_;
     bool negative_ = false;
     void normalize() noexcept;
     int compare_magnitude(const BigInt& other) const noexcept;
+    static BigInt combine(const BigInt& a, const BigInt& b, bool subtract);
     void subtract_magnitude(const BigInt& other) noexcept;
     void multiply_add(Word factor, Word term);
     Word divide_word(Word divisor);

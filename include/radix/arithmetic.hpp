@@ -4,10 +4,12 @@
 #include <radix/arithmetic/fixed_point.hpp>
 #include <radix/core/buffer.hpp>
 
+#include <cmath>
+
 namespace radix::arithmetic {
 
 // round uses nearest with ties away from zero. fmod takes the sign of x.
-template<Real T> [[nodiscard]] T abs(T x) noexcept;
+template<Real T> [[nodiscard]] inline T abs(T x) noexcept { return std::abs(x); }
 template<Real T> [[nodiscard]] Buffer<T> abs(VectorView<T> x);
 template<Real T> [[nodiscard]] T trunc(T x) noexcept;
 template<Real T> [[nodiscard]] Buffer<T> trunc(VectorView<T> x);
@@ -19,13 +21,13 @@ template<Real T> [[nodiscard]] T round(T x) noexcept;
 template<Real T> [[nodiscard]] Buffer<T> round(VectorView<T> x);
 
 // Binary views must have equal lengths or one input of length one.
-template<Real T> [[nodiscard]] T add(T x, T y) noexcept;
+template<Real T> [[nodiscard]] inline T add(T x, T y) noexcept { return x + y; }
 template<Real T> [[nodiscard]] Buffer<T> add(VectorView<T> x, VectorView<T> y);
-template<Real T> [[nodiscard]] T subtract(T x, T y) noexcept;
+template<Real T> [[nodiscard]] inline T subtract(T x, T y) noexcept { return x - y; }
 template<Real T> [[nodiscard]] Buffer<T> subtract(VectorView<T> x, VectorView<T> y);
-template<Real T> [[nodiscard]] T multiply(T x, T y) noexcept;
+template<Real T> [[nodiscard]] inline T multiply(T x, T y) noexcept { return x * y; }
 template<Real T> [[nodiscard]] Buffer<T> multiply(VectorView<T> x, VectorView<T> y);
-template<Real T> [[nodiscard]] T divide(T x, T y) noexcept;
+template<Real T> [[nodiscard]] inline T divide(T x, T y) noexcept { return x / y; }
 template<Real T> [[nodiscard]] Buffer<T> divide(VectorView<T> x, VectorView<T> y);
 template<Real T> [[nodiscard]] T fmod(T x, T y) noexcept;
 template<Real T> [[nodiscard]] Buffer<T> fmod(VectorView<T> x, VectorView<T> y);

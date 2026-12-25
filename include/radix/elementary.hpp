@@ -1,7 +1,7 @@
 #pragma once
 
 #include <radix/core/buffer.hpp>
-#include <radix/detail/elementary_dispatch.hpp>
+#include <radix/elementary/dispatch.hpp>
 
 namespace radix::elementary {
 
@@ -13,10 +13,12 @@ template<Real T> [[nodiscard]] inline T exp(T x) noexcept {
 }
 template<Real T> [[nodiscard]] Buffer<T> exp(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T expm1(T x) noexcept {
+    if constexpr (std::same_as<T, float>) return detail::single::expm1(x);
     return static_cast<T>(detail::functions().expm1(x));
 }
 template<Real T> [[nodiscard]] Buffer<T> expm1(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T exp2(T x) noexcept {
+    if constexpr (std::same_as<T, float>) return detail::single::exp2(x);
     return static_cast<T>(detail::functions().exp2(x));
 }
 template<Real T> [[nodiscard]] Buffer<T> exp2(VectorView<T> x);
@@ -37,14 +39,17 @@ template<Real T> [[nodiscard]] inline T log10(T x) noexcept {
 }
 template<Real T> [[nodiscard]] Buffer<T> log10(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T sin(T x) noexcept {
+    if constexpr (std::same_as<T, float>) return detail::single::sin(x);
     return static_cast<T>(detail::functions().sin(x));
 }
 template<Real T> [[nodiscard]] Buffer<T> sin(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T cos(T x) noexcept {
+    if constexpr (std::same_as<T, float>) return detail::single::cos(x);
     return static_cast<T>(detail::functions().cos(x));
 }
 template<Real T> [[nodiscard]] Buffer<T> cos(VectorView<T> x);
 template<Real T> [[nodiscard]] inline T tan(T x) noexcept {
+    if constexpr (std::same_as<T, float>) return detail::single::tan(x);
     return static_cast<T>(detail::functions().tan(x));
 }
 template<Real T> [[nodiscard]] Buffer<T> tan(VectorView<T> x);

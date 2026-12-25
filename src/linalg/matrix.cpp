@@ -1,7 +1,8 @@
 #include <radix/linalg.hpp>
 #include <radix/core/backend.hpp>
 #include "kernels/dispatch.hpp"
-#include "backend/dispatch.hpp"
+#include "backend/simd/features.hpp"
+#include "core/buffer_access.hpp"
 #include "parallel.hpp"
 
 #include <algorithm>

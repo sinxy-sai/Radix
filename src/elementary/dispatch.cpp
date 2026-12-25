@@ -7,6 +7,12 @@ namespace radix::backend {
 template<Real T>
 std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
                    Unary<T> fallback, Binary<T> binary) noexcept {
+#ifdef RADIX_HAS_AVX512
+    if constexpr (std::same_as<T, float>) {
+        if ((op == Op::sin || op == Op::cos || op == Op::tan || op == Op::exp) && a.size() >= 32 &&
+            fallback && avx512_enabled()) return avx512::float_prefix(op, a, out, fallback);
+    }
+#endif
 #ifdef RADIX_HAS_AVX2
     if (avx2_enabled()) return avx2::prefix(op, a, b, out, fallback, binary);
 #else

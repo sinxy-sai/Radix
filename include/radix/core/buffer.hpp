@@ -42,6 +42,7 @@ public:
         if (size_) {
             std::destroy_n(data(), size_);
             if (size_ <= small_limit) memory::detail::release_small(data_.release());
+            else memory::detail::release_bytes(data_.release(), size_ * sizeof(T));
         }
     }
 

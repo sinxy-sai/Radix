@@ -5,11 +5,11 @@
 
 #include <immintrin.h>
 
-namespace radix::linalg::detail::simd {
+namespace radix::backend::simd {
 namespace {
 
 // Common operations for the separately compiled AVX2 and AVX-512 kernels.
-#ifdef RADIX_GEMM_WIDE
+#ifdef RADIX_SIMD_512
 using V = __m512d;
 constexpr int lanes = 8;
 RADIX_KERNEL_INLINE V read(const double* p) noexcept { return _mm512_load_pd(p); }
@@ -29,7 +29,7 @@ RADIX_KERNEL_INLINE V minus(V a, V b) noexcept { return _mm256_sub_pd(a, b); }
 RADIX_KERNEL_INLINE V madd(V a, V b, V c) noexcept { return _mm256_fmadd_pd(a, b, c); }
 #endif
 
-#ifdef RADIX_GEMM_WIDE
+#ifdef RADIX_SIMD_512
 RADIX_KERNEL_INLINE V unaligned(const float* p) noexcept { return _mm512_cvtps_pd(_mm256_loadu_ps(p)); }
 RADIX_KERNEL_INLINE V unaligned(const double* p) noexcept { return _mm512_loadu_pd(p); }
 RADIX_KERNEL_INLINE V absolute(V x) noexcept {
@@ -54,4 +54,4 @@ RADIX_KERNEL_INLINE double peak_lane(V x) noexcept {
 #endif
 
 }  // namespace
-}  // namespace radix::linalg::detail::simd
+}  // namespace radix::backend::simd

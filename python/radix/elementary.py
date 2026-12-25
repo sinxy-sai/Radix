@@ -13,79 +13,79 @@ __all__ = [
 
 def sqrt(x: ArrayLike) -> RealArray | float:
     """Nonnegative square root. Negative arguments yield NaN."""
-    return unary(_native.sqrt, x)
+    return _native.sqrt(x, unary)
 
 
 def exp(x: ArrayLike) -> RealArray | float:
     """Natural exponential."""
-    return unary(_native.exp, x)
+    return _native.exp(x, unary)
 
 
 def expm1(x: ArrayLike) -> RealArray | float:
     """exp(x) - 1 with a direct expansion near zero."""
-    return unary(_native.expm1, x)
+    return _native.expm1(x, unary)
 
 
 def exp2(x: ArrayLike) -> RealArray | float:
     """Base-two exponential."""
-    return unary(_native.exp2, x)
+    return _native.exp2(x, unary)
 
 
 def log(x: ArrayLike) -> RealArray | float:
     """Natural logarithm. Zero gives negative infinity."""
-    return unary(_native.log, x)
+    return _native.log(x, unary)
 
 
 def log1p(x: ArrayLike) -> RealArray | float:
     """Natural logarithm of 1 + x with a correction near zero."""
-    return unary(_native.log1p, x)
+    return _native.log1p(x, unary)
 
 
 def log2(x: ArrayLike) -> RealArray | float:
     """Base-two logarithm."""
-    return unary(_native.log2, x)
+    return _native.log2(x, unary)
 
 
 def log10(x: ArrayLike) -> RealArray | float:
     """Base-ten logarithm."""
-    return unary(_native.log10, x)
+    return _native.log10(x, unary)
 
 
 def sin(x: ArrayLike) -> RealArray | float:
     """Sine of x in radians."""
-    return unary(_native.sin, x)
+    return _native.sin(x, unary)
 
 
 def cos(x: ArrayLike) -> RealArray | float:
     """Cosine of x in radians."""
-    return unary(_native.cos, x)
+    return _native.cos(x, unary)
 
 
 def tan(x: ArrayLike) -> RealArray | float:
     """Tangent of x in radians."""
-    return unary(_native.tan, x)
+    return _native.tan(x, unary)
 
 
 def asin(x: ArrayLike) -> RealArray | float:
     """Principal arcsine in radians on [-1, 1]."""
-    return unary(_native.asin, x)
+    return _native.asin(x, unary)
 
 
 def acos(x: ArrayLike) -> RealArray | float:
     """Principal arccosine in radians on [-1, 1]."""
-    return unary(_native.acos, x)
+    return _native.acos(x, unary)
 
 
 def atan(x: ArrayLike) -> RealArray | float:
     """Principal arctangent in radians."""
-    return unary(_native.atan, x)
+    return _native.atan(x, unary)
 
 
 def pow(x: ArrayLike, y: ArrayLike) -> RealArray | float:
     """Real x raised to y. Negative finite bases require integer exponents."""
-    return binary(_native.pow, x, y)
+    return _native.pow(x, y, binary)
 
 
 def atan2(y: ArrayLike, x: ArrayLike) -> RealArray | float:
     """Signed angle of (x, y) in radians, taking y first."""
-    return binary(_native.atan2, y, x)
+    return _native.atan2(y, x, binary)

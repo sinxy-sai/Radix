@@ -41,3 +41,17 @@ def test_ieee_division_and_remainder():
     assert ar.fmod(-7, 3) == -1
     assert math.copysign(1, ar.fmod(-6, 3)) == -1
     assert ar.fmod(np.finfo(float).max, np.finfo(float).smallest_subnormal) == 0
+
+
+@pytest.mark.parametrize("dtype,word", [(np.float32, np.uint32), (np.float64, np.uint64)])
+def test_remainder_extreme_exponents_and_integer_boundaries(dtype, word):
+    rng = np.random.default_rng(52)
+    a, b = rng.integers(0, np.iinfo(word).max, size=(2, 16385), dtype=word).view(dtype)
+    x = np.linspace(-100, 100, 1025, dtype=dtype)
+    y = dtype(0.25)
+    with np.errstate(all="ignore"):
+        for left, right in ((a, b), (a, y), (y, b), (np.nextafter(x, dtype(0)), y),
+                            (np.nextafter(x, dtype(np.inf)), y)):
+            result, ref = ar.fmod(left, right), np.fmod(left, right)
+            np.testing.assert_array_equal(result, ref)
+            np.testing.assert_array_equal(np.signbit(result[ref == 0]), np.signbit(ref[ref == 0]))

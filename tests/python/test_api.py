@@ -10,7 +10,7 @@ from radix import arithmetic as ar, core, elementary as el
 
 
 def test_public_api():
-    assert version("radix-math") == radix.__version__ == "0.5.0.dev9"
+    assert version("radix-math") == radix.__version__ == "0.5.0.dev10"
     assert isinstance(core.fma_enabled, bool)
     assert not core.fma_enabled or core.backend == "avx2"
     if os.getenv("RADIX_DISABLE_FMA") == "1" or os.getenv("RADIX_DISABLE_SIMD") == "1":
@@ -63,3 +63,26 @@ def test_precision_and_shapes():
         ar.divide(a, np.ones((3, 2)))
     assert ar.multiply(1, np.empty((3, 0))).shape == (3, 0)
     assert el.pow(np.ones((1, 1)), np.empty((0,))).shape == (1, 0)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_direct_array_broadcast_and_storage(dtype):
+    x = np.arange(9, dtype=dtype)
+    np.testing.assert_array_equal(ar.add(x[:, None], x[None, :]), x[:, None] + x[None, :])
+    assert ar.add(x[:1].reshape(1, 1, 1), x[:1]).shape == (1, 1, 1)
+    assert ar.add(x[:1], x[:1].reshape(1, 1, 1)).shape == (1, 1, 1)
+    assert ar.add(x[:0], x[:1].reshape(1, 1)).shape == (1, 0)
+    assert isinstance(ar.divide(np.array(7, dtype), np.array(2, dtype)), float)
+    for n in (1, 8, 9, 16, 17, 63, 1000, 4096, 16384, 16385):
+        a = np.arange(n, dtype=dtype)
+        a.setflags(write=False)
+        result = ar.multiply(a, a)
+        view = result[::2]
+        del result
+        for _ in range(3):
+            scratch = ar.add(a, a)
+            scratch.fill(-1)
+            del scratch
+        np.testing.assert_array_equal(view, a[::2] ** 2)
+        restored = core.zeros(n, dtype)
+        assert restored.ctypes.data % 64 == 0 and not restored.any()

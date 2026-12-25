@@ -1,14 +1,11 @@
 """Input precision, broadcasting and output shape for real elementwise kernels."""
 
-from collections.abc import Callable
-
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from .core import ShapeError
 
 RealArray = NDArray[np.float32] | NDArray[np.float64]
-_PYTHON_SCALARS = (int, float, bool)
 
 
 def _read(x: ArrayLike) -> np.ndarray:
@@ -28,22 +25,14 @@ def _buffer(a: np.ndarray, dtype: type) -> np.ndarray:
     return np.require(a, dtype=dtype, requirements=["C", "A"])
 
 
-def _restore(a: RealArray, shape: tuple[int, ...]) -> RealArray | float:
-    if not shape:
-        return float(a[0])
-    return a if a.shape == shape else a.reshape(shape)
-
-
-def unary(fn: Callable, x: ArrayLike) -> RealArray | float:
-    if type(x) in _PYTHON_SCALARS:
-        return fn(float(x))
+def unary(x: ArrayLike) -> RealArray:
+    """Normalize only inputs that cannot be borrowed by the binding."""
     a = _read(x)
-    return _restore(fn(_buffer(a, np.float32 if _single(a) else np.float64)), a.shape)
+    return _buffer(a, np.float32 if _single(a) else np.float64)
 
 
-def binary(fn: Callable, x: ArrayLike, y: ArrayLike) -> RealArray | float:
-    if type(x) in _PYTHON_SCALARS and type(y) in _PYTHON_SCALARS:
-        return fn(float(x), float(y))
+def binary(x: ArrayLike, y: ArrayLike) -> tuple[RealArray, RealArray]:
+    """Preserve scalar broadcasting without materializing a repeated array."""
     a, b = _read(x), _read(y)
     dtype = np.float32 if _single(a) and _single(b) else np.float64
     shape = a.shape
@@ -57,4 +46,8 @@ def binary(fn: Callable, x: ArrayLike, y: ArrayLike) -> RealArray | float:
             a = np.broadcast_to(a, shape)
         if b.size != 1 and b.shape != shape:
             b = np.broadcast_to(b, shape)
-    return _restore(fn(_buffer(a, dtype), _buffer(b, dtype)), shape)
+        # The non-singleton carries the output shape. With two
+        # singletons the native entry uses the right operand's shape.
+        if a.size == b.size == 1:
+            b = b.reshape(shape)
+    return _buffer(a, dtype), _buffer(b, dtype)

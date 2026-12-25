@@ -1,7 +1,7 @@
 #pragma once
 
 #include "backend/compensated.hpp"
-#include "backend/dispatch.hpp"
+#include "backend/operations.hpp"
 #include "kernels/exp_coefficients.hpp"
 
 #include <algorithm>

@@ -47,6 +47,38 @@ def test_integer_arithmetic(bits):
             assert a // y == a // b and a % y == a % b
 
 
+def test_long_division_word_boundaries():
+    # Near a quotient digit boundary the second-word estimate can
+    # still be one too large, requiring an add-back of the divisor.
+    rng = random.Random(9834)
+    for size in (33, 63, 64, 65, 95, 96, 127, 129, 255, 257, 512, 1024, 4097):
+        for b in (2**size - 1, 2**(size - 1) + 1, rng.getrandbits(size) | (1 << (size - 1))):
+            for q in (1, 2**32 - 1, 2**32, 2**64 + 1, rng.getrandbits(size)):
+                for r in (-1, 0, 1, b - 1):
+                    a = b * q + r
+                    for x, y in ((a, b), (-a, b), (a, -b), (-a, -b)):
+                        u, v = BigInt(x), BigInt(y)
+                        assert tuple(map(int, divmod(u, v))) == divmod(x, y)
+                        assert int(u // v) == x // y and int(u % v) == x % y
+
+
+def test_numeric_slots_and_mixed_types():
+    x = BigInt(value=-77)
+    assert repr(x) == "BigInt('-77')" and str(BigInt(x)) == "-77"
+    assert type(3 + x) is BigInt and type(x % 4) is BigInt
+    assert int(3 - x) == 80 and divmod(3, x) == divmod(3, -77)
+    assert (x < 2) and (2 > x) and (x != "abc")
+    assert int(BigInt(2**256) - BigInt(2**256)) == 0
+    assert not (BigInt() - BigInt())
+    f = FixedPoint.from_ratio(numerator=3, denominator=2, fractional_bits=8)
+    assert repr(f) == "FixedPoint.from_raw(384, 8)"
+    assert f.rescale(fractional_bits=7).raw == 192
+    assert type(f * f) is FixedPoint and f != 1
+    for invalid in (lambda: x + 1.25, lambda: x + f, lambda: 2 / f, lambda: f < x):
+        with pytest.raises(TypeError):
+            invalid()
+
+
 def nearest(x):
     return (1 if x >= 0 else -1) * math.floor(abs(x) + Fraction(1, 2))
 

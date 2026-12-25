@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev9")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev10")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
 option(RADIX_ENABLE_SIMD "Compile SIMD kernels with runtime CPU detection" ON)
-option(RADIX_ENABLE_AVX512 "Compile optional AVX-512 linear algebra kernels" ON)
+option(RADIX_ENABLE_AVX512 "Compile optional AVX-512 kernels" ON)
 option(RADIX_ENABLE_FMA "Compile optional FMA3 kernels alongside AVX2" ON)
 if(PROJECT_IS_TOP_LEVEL AND NOT SKBUILD)
     include(CTest)
@@ -28,9 +28,9 @@ function(radix_module name)
     endif()
 endfunction()
 
-radix_module(core src/core/memory.cpp src/backend/dispatch.cpp)
+radix_module(core src/core/memory.cpp src/backend/simd/features.cpp)
 if(MSVC)
-    set_source_files_properties(src/backend/dispatch.cpp PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
+    set_source_files_properties(src/backend/simd/features.cpp PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
 endif()
 include(cmake/Backends.cmake)
 radix_register_kernels(core)
@@ -43,12 +43,15 @@ target_include_directories(radix_core PUBLIC
 radix_module(arithmetic src/arithmetic/arithmetic.cpp src/arithmetic/big_int.cpp
     src/arithmetic/fixed_point.cpp)
 radix_register_kernels(arithmetic src/arithmetic/kernels/avx2.cpp)
+radix_register_fma(arithmetic src/arithmetic/kernels/remainder.cpp)
+radix_register_avx512(arithmetic src/arithmetic/kernels/avx512.cpp)
 
-radix_module(elementary src/elementary/sqrt.cpp src/elementary/exponential.cpp
+radix_module(elementary src/elementary/single.cpp src/elementary/sqrt.cpp src/elementary/exponential.cpp
     src/elementary/trigonometry.cpp src/elementary/dispatch.cpp src/elementary/reduction.cpp src/elementary/adaptive.cpp
     src/elementary/wide.cpp)
 target_link_libraries(radix_elementary PRIVATE radix::arithmetic)
 radix_register_kernels(elementary src/elementary/kernels/avx2.cpp)
+radix_register_avx512(elementary src/elementary/kernels/float512.cpp)
 if(radix_fma_flags)
     radix_register_fma(elementary src/elementary/kernels/avx2_fma.cpp src/elementary/native.cpp)
 else()
@@ -64,6 +67,7 @@ endif()
 radix_register_kernels(linalg)
 radix_register_fma(linalg src/linalg/kernels/avx2_fma.cpp src/linalg/kernels/gemm.cpp src/linalg/kernels/gemv.cpp)
 radix_register_avx512(linalg src/linalg/kernels/gemm512.cpp)
+radix_register_avx512(linalg src/linalg/kernels/reduce512.cpp)
 radix_register_vnni(linalg src/linalg/kernels/fixed512.cpp)
 
 add_library(radix INTERFACE)
@@ -77,9 +81,11 @@ if(SKBUILD OR RADIX_BUILD_PYTHON)
     find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
     find_package(pybind11 CONFIG REQUIRED)
     pybind11_add_module(_core NO_EXTRAS bindings/python/module.cpp bindings/python/core.cpp
-        bindings/python/arithmetic.cpp bindings/python/numbers.cpp bindings/python/elementary.cpp
+        bindings/python/arithmetic.cpp bindings/python/numbers.cpp bindings/python/fixed_point.cpp
+        bindings/python/elementary.cpp
         bindings/python/linalg.cpp)
     target_link_libraries(_core PRIVATE radix::radix)
+    target_include_directories(_core PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_compile_definitions(_core PRIVATE RADIX_VERSION="${RADIX_VERSION}")
     install(TARGETS _core LIBRARY DESTINATION radix RUNTIME DESTINATION radix)
 endif()

@@ -15,6 +15,8 @@ template<Real T>
 void gemv256(MatrixView<T>, VectorView<T>, T*, std::size_t, std::size_t, double);
 template<Real T> Accumulator<double> norm256(VectorView<T>, double) noexcept;
 #ifdef RADIX_HAS_AVX512
+template<bool Dot>
+Accumulator<double> reduce512(VectorView<double>, VectorView<double>) noexcept;
 template<Real T>
 void gemv512(MatrixView<T>, VectorView<T>, T*, std::size_t, std::size_t, double);
 template<Real T> Accumulator<double> norm512(VectorView<T>, double) noexcept;

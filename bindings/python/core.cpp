@@ -19,8 +19,10 @@ py::tuple math_constants() {
 
 template<radix::Scalar T>
 py::array zeros(std::size_t count) {
-    auto result = binding::compute([](std::size_t n) { return radix::Buffer<T>(n); }, count);
-    return binding::output<T>(std::move(result), {static_cast<py::ssize_t>(count)});
+    auto result = count <= 65536 / sizeof(T) ? radix::Buffer<T>(count)
+        : binding::compute([](std::size_t n) { return radix::Buffer<T>(n); }, count);
+    const auto size = static_cast<py::ssize_t>(count);
+    return binding::array_result(std::move(result), 1, &size);
 }
 
 }  // namespace
@@ -42,6 +44,8 @@ void bind_core(py::module_ m) {
         if (dtype.equal(py::dtype::of<double>())) return math_constants<double>();
         throw py::type_error("constants requires float32 or float64");
     });
+    m.def("zeros_f32", &zeros<float>);
+    m.def("zeros_f64", &zeros<double>);
     m.def("zeros", [](std::size_t count, const py::dtype& dtype) {
         if (dtype.equal(py::dtype::of<float>())) return zeros<float>(count);
         if (dtype.equal(py::dtype::of<double>())) return zeros<double>(count);

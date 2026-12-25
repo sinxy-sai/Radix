@@ -1,0 +1,61 @@
+#pragma once
+
+#include <radix/core/buffer.hpp>
+#include <radix/core/backend.hpp>
+#include "operations.hpp"
+#include "core/buffer_access.hpp"
+#include "scalar/elementwise.hpp"
+
+namespace radix::backend {
+
+template<Op Kernel, auto Prefix, Real T, class Fn>
+Buffer<T> map(VectorView<T> x, Fn op) {
+    auto out = memory::detail::BufferAccess::output<T>(x.size());
+    std::size_t i = 0;
+    if constexpr (Kernel != Op::none) {
+        if (x.size() >= 32 / sizeof(T)) i = Prefix(Kernel, x, {}, out.span(), +op, nullptr);
+    }
+    scalar::tail(x, out.span(), i, op);
+    return out;
+}
+
+template<Op Kernel, auto Prefix, Real T, class Fn>
+Buffer<T> map(VectorView<T> x, VectorView<T> y, Fn op) {
+    if (x.size() != y.size() && x.size() != 1 && y.size() != 1)
+        throw ShapeError("incompatible elementwise input lengths");
+    auto out = memory::detail::BufferAccess::output<T>(x.size() == 1 ? y.size() : x.size());
+    std::size_t i = 0;
+    if constexpr (Kernel != Op::none) {
+        if (out.size() >= 32 / sizeof(T)) i = Prefix(Kernel, x, y, out.span(), nullptr, +op);
+    }
+    scalar::tail(x, y, out.span(), i, op);
+    return out;
+}
+
+}  // namespace radix::backend
+
+// The explicit operation tag selects a vector prefix for supported functions.
+// Keep scalar overloads and the remainder loop in the baseline translation unit.
+#define RADIX_UNARY(name) RADIX_UNARY_IMPL(name, none)
+#define RADIX_BINARY(name) RADIX_BINARY_IMPL(name, none)
+#define RADIX_SIMD_UNARY(name) RADIX_UNARY_IMPL(name, name)
+#define RADIX_SIMD_BINARY(name) RADIX_BINARY_IMPL(name, name)
+
+#define RADIX_UNARY_IMPL(name, tag)                                                     \
+    template<Real T> Buffer<T> name(VectorView<T> x) {                                  \
+        return detail::map<backend::Op::tag>(x, [](T a) { return name<T>(a); });        \
+    }                                                                                   \
+    template float name(float) noexcept;                                                \
+    template double name(double) noexcept;                                              \
+    template Buffer<float> name(VectorView<float>);                                     \
+    template Buffer<double> name(VectorView<double>)
+
+#define RADIX_BINARY_IMPL(name, tag)                                                    \
+    template<Real T> Buffer<T> name(VectorView<T> x, VectorView<T> y) {                 \
+        return detail::map<backend::Op::tag>(                                           \
+            x, y, [](T a, T b) { return name<T>(a, b); });                              \
+    }                                                                                   \
+    template float name(float, float) noexcept;                                         \
+    template double name(double, double) noexcept;                                      \
+    template Buffer<float> name(VectorView<float>, VectorView<float>);                  \
+    template Buffer<double> name(VectorView<double>, VectorView<double>)

@@ -1,10 +1,34 @@
 import gc
 import math
+from fractions import Fraction
 
 import numpy as np
 import pytest
 
 from radix import core, linalg as la
+
+
+@pytest.mark.parametrize("n", [127, 128, 511, 512, 513, 1024, 4128])
+def test_checked_double_reductions(n):
+    rng = np.random.default_rng(3062)
+    x = rng.uniform(-1., 1., n)
+    y = rng.normal(size=n)
+    a = rng.uniform(-1., 1., (9, n))
+    # Exceed the trial bound in one of the last vector lanes. Keep a
+    # separate group with no exceptional inputs and exercise scalar tails.
+    x[31] = 16.
+    a[6, n // 8 * 8 - 1] = np.nextafter(16., np.inf)
+    a[7] *= 2.**-120
+    def reference(v):
+        return float(sum(Fraction(p) * Fraction(q) for p, q in zip(v, y)))
+    assert la.dot(x, y) == reference(x)
+    assert la.sum(x) == math.fsum(x)
+    assert la.sum(a[6]) == math.fsum(a[6])
+    assert la.dot(a[6], y) == reference(a[6])
+    np.testing.assert_array_equal(la.matvec(a, y), [reference(v) for v in a])
+    for v in (x, a[6], a[7], x * 2.**600, x * 2.**-600):
+        expected = math.hypot(*v)
+        assert abs(la.norm(v) - expected) <= math.ulp(expected)
 
 
 def test_vectors():

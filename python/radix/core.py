@@ -54,6 +54,12 @@ def constants(dtype: DTypeLike = np.float64) -> Constants:
 def zeros(shape: SupportsIndex | tuple[SupportsIndex, ...],
           dtype: DTypeLike = np.float64) -> np.ndarray:
     """Create a writable C-order array. Nonempty arrays start on an aligned boundary."""
+    if type(shape) is int and 0 <= shape <= sys.maxsize:
+        if dtype is np.float64 or dtype is float:
+            return _native.zeros_f64(shape)
+        if dtype is np.float32:
+            return _native.zeros_f32(shape)
+        return _native.zeros(shape, np.dtype(dtype))
     dims = tuple(map(operator.index, shape)) if isinstance(shape, tuple) else (operator.index(shape),)
     if any(d < 0 for d in dims):
         raise ShapeError("negative dimensions are not allowed")

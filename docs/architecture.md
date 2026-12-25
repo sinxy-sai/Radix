@@ -22,28 +22,30 @@ graph LR
 | `radix::linalg` | [linalg.hpp](../include/radix/linalg.hpp) · [src/linalg](../src/linalg) | 归约、二范数、矩阵乘积、SIMD、面板打包与线程调度 |
 | `radix::radix` | [radix.hpp](../include/radix/radix.hpp) | 聚合公共接口及链接依赖 |
 
-三个运算模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[标量逐元素后端](../src/backend/scalar/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
+三个运算模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[逐元素遍历后端](../src/backend/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
 
 [线性代数](linalg.md) 使用独立的[补偿累加器](../src/linalg/reduction.hpp)，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
 
 [向量内核](../src/linalg/kernels/avx2_fma.cpp)沿向量方向或输出列计算多个部分和。[矩阵乘法](../src/linalg/kernels/gemm.cpp)按临时空间预算划分输出区域，负责打包、分块、输入精度检查、舍入判断及按元素重算。[面板检查](../src/linalg/kernels/panel.hpp)确定能否直接读取左矩阵，是否需要[行列修正](../src/linalg/kernels/pairs.hpp)。[误差界](../src/linalg/kernels/guard.hpp)根据内维和有效位数决定分块方式。[寄存器微内核](../src/linalg/kernels/registers.hpp)在段内或合并时恢复舍入残差。若整个内积可精确累加且整数系数足够小，可将已打包的面板[原地转换](../src/linalg/kernels/fixed.hpp)，用独立编译的[整数点积内核](../src/linalg/kernels/fixed512.cpp)分别累加高、低位。
 
-[矩阵向量乘法和二范数](../src/linalg/kernels/inner.hpp)直接读取连续向量或带行步长的矩阵。它们与浮点矩阵内核共用[向量操作](../src/linalg/kernels/vector_ops.hpp)，分别编译为 AVX2 和 AVX-512 两个版本。大矩阵分块和向量的固定分段由[线程调度器](../src/linalg/parallel.cpp)分配，工作线程只写入自己的分段或输出块。应用依赖的系统线程库通过 `Threads::Threads` 导出。Radix 不链接 OpenBLAS 或 oneMKL。
+[矩阵向量乘法和二范数](../src/linalg/kernels/inner.hpp)直接读取连续向量或带行步长的矩阵。它们与浮点矩阵内核共用[向量操作](../src/backend/simd/fp64.hpp)，分别编译为 AVX2 和 AVX-512 两个版本。大矩阵分块和向量的固定分段由[线程调度器](../src/linalg/parallel.cpp)分配，工作线程只写入自己的分段或输出块。应用依赖的系统线程库通过 `Threads::Threads` 导出。Radix 不链接 OpenBLAS 或 oneMKL。
 
 批量计算在 C++ 中遍历连续内存。后端独立于 Python。新增算法先规定标量的定义域和精度，再实现两种精度的批量入口、绑定、独立参考检查和基准用例。
 
 ### 内核归属
 
-- [Core 分派](../src/backend/dispatch.cpp)只检测 CPU 和操作系统能力。公共后端还提供补偿运算、输出缓冲区接口和[逐元素遍历](../src/backend/scalar/elementwise.hpp)。遍历模板在编译期接收模块的前缀函数，负责分配、形状检查、广播与剩余元素。
+- [公共后端](../src/backend)包含[运算标识](../src/backend/operations.hpp)、[补偿原语](../src/backend/compensated.hpp)和[逐元素遍历](../src/backend/elementwise.hpp)。遍历模板负责形状检查、广播、输出分配和调用向量前缀，余下元素交给[标量循环](../src/backend/scalar/elementwise.hpp)。
+- [共享 SIMD 层](../src/backend/simd)提供[硬件检测](../src/backend/simd/features.cpp)和[双精度向量操作](../src/backend/simd/fp64.hpp)。各模块的 `kernels/` 保留专用算法和入口，按指令集单独编译。这样仅使用算术库的程序无需链接矩阵或初等函数内核。
+- [公开头文件](../include/radix)按模块归类。初等函数内联入口所需的[分派声明](../include/radix/elementary/dispatch.hpp)随模块安装。应用直接包含 `<radix/elementary.hpp>` 即可。仅库内部和绑定使用的[输出存储访问](../src/core/buffer_access.hpp)位于 `src/core/`。
 - [算术内核](../src/arithmetic/kernels)在循环外选择广播方向，每次处理四组向量，再处理剩余完整向量。仅链接算术库时不需要初等函数的查找表。
 - [初等函数内核](../src/elementary/kernels)保存向量代码、系数和查找表。[模块分派](../src/elementary/dispatch.cpp)管理标量表和普通 AVX2 入口，[数组入口](../src/elementary/elementwise.hpp)单独选择短数组实现。
-- [构建规则](../cmake/Backends.cmake)只在允许的源文件上启用 AVX2 或 FMA3。模块先检查运行时特性，再进入对应的翻译单元。构建禁用 SIMD 时不引入任何向量实现。
+- [构建规则](../cmake/Backends.cmake)只在指定源文件上启用 AVX2、FMA3、AVX-512 或 VNNI。模块先检查运行时特性，再进入对应的翻译单元。构建禁用 SIMD 时不引入任何向量实现。
 
 ### 运行时分派与硬件加速
 
-[运行时分派](../src/backend/dispatch.cpp) 在第一次使用时检测 CPU 和操作系统对 AVX2 寄存器的支持。在此基础上独立检测 FMA3。线性代数内核还会检查 CPU 和操作系统能否使用 AVX-512，包括掩码和 ZMM 寄存器状态。整数点积额外检测 AVX-512 VNNI，构建时也会检查编译器是否支持该指令。编译时仅[算术 AVX2 内核](../src/arithmetic/kernels/avx2.cpp)、[初等函数 AVX2 内核](../src/elementary/kernels/avx2.cpp)、初等函数的两个 FMA 专用源文件和线性代数 SIMD 内核使用扩展指令集。未通过检测时，基础代码可以直接运行。
+[运行时分派](../src/backend/simd/features.cpp) 在第一次使用时检测 CPU 和操作系统对 AVX2 寄存器的支持。在此基础上独立检测 FMA3。基础算术、初等函数和线性代数还会检查 CPU 和操作系统能否使用 AVX-512，包括掩码和 ZMM 寄存器状态。整数点积额外检测 AVX-512 VNNI，构建时也会检查编译器是否支持该指令。`core.backend` 表示公共 AVX2 基线。即使它返回 `avx2`，部分运算也能在支持的处理器上使用 AVX-512。未通过检测时，基础代码可以直接运行。
 
-[标量入口](../include/radix/elementary.hpp) 除开方外都内联读取[函数表指针](../include/radix/detail/elementary_dispatch.hpp)。启用 FMA 构建时，指针初始指向[首次调用入口](../src/elementary/dispatch.cpp)，检测后指向普通表或[硬件加速表](../src/elementary/native.cpp)。多线程同时首次进入时会选中同一张表。两张表都以常量初始化，指针只切换目标，不发布动态数据，因此可以使用宽松原子读写。
+[标量入口](../include/radix/elementary.hpp) 除开方外都内联读取[函数表指针](../include/radix/elementary/dispatch.hpp)。启用 FMA 构建时，指针初始指向[首次调用入口](../src/elementary/dispatch.cpp)，检测后指向普通表或[硬件加速表](../src/elementary/native.cpp)。多线程同时首次进入时会选中同一张表。两张表都以常量初始化，指针只切换目标，不发布动态数据，因此可以使用宽松原子读写。
 
 从 dev11 开始，`exp`、`log` 和 `log10` 在选中 `native` 表后直接跳到对应函数。首次检测和运行时禁用 FMA 的调用保留间接路径。编译时关闭 FMA 的构建将 `native` 直接绑定到通用实现。其他函数继续通过函数表调用。更新到此版后，C++ 调用端与静态库需一起重编译。
 
@@ -69,13 +71,13 @@ FMA 标量和四路 AVX2 的 `exp` 共享 [1,024 格表与还原公式](../src/e
 | --- | --- | --- | --- |
 | AVX2 及 FMA3 | `-DRADIX_ENABLE_SIMD=OFF` | `RADIX_DISABLE_SIMD=1` | `radix.core.backend` |
 | FMA3 及依赖它的内核 | `-DRADIX_ENABLE_FMA=OFF` | `RADIX_DISABLE_FMA=1` | `radix.core.fma_enabled` |
-| AVX-512 线性代数 | `-DRADIX_ENABLE_AVX512=OFF` | `RADIX_DISABLE_AVX512=1` | `radix.linalg.gemm_backend()` |
+| AVX-512 及 VNNI | `-DRADIX_ENABLE_AVX512=OFF` | `RADIX_DISABLE_AVX512=1` | `radix.linalg.gemm_backend()` |
 
 各项能力在首次使用时缓存，部分检测在导入 Python 模块时完成。改变环境变量后需启动新进程。FMA3 用于下表的指数、对数、幂、三角和反三角函数，单精度输入也在双精度中间值上执行补偿。
 
 | 批量运算 | 实现 |
 | --- | --- |
-| `add`、`subtract`、`multiply`、`divide` | 8 个单精度或 4 个双精度元素一组，支持任一侧单元素广播 |
+| `add`、`subtract`、`multiply`、`divide` | [AVX2](../src/arithmetic/kernels/avx2.cpp) 每组 8 个单精度或 4 个双精度元素，支持单元素广播。等长且至少 256 字节时可用 [AVX-512](../src/arithmetic/kernels/avx512.cpp)，每组宽度翻倍 |
 | `abs`、`trunc`、`floor`、`ceil`、`round` | 位掩码、向量舍入和中点修正 |
 | `sqrt` | 硬件向量开方。x86-64 单个数与尾部使用标量硬件指令，其他架构使用逐位算法 |
 | `exp`、`exp2`、`expm1` | 每组 4 个双精度中间值，查表恢复尾数，按位构造缩放因子。接近上下溢的分组转到标量路径 |
@@ -84,15 +86,19 @@ FMA 标量和四路 AVX2 的 `exp` 共享 [1,024 格表与还原公式](../src/e
 | `sin`、`cos`、`tan` | 并行消减 π/2，按象限掩码选择正弦或余弦，正切用低位修正商 |
 | `asin`、`acos`、`atan`、`atan2` | 通过半角或加角公式缩小参数。半角计算保留硬件开方的残差，`atan2` 支持广播 |
 
-从借用视图读取时允许首地址未按向量宽度对齐。通用向量前缀处理完整组，通常由标量循环接管尾部。单精度对数等专用入口可以自行处理尾部。`fmod` 仍为标量实现。大整数与定点数独立于浮点数组后端。
+从借用视图读取时允许首地址未按向量宽度对齐。通用向量前缀处理完整组，通常由标量循环接管尾部。单精度对数等专用入口可以自行处理尾部。[`fmod`](../src/arithmetic/kernels/remainder.cpp) 在 AVX2 和 FMA3 下用向零截断的商计算余数，逐个检查余数是否落在合法范围。越界和特殊值交给标量路径。大整数与定点数独立于浮点数组后端。
 
-数组 `sin` 和 `cos` 根据各元素的象限选择首项和系数，每个元素只计算所需的级数。`tan` 的商需要两组结果，仍同时计算正弦和余弦。三角函数和反三角函数通过范围检查后，逐元素记录舍入中点附近需要标量复核的位置。
+单精度的[标量内核](../src/elementary/single.cpp)为 `exp2`、`expm1`、`sin`、`cos` 和 `tan` 复用指数与圆函数表，在双精度下计算近似值和保护区间。只有上下端点转换成相同的单精度位模式时才直接返回。输入越界或舍入不确定时调用原有的双精度实现。
+
+[AVX-512 单精度内核](../src/elementary/kernels/float512.cpp)处理至少 32 项的 `exp`、`sin`、`cos` 和 `tan`，每组扩展为 8 个双精度中间值。指数按 ln 2 归约，三角函数减去最近的整数倍 π。正切共用正弦和余弦的归约与平方项，按分母放大误差界，极点附近走标量路径。区间检查失败时仅重算对应元素。
+
+AVX2 数组 `sin` 和 `cos` 根据各元素的象限选择首项和系数，每个元素只计算所需的级数。`tan` 的商需要两组结果，仍同时计算正弦和余弦。三角函数和反三角函数通过范围检查后，逐元素记录舍入中点附近需要标量复核的位置。
 
 [初等函数的 AVX2 实现](../src/elementary/kernels/avx2_math.hpp) 与标量共享对数、指数和幂的多项式。正弦、余弦、正切的数组路径按象限归约，标量路径在常见范围内用更细的角度表。单精度输入也按 4 个双精度中间值一组计算。若一个分组里出现需要额外处理的值，例如需定点归约的角度、负数底数或接近溢出的幂，该组调用标量内核，后续组仍可向量化。Windows x64 的栈仅保证 16 字节对齐。MinGW GCC 构建会检测汇编器是否能为 AVX2 翻译单元生成非对齐读写，避免 32 字节临时值在栈上触发对齐错误。
 
 ### 大整数与定点数
 
-[BigInt](../include/radix/arithmetic/big_int.hpp) 用独立符号位和低位在前的 32 位字数组表示整数。零没有有效字。十进制输入每组最多 9 位，输出反复除以 10⁹。加减使用进位和借位，乘法逐字累积到 64 位中间值。除数只有一个字时直接长除，多字除数使用二进制恢复除法。大规模输入的乘除开销可达二次量级。Python 整数通过二进制字节转换，避免浮点精度和十进制转换长度限制。
+[BigInt](../include/radix/arithmetic/big_int.hpp) 用独立符号位和低位在前的 32 位字数组表示整数。零没有有效字。十进制输入每组最多 9 位，输出反复除以 10⁹。加减使用进位和借位，乘法逐字累积到 64 位中间值。除数只有一个字时直接长除，多字除数先移位归一化，每步用最高两字估计一个 32 位商字，再校正试商、乘减，必要时加回除数。大规模输入的乘除开销可达二次量级。Python 整数通过二进制字节转换，避免浮点精度和十进制转换长度限制。
 
 C++ 的 `a.divmod(b)`、`/` 和 `%` 采用向零截断的商。Python 的 `divmod`、`//` 和 `%` 对异号且有余数的情况调整商与余数，保证余数与除数同号。两端都满足 `a = q*b + r`。
 
@@ -103,8 +109,8 @@ C++ 的 `a.divmod(b)`、`/` 和 `%` 采用向零截断的商。Python 的 `divmo
 - [types](../include/radix/core/types.hpp) 中的 `Real` 限定 IEEE 754 binary32 和 binary64。`Scalar` 还支持对应的两种复数存储。[traits](../include/radix/core/traits.hpp) 提供位宽、有效位数、边界和累加类型。[constants](../include/radix/core/constants.hpp) 从 C++20 标准库取得指定精度的 π、2π、e、ln 2、√2、无穷大和 NaN。
 - [memory](../include/radix/core/memory.hpp) 在乘法前检查元素总数与字节数，确保不超过 `PTRDIFF_MAX`。非空分配的首地址按 64 字节对齐。切片、矩阵各行和外部输入只需满足元素的自然对齐。
 - [Buffer](../include/radix/core/buffer.hpp) 固定长度，按长度构造时清零，按视图构造时复制。复制会创建独立存储，移动后源缓冲区为空。`span()` 在左值上创建可写或只读的借用视图。借用方须保证存储在使用期间有效。
-- [小块复用](../src/core/memory.cpp)只保留已经释放的 64 字节对齐存储，可容纳最多 8 个双精度或 16 个单精度实数。通常每个线程至多缓存 64 块，按后进先出顺序复用。线程第一次归还小块时登记退出清理，命中时直接读写块计数和指针，缓存满后多余的块立即释放。MinGW 使用模块内共享的 64 个原子指针槽，避开模拟线程局部存储的析构顺序问题。每个缓存最多保留 4 KiB 空闲数据区，缓存满或已关闭时直接释放。仍被持有的结果不计入空闲容量，允许跨线程移交。取得空闲块后会重新开始对象的生命周期。空数组不分配，超过 64 字节的存储直接交还分配器。升级时请将使用 `Buffer` 的 C++ 代码与库一起重新编译。
-- 逐元素运算使用仅限内部的 [BufferAccess](../src/elementary/kernels/dispatch.hpp) 建立浮点输出，在返回前写满每一个元素，省去预先清零。公开的 `Buffer(n)` 仍会清零。
+- [小块复用](../src/core/memory.cpp)只保留已经释放的 64 字节对齐存储，可容纳最多 8 个双精度或 16 个单精度实数。通常每个线程至多缓存 64 块，按后进先出顺序复用。线程第一次归还小块时登记退出清理，命中时直接读写块计数和指针，缓存满后多余的块立即释放。MinGW 使用模块内共享的 64 个原子指针槽，避开模拟线程局部存储的析构顺序问题。每个缓存最多保留 4 KiB 空闲数据区，缓存满或已关闭时直接释放。仍被持有的结果不计入空闲容量，允许跨线程移交。取得空闲块后会重新开始对象的生命周期。空数组不分配，非 MinGW 构建对 65～65,536 字节的已释放存储按上限为 2 的幂分成十档，每档保留一块，只有实际字节数完全匹配才会复用。各档合计每线程少于 128 KiB，其他大块直接归还分配器。升级时请将使用 `Buffer` 的 C++ 代码与库一起重新编译。
+- 逐元素运算使用仅限内部的 [BufferAccess](../src/core/buffer_access.hpp) 建立浮点输出，在返回前写满每一个元素，省去预先清零。公开的 `Buffer(n)` 仍会清零。
 - [Matrix](../include/radix/core/matrix.hpp) 在缓冲区上提供行主序二维存储和只读视图。三参数视图要求元素数恰好匹配形状，四参数视图用元素数表示行步长，允许行尾填充。移动后的源矩阵形状为 `0×0`。下标访问不检查边界。
 
 ```cpp
@@ -138,7 +144,9 @@ int main() {
 
 整数和更宽的实数转为浮点时可能损失精度。向单精度数组传递 Python 数值标量会提升到双精度，需要保持单精度时可显式传入 `np.float32`。Core 的 `zeros` 仍支持两种复数格式。
 
-已对齐的原生字节序 C 连续输入可借用原存储。单元素输入在 C++ 中重复读取。一般多维广播通过 NumPy 推导形状，必要时将广播视图或非连续切片复制成连续数组。数组运算期间释放 GIL，调用方应避免并发修改输入。返回值通过 capsule 持有原生存储，切片可以独立于原始 Python 对象继续使用。
+Python 的 [BigInt](../bindings/python/numbers.cpp) 与 [FixedPoint](../bindings/python/fixed_point.cpp) 通过 CPython 数值槽调用 C++，值直接构造在 Python 对象中。
+
+已对齐的原生字节序 C 连续输入可借用原存储。形状和实数类型一致时，[逐元素绑定](../bindings/python/elementwise.hpp)直接调用对应内核，其他输入交回 Python 归一化。单元素输入在 C++ 中重复读取。一般多维广播通过 NumPy 推导形状，必要时将广播视图或非连续切片复制成连续数组。简单四则运算、取整、绝对值和开方对 64 KiB 以内的连续数组保留 GIL，较大数组、其他逐元素运算和线性代数计算期间释放 GIL，调用方应避免并发修改输入。返回值通过 capsule 持有原生存储，切片可以独立于原始 Python 对象继续使用。
 
 ## 数值实现
 
@@ -146,7 +154,7 @@ int main() {
 
 ### 基础算术
 
-[四则运算](../src/arithmetic/arithmetic.cpp) 使用原生浮点指令。`trunc` 根据指数清除小数位，`floor`、`ceil` 按方向修正。标量 `round` 在有效数的整数编码上增加半个单位再清除小数位，单独处理绝对值小于 1 的输入，确保半整数远离零，并保留零的符号。`fmod` 对规格化的有效数做二进制长除，逐次倍增、消减并恢复符号，避免先求商导致溢出。余数与被除数同号。
+[四则运算](../src/arithmetic/arithmetic.cpp) 使用原生浮点指令。`trunc` 根据指数清除小数位，`floor`、`ceil` 按方向修正。标量 `round` 在有效数的整数编码上增加半个单位再清除小数位，单独处理绝对值小于 1 的输入，确保半整数远离零，并保留零的符号。`fmod` 把规格化数或次正规数拆成整数有效数和二进制指数，用 64 位无符号整数分段左移、取余，最后编码并恢复符号。余数与被除数同号。
 
 ### 极小极大逼近与求值
 

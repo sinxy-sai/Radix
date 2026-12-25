@@ -112,7 +112,7 @@ BigInt BigInt::operator-() const {
 // Requires |*this| >= |b|. Unsigned subtraction wraps to the low 32 bits.
 void BigInt::subtract_magnitude(const BigInt& b) noexcept {
     Wide borrow = 0;
-    for (std::size_t i = 0; i < words_.size(); ++i) {
+    for (std::size_t i = 0; i < b.words_.size() || borrow; ++i) {
         const Wide term = borrow + (i < b.words_.size() ? b.words_[i] : 0u);
         borrow = words_[i] < term;
         words_[i] = static_cast<Word>(words_[i] - term);
@@ -120,25 +120,34 @@ void BigInt::subtract_magnitude(const BigInt& b) noexcept {
     normalize();
 }
 
-BigInt operator+(const BigInt& a, const BigInt& b) {
-    if (a.compare_magnitude(b) < 0) return b + a;
-    BigInt result(a);
-    if (a.negative_ != b.negative_) {
-        result.subtract_magnitude(b);
+BigInt BigInt::combine(const BigInt& a, const BigInt& b, bool subtract) {
+    const bool reverse = a.compare_magnitude(b) < 0;
+    const auto& large = reverse ? b : a;
+    const auto& small = reverse ? a : b;
+    BigInt result(large);
+    if (reverse && subtract) result.negative_ = !result.negative_;
+    if ((a.negative_ != b.negative_) != subtract) {
+        result.subtract_magnitude(small);
         return result;
     }
     Wide carry = 0;
-    for (std::size_t i = 0; i < result.words_.size(); ++i) {
-        const Wide sum = carry + result.words_[i] + (i < b.words_.size() ? b.words_[i] : 0u);
-        result.words_[i] = static_cast<BigInt::Word>(sum);
+    std::size_t i = 0;
+    for (; i < small.words_.size(); ++i) {
+        const Wide sum = carry + result.words_[i] + small.words_[i];
+        result.words_[i] = static_cast<Word>(sum);
         carry = sum >> 32;
     }
+    for (; carry && i < result.words_.size(); ++i) carry = ++result.words_[i] == 0;
     if (carry) result.words_.push_back(1);
     return result;
 }
 
+BigInt operator+(const BigInt& a, const BigInt& b) { return BigInt::combine(a, b, false); }
+BigInt operator-(const BigInt& a, const BigInt& b) { return BigInt::combine(a, b, true); }
+
 BigInt operator*(const BigInt& a, const BigInt& b) {
     if (a.is_zero() || b.is_zero()) return {};
+    if (a.words_.size() > b.words_.size()) return b * a;
     BigInt result;
     result.words_.resize(a.words_.size() + b.words_.size());
     for (std::size_t i = 0; i < a.words_.size(); ++i) {
@@ -164,16 +173,61 @@ std::pair<BigInt, BigInt> BigInt::divmod(const BigInt& divisor) const {
         quotient = *this;
         remainder = quotient.divide_word(divisor.words_[0]);
     } else {
-        // Restoring division. Before each bit, remainder < |divisor|.
-        quotient.words_.resize(words_.size());
-        remainder.words_.reserve(divisor.words_.size() + 1);
-        for (auto k = bit_length(); k-- > 0;) {
-            remainder.multiply_add(2, (words_[k / 32] >> (k % 32)) & 1u);
-            if (remainder.compare_magnitude(divisor) >= 0) {
-                remainder.subtract_magnitude(divisor);
-                quotient.words_[k / 32] |= Word{1} << (k % 32);
+        // Normalized long division (Knuth D). Estimate one base-2^32
+        // digit from two leading words, then subtract its full product.
+        const std::size_t m = words_.size(), n = divisor.words_.size();
+        const auto shift = std::countl_zero(divisor.words_.back());
+        const auto normalize_into = [shift](const auto& src, Word* dst) {
+            Wide carry = 0;
+            for (std::size_t i = 0; i < src.size(); ++i) {
+                const Wide x = (Wide{src[i]} << shift) | carry;
+                dst[i] = static_cast<Word>(x);
+                carry = x >> 32;
             }
+            return static_cast<Word>(carry);
+        };
+        remainder.words_.resize(m + 1);
+        Word* u = remainder.words_.data();
+        u[m] = normalize_into(words_, u);
+        decltype(words_) v(n);
+        normalize_into(divisor.words_, v.data());
+        quotient.words_.resize(m - n + 1);
+        constexpr Wide radix = Wide{1} << 32;
+        const Wide top = v[n - 1];
+        for (auto j = m - n + 1; j-- > 0;) {
+            const Wide leading = (Wide{u[j + n]} << 32) | u[j + n - 1];
+            Wide q = u[j + n] == top ? radix - 1 : leading / top;
+            Wide r = leading - q * top;
+            while (r < radix && q * v[n - 2] > (r << 32) + u[j + n - 2]) {
+                --q;
+                r += top;
+            }
+            Wide borrow = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const Wide product = q * v[i] + borrow;
+                const Word low = static_cast<Word>(product);
+                borrow = (product >> 32) + (u[j + i] < low);
+                u[j + i] -= low;
+            }
+            // The second-word test leaves at most a one-digit overestimate.
+            if (u[j + n] < borrow) {
+                --q;
+                Wide carry = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const Wide sum = carry + u[j + i] + v[i];
+                    u[j + i] = static_cast<Word>(sum);
+                    carry = sum >> 32;
+                }
+            }
+            quotient.words_[j] = static_cast<Word>(q);
         }
+        u[n] = 0;
+        if (shift) {
+            for (std::size_t i = 0; i < n; ++i)
+                u[i] = (u[i] >> shift) | (u[i + 1] << (32 - shift));
+        }
+        remainder.words_.resize(n);
+        remainder.normalize();
         quotient.normalize();
     }
     quotient.negative_ = negative_ != divisor.negative_;

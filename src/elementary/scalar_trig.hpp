@@ -1,7 +1,7 @@
 #pragma once
 
 #include <radix/elementary.hpp>
-#include "backend/dispatch.hpp"
+#include "backend/operations.hpp"
 #include "kernels/circular_table.hpp"
 #include "kernels/inverse_table.hpp"
 #include "adaptive.hpp"

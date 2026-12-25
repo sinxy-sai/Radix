@@ -5,7 +5,8 @@
 #include "panel.hpp"
 #include "fixed.hpp"
 #include "../parallel.hpp"
-#include "backend/dispatch.hpp"
+#include "backend/simd/features.hpp"
+#include "core/buffer_access.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -519,8 +520,11 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
         }
         mode = Mode::product;
     };
-    const auto height = m <= 64 ? 16u : mc;
-    const auto width = n <= 64 ? panel_cols : nc;
+    // A full single-precision tile fits at depth 64. Avoid splitting
+    // the same panels across extra tasks on small square products.
+    const bool compact = std::same_as<T, float> && k <= 128;
+    const auto height = m < 64 || (m == 64 && !compact) ? 16u : mc;
+    const auto width = n < 64 || (n == 64 && !compact) ? panel_cols : nc;
     const auto across = (n + width - 1) / width;
     const auto down = (m + height - 1) / height;
     constexpr std::size_t grain = std::same_as<T, float> ? 196608 : 147456;

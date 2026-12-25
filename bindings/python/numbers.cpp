@@ -1,85 +1,138 @@
+#include "number_object.hpp"
 #include <radix/arithmetic.hpp>
-#include <pybind11/operators.h>
-#include <pybind11/pybind11.h>
 
 namespace py = pybind11;
 namespace {
+using namespace binding::numbers;
 using radix::arithmetic::BigInt;
-using radix::arithmetic::FixedPoint;
+using Integer = Number<BigInt>;
 
-// Transfer Python integers in binary. No floating-point or decimal conversion.
-BigInt from_python(const py::int_& value) {
+// The binary conversion also works above Python's decimal digit limit.
+BigInt from_python(PyObject* input) {
+    int overflow = 0;
+    const auto small = PyLong_AsLongLongAndOverflow(input, &overflow);
+    if (!overflow) {
+        if (small == -1 && PyErr_Occurred()) throw py::error_already_set();
+        return BigInt(small);
+    }
+    const auto value = py::reinterpret_steal<py::object>(PyNumber_Long(input));
+    if (!value) throw py::error_already_set();
     const auto bits = value.attr("bit_length")().cast<std::size_t>();
     const auto bytes = value.attr("__abs__")().attr("to_bytes")((bits + 7) / 8, "little");
-    return BigInt::from_bytes(bytes.cast<std::string>(), value.attr("__lt__")(0).cast<bool>());
+    return BigInt::from_bytes(bytes.cast<std::string>(), overflow < 0);
 }
 
-py::object to_python(const BigInt& n) {
-    const auto value = py::type::of(py::int_(0)).attr("from_bytes")(py::bytes(n.magnitude_bytes()), "little");
-    return n.negative() ? value.attr("__neg__")() : value;
+PyObject* to_python(PyObject* self) {
+    return checked([&] {
+        const auto& n = Integer::get(self);
+        auto value = py::type::of(py::int_(0)).attr("from_bytes")(py::bytes(n.magnitude_bytes()), "little");
+        if (n.negative()) value = value.attr("__neg__")();
+        return value.release().ptr();
+    });
 }
 
-std::pair<BigInt, BigInt> floor_divmod(const BigInt& a, const BigInt& b) {
-    auto result = a.divmod(b);
-    auto& [q, r] = result;
-    if (!r.is_zero() && a.negative() != b.negative()) {
-        q = q - 1;
-        r = r + b;
-    }
-    return result;
+PyObject* integer_new(PyTypeObject* cls, PyObject* args, PyObject* kwargs) {
+    static const char* keys[]{"value", nullptr};
+    PyObject* x = nullptr;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|O:BigInt", const_cast<char**>(keys), &x))
+        return nullptr;
+    return checked([&]() -> PyObject* {
+        if (!x) return Integer::make({}, cls);
+        if (Integer::check(x)) return Integer::make(Integer::get(x), cls);
+        if (PyLong_Check(x)) return Integer::make(from_python(x), cls);
+        if (PyUnicode_Check(x) || PyBytes_Check(x) || PyByteArray_Check(x))
+            return Integer::make(BigInt(py::cast<std::string>(py::handle(x))), cls);
+        PyErr_SetString(PyExc_TypeError, "BigInt requires an integer or decimal digits");
+        return nullptr;
+    });
+}
+
+// Preserve the original operand order when CPython invokes a reflected slot.
+template<class Fn>
+PyObject* with_integers(PyObject* a, PyObject* b, Fn fn) {
+    return checked([&]() -> PyObject* {
+        if (Integer::check(a)) {
+            if (Integer::check(b)) return fn(Integer::get(a), Integer::get(b));
+            if (PyLong_Check(b)) return fn(Integer::get(a), from_python(b));
+        } else if (PyLong_Check(a) && Integer::check(b)) {
+            return fn(from_python(a), Integer::get(b));
+        }
+        Py_RETURN_NOTIMPLEMENTED;
+    });
+}
+
+enum class Arithmetic { add, subtract, multiply, quotient, remainder, both };
+
+template<Arithmetic Op>
+PyObject* integer_binary(PyObject* left, PyObject* right) {
+    return with_integers(left, right, [](const BigInt& a, const BigInt& b) -> PyObject* {
+        if constexpr (Op == Arithmetic::add) return Integer::make(a + b);
+        else if constexpr (Op == Arithmetic::subtract) return Integer::make(a - b);
+        else if constexpr (Op == Arithmetic::multiply) return Integer::make(a * b);
+        else {
+            auto [q, r] = a.divmod(b);
+            if (!r.is_zero() && a.negative() != b.negative()) {
+                if constexpr (Op != Arithmetic::remainder) q = q - 1;
+                if constexpr (Op != Arithmetic::quotient) r = r + b;
+            }
+            if constexpr (Op == Arithmetic::quotient) return Integer::make(std::move(q));
+            if constexpr (Op == Arithmetic::remainder) return Integer::make(std::move(r));
+            auto first = py::reinterpret_steal<py::object>(Integer::make(std::move(q)));
+            if (!first) return nullptr;
+            auto last = py::reinterpret_steal<py::object>(Integer::make(std::move(r)));
+            if (!last) return nullptr;
+            return PyTuple_Pack(2, first.ptr(), last.ptr());
+        }
+    });
+}
+
+PyObject* bit_length(PyObject* self, PyObject*) {
+    return PyLong_FromSize_t(Integer::get(self).bit_length());
+}
+
+void bind_integer(py::module_ m) {
+    static PyMethodDef methods[] = {
+        {"bit_length", bit_length, METH_NOARGS, "Number of bits in the magnitude."},
+        {nullptr, nullptr, 0, nullptr}};
+    auto& type = Integer::type;
+    type.tp_methods = methods;
+    type.tp_new = integer_new;
+    type.tp_str = [](PyObject* x) {
+        return checked([&] { return PyUnicode_FromString(Integer::get(x).to_string().c_str()); });
+    };
+    type.tp_repr = [](PyObject* x) {
+        return checked([&] { return PyUnicode_FromFormat("BigInt('%s')", Integer::get(x).to_string().c_str()); });
+    };
+    type.tp_richcompare = [](PyObject* x, PyObject* y, int op) {
+        if (Py_IS_TYPE(x, &Integer::type) && Py_IS_TYPE(y, &Integer::type))
+            return compare(Integer::get(x), Integer::get(y), op);
+        return with_integers(x, y, [op](const BigInt& a, const BigInt& b) { return compare(a, b, op); });
+    };
+    auto& n = Integer::slots;
+    n.nb_bool = [](PyObject* x) -> int { return !Integer::get(x).is_zero(); };
+    n.nb_index = n.nb_int = to_python;
+    n.nb_negative = [](PyObject* x) { return checked([&] { return Integer::make(-Integer::get(x)); }); };
+    n.nb_absolute = [](PyObject* x) {
+        return checked([&] {
+            const auto& a = Integer::get(x);
+            return Integer::make(a.negative() ? -a : a);
+        });
+    };
+    n.nb_add = integer_binary<Arithmetic::add>;
+    n.nb_subtract = integer_binary<Arithmetic::subtract>;
+    n.nb_multiply = integer_binary<Arithmetic::multiply>;
+    n.nb_divmod = integer_binary<Arithmetic::both>;
+    n.nb_floor_divide = integer_binary<Arithmetic::quotient>;
+    n.nb_remainder = integer_binary<Arithmetic::remainder>;
+    Integer::publish(m, "BigInt", "radix._core.arithmetic.BigInt");
 }
 }  // namespace
 
-void bind_numbers(py::module_ m) {
-    py::register_local_exception<radix::DivisionByZero>(m, "DivisionByZero", PyExc_ZeroDivisionError);
-    py::class_<BigInt>(m, "BigInt")
-        .def(py::init<>())
-        .def(py::init<const BigInt&>())
-        .def(py::init(&from_python), py::arg("value").noconvert())
-        .def(py::init<std::string_view>(), py::arg("value"))
-        .def("__int__", &to_python)
-        .def("__index__", &to_python)
-        .def("__bool__", [](const BigInt& a) { return !a.is_zero(); })
-        .def("__str__", &BigInt::to_string)
-        .def("__repr__", [](const BigInt& a) { return "BigInt('" + a.to_string() + "')"; })
-        .def("bit_length", &BigInt::bit_length)
-        .def(-py::self)
-        .def("__abs__", [](const BigInt& a) { return a.negative() ? -a : a; })
-        .def(py::self + py::self)
-        .def(py::self - py::self)
-        .def(py::self * py::self)
-        .def("__radd__", [](const BigInt& a, const BigInt& b) { return b + a; }, py::is_operator())
-        .def("__rsub__", [](const BigInt& a, const BigInt& b) { return b - a; }, py::is_operator())
-        .def("__rmul__", [](const BigInt& a, const BigInt& b) { return b * a; }, py::is_operator())
-        .def("__divmod__", &floor_divmod, py::is_operator())
-        .def("__rdivmod__", [](const BigInt& a, const BigInt& b) { return floor_divmod(b, a); }, py::is_operator())
-        .def("__floordiv__", [](const BigInt& a, const BigInt& b) { return floor_divmod(a, b).first; }, py::is_operator())
-        .def("__rfloordiv__", [](const BigInt& a, const BigInt& b) { return floor_divmod(b, a).first; }, py::is_operator())
-        .def("__mod__", [](const BigInt& a, const BigInt& b) { return floor_divmod(a, b).second; }, py::is_operator())
-        .def("__rmod__", [](const BigInt& a, const BigInt& b) { return floor_divmod(b, a).second; }, py::is_operator())
-        .def(py::self == py::self).def(py::self != py::self)
-        .def(py::self < py::self).def(py::self <= py::self)
-        .def(py::self > py::self).def(py::self >= py::self);
-    py::implicitly_convertible<py::int_, BigInt>();
+void bind_fixed_point(py::module_ m);
 
-    py::class_<FixedPoint>(m, "FixedPoint")
-        .def(py::init<double, int>(), py::arg("value"), py::arg("fractional_bits") = 16)
-        .def_static("from_raw", &FixedPoint::from_raw, py::arg("raw"), py::arg("fractional_bits") = 16)
-        .def_static("from_ratio", &FixedPoint::from_ratio, py::arg("numerator"),
-                    py::arg("denominator"), py::arg("fractional_bits") = 16)
-        .def_property_readonly("raw", &FixedPoint::raw)
-        .def_property_readonly("fractional_bits", &FixedPoint::fractional_bits)
-        .def("rescale", &FixedPoint::rescale, py::arg("fractional_bits"))
-        .def("__float__", &FixedPoint::to_double)
-        .def("__bool__", [](FixedPoint x) { return x.raw() != 0; })
-        .def("__repr__", [](FixedPoint x) {
-            return "FixedPoint.from_raw(" + std::to_string(x.raw()) + ", " +
-                   std::to_string(x.fractional_bits()) + ")";
-        })
-        .def(-py::self)
-        .def(py::self + py::self).def(py::self - py::self)
-        .def(py::self * py::self).def(py::self / py::self)
-        .def(py::self == py::self).def(py::self != py::self)
-        .def(py::self < py::self).def(py::self <= py::self)
-        .def(py::self > py::self).def(py::self >= py::self);
+void bind_numbers(py::module_ m) {
+    binding::numbers::zero_division =
+        py::register_local_exception<radix::DivisionByZero>(m, "DivisionByZero", PyExc_ZeroDivisionError).ptr();
+    bind_integer(m);
+    bind_fixed_point(m);
 }

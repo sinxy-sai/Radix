@@ -138,7 +138,7 @@ def compare(args, stack):
     targets, info = configure_blas(args)
     numpy_ops = dict(sum=np.sum, dot=np.dot, norm=np.linalg.norm, matvec=np.matmul, matmul=np.matmul)
     report = dict(radix=radix.__version__, numpy=np.__version__, backend=radix.core.backend,
-                  baseline="dev8", candidate="dev9", gemm=radix.linalg.gemm_backend(),
+                  baseline="dev9", candidate="dev10", gemm=radix.linalg.gemm_backend(),
                   fma=radix.core.fma_enabled, platform=platform.platform(), threads=args.threads,
                   seed=args.seed, repeats=args.repeats, batch_ms=args.batch_ms, blas=info,
                   inputs=args.distribution, results=[])
@@ -175,7 +175,7 @@ def compare(args, stack):
         if args.previous_python:
             from benchmarks.linalg_overhead import ask, start
             old, before = start(stack, args.previous_python, args.threads)
-            if before != ["0.5.0.dev8", np.__version__, report["gemm"], args.threads]:
+            if before != ["0.5.0.dev9", np.__version__, report["gemm"], args.threads]:
                 raise ValueError(before)
             report["previous_python"] = before[0]
     if args.quick:
@@ -187,14 +187,14 @@ def compare(args, stack):
             a, b, out = inputs(np, op, n, dtype, args.seed, args.distribution)
             method = "matmul" if op == "depth" else op
             data = (a,) if op in ("sum", "norm") else (a, b)
-            runners = dict(dev8=native_time(previous, op, n, a, b, out),
-                           dev9=native_time(current, op, n, a, b, out),
+            runners = dict(dev9=native_time(previous, op, n, a, b, out),
+                           dev10=native_time(current, op, n, a, b, out),
                            python=python_time(getattr(radix.linalg, method), data),
                            numpy=python_time(numpy_ops[method], data))
             if op == "depth" and args.previous_python:
                 shape, fmt, raw = ask(old, [op, 64, n, args.seed])
                 prior = np.frombuffer(bytes.fromhex(raw), dtype=fmt).reshape(shape)
-                runners["dev8_python"] = lambda count: ask(old, count) if count else prior
+                runners["dev9_python"] = lambda count: ask(old, count) if count else prior
             if method in BLAS:
                 for name, (lib, pattern, abi) in targets.items():
                     symbol = getattr(lib, pattern.format(prefix + BLAS[method]))
@@ -209,7 +209,7 @@ def compare(args, stack):
                     raise ArithmeticError((name, op, n, v.shape))
                 diff = float(np.max(np.abs(v.astype(float) - reference.astype(float))))
                 deviations[name] = diff
-                if name in (report["candidate"], "python", "dev8_python"):
+                if name in (report["candidate"], "python", "dev9_python"):
                     if op == "norm":
                         np.testing.assert_array_max_ulp(v, reference, maxulp=1)
                     elif v.tobytes() != reference.tobytes():
@@ -226,7 +226,7 @@ def compare(args, stack):
                 counts[name] = count
             names = list(runners)
             observe = method == "matmul" and n >= 256
-            counts_cpu = {name: [] for name in names if name != "dev8_python"} if observe and cycles else {}
+            counts_cpu = {name: [] for name in names if name != "dev9_python"} if observe and cycles else {}
             start_ns, start_cpu = perf_counter_ns(), process_time_ns()
             for _ in range(args.repeats):
                 order.shuffle(names)
@@ -261,7 +261,7 @@ def main():
     mode.add_argument("--large", action="store_true", help="large GEMV and 1024 by 1024 GEMM")
     mode.add_argument("--gemm", nargs="+", type=int, help="square matrix orders for a GEMM-only run")
     mode.add_argument("--depth", nargs="+", type=int, help="normal FP64 (128,k) @ (k,128), one or more k")
-    parser.add_argument("--previous-python", type=Path, help="unpacked dev8 wheel for --depth")
+    parser.add_argument("--previous-python", type=Path, help="unpacked dev9 wheel for --depth")
     parser.add_argument("--fp64", action="store_true", help="only measure binary64")
     distribution = parser.add_mutually_exclusive_group()
     parser.set_defaults(distribution="uniform")

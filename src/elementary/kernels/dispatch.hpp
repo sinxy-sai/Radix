@@ -1,8 +1,12 @@
 #pragma once
 
-#include "backend/dispatch.hpp"
+#include "backend/operations.hpp"
 
 namespace radix::backend {
+
+namespace avx512 {
+std::size_t float_prefix(Op, VectorView<float>, std::span<float>, Unary<float>) noexcept;
+}
 
 // Process complete register groups, returning the first index left for scalar code.
 template<Real T>

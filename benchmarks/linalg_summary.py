@@ -51,11 +51,12 @@ def summarize(paths):
     if len({frozenset(v) for v in seeds.values()}) != 1:
         raise ValueError("each thread limit must use the same seeds")
     baseline_name, candidate_name = versions
-    pairs = ((baseline_name, candidate_name), ("numpy", "python"), ("dev8_python", "python"),
+    previous_python = baseline_name + '_python'
+    pairs = ((baseline_name, candidate_name), ("numpy", "python"), (previous_python, "python"),
              ("openblas", candidate_name), ("mkl", candidate_name))
     for (threads, bits, op, n), runs in groups.items():
         record = dict(threads=threads, bits=bits, op=op, n=n, seeds=len(runs), inputs=distribution)
-        for name in (baseline_name, candidate_name, "dev8_python", "python", "numpy", "openblas", "mkl"):
+        for name in (baseline_name, candidate_name, previous_python, "python", "numpy", "openblas", "mkl"):
             if name in runs[0]:
                 record[name + "_us"] = median(r[name] for r in runs) / 1000
         for baseline, candidate in pairs:

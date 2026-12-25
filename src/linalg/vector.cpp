@@ -3,7 +3,7 @@
 #include <radix/core/constants.hpp>
 #include <radix/elementary.hpp>
 #include "kernels/dispatch.hpp"
-#include "backend/dispatch.hpp"
+#include "backend/simd/features.hpp"
 #include "parallel.hpp"
 
 #include <algorithm>
@@ -81,6 +81,12 @@ template<Real T>
 T sum(VectorView<T> x) {
     if (x.size() < 2) return x.empty() ? T{0} : T{0} + x[0];
     const auto result = reduce(x, [](VectorView<T> chunk, std::size_t) {
+#ifdef RADIX_HAS_AVX512
+        if constexpr (std::same_as<T, double>) {
+            if (chunk.size() >= 128 && backend::avx512_enabled())
+                return detail::simd::reduce512<false>(chunk, VectorView<T>{});
+        }
+#endif
 #ifdef RADIX_HAS_FMA
         if (chunk.size() >= 4 && backend::fma_enabled()) return detail::simd::sum(chunk);
 #endif
@@ -101,6 +107,12 @@ T dot(VectorView<T> a, VectorView<T> b) {
     }
     const auto result = reduce(a, [&](VectorView<T> chunk, std::size_t first) {
         const auto y = b.subspan(first, chunk.size());
+#ifdef RADIX_HAS_AVX512
+        if constexpr (std::same_as<T, double>) {
+            if (chunk.size() >= 128 && backend::avx512_enabled())
+                return detail::simd::reduce512<true>(chunk, y);
+        }
+#endif
 #ifdef RADIX_HAS_FMA
         if (chunk.size() >= 4 && backend::fma_enabled()) return detail::simd::dot(chunk, y);
 #endif
@@ -148,6 +160,20 @@ T norm(VectorView<T> x) noexcept {
                 // Reconcile scales in fixed chunk order before taking the root.
                 const auto result = reduce(x, [fast](VectorView<T> chunk, std::size_t) {
                     ScaledSquares block;
+#ifdef RADIX_HAS_AVX512
+                    // Ask for a checked one-pass sum on ordinary magnitudes.
+                    // On small totals the relative error of this fixed bias
+                    // would grow. Retry with the actual scale in that case.
+                    if (chunk.size() >= 128 && chunk.size() % 32 == 0 && backend::avx512_enabled()) {
+                        auto trial = detail::simd::norm512(chunk, 0.);
+                        if (const auto s = trial.approximate(); s >= double(chunk.size()) / 4096 &&
+                                                               std::isfinite(s)) {
+                            block.exponent = 0;
+                            block.total = trial;
+                            return block;
+                        }
+                    }
+#endif
                     const auto largest = detail::simd::maximum(chunk);
                     if (!std::isfinite(largest)) block.special = true;
                     else if (largest != 0) {

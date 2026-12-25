@@ -1,9 +1,10 @@
 #include <radix/arithmetic.hpp>
 #include <radix/core/constants.hpp>
 #include <radix/core/traits.hpp>
-#include "backend/scalar/elementwise.hpp"
+#include "backend/elementwise.hpp"
 #include "kernels/dispatch.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -17,6 +18,14 @@ template<Real T>
 std::size_t prefix(backend::Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
                    backend::Unary<T>, backend::Binary<T>) noexcept {
 #ifdef RADIX_HAS_AVX2
+#ifdef RADIX_HAS_FMA
+    if (op == backend::Op::fmod && backend::fma_enabled())
+        return backend::avx2::remainder_prefix(a, b, out);
+#endif
+#ifdef RADIX_HAS_AVX512
+    if (out.size() >= 256 / sizeof(T) && a.size() != 1 && b.size() != 1 && backend::avx512_enabled())
+        return backend::avx512::arithmetic_prefix(op, a, b, out);
+#endif
     if (backend::avx2_enabled()) return backend::avx2::arithmetic_prefix(op, a, b, out);
 #else
     (void)op; (void)a; (void)b; (void)out;
@@ -26,23 +35,14 @@ std::size_t prefix(backend::Op op, VectorView<T> a, VectorView<T> b, std::span<T
 
 template<backend::Op Kernel, Real T, class Fn>
 Buffer<T> map(VectorView<T> x, Fn op) {
-    return backend::scalar::map<Kernel, prefix<T>>(x, op);
+    return backend::map<Kernel, prefix<T>>(x, op);
 }
 
 template<backend::Op Kernel, Real T, class Fn>
 Buffer<T> map(VectorView<T> x, VectorView<T> y, Fn op) {
-    return backend::scalar::map<Kernel, prefix<T>>(x, y, op);
+    return backend::map<Kernel, prefix<T>>(x, y, op);
 }
 
-}  // namespace detail
-
-template<Real T> T add(T x, T y) noexcept { return x + y; }
-template<Real T> T subtract(T x, T y) noexcept { return x - y; }
-template<Real T> T multiply(T x, T y) noexcept { return x * y; }
-template<Real T> T divide(T x, T y) noexcept { return x / y; }
-template<Real T> T abs(T x) noexcept { return std::copysign(x, T{1}); }
-
-namespace detail {
 
 template<bool Round, Real T>
 T integral_part(T x) noexcept {
@@ -95,18 +95,31 @@ T fmod(T x, T y) noexcept {
     if (!std::isfinite(x) || std::isnan(y) || y == 0) return constants::quiet_nan<T>;
     const T ax = arithmetic::abs(x), ay = arithmetic::abs(y);
     if (ax < ay) return x;
-    int ex, ey;
-    T r = std::frexp(ax, &ex);
-    const T d = std::frexp(ay, &ey);
-    // Long division in radix two. The residual stays below 2d, making each
-    // subtraction exact even when the original quotient would overflow.
-    for (;;) {
-        if (r >= d) r -= d;
-        if (ex == ey || r == 0) break;
-        r *= 2;
-        --ex;
+    if (ax == ay) return std::copysign(T{0}, x);
+    // Represent both normal and subnormal operands as an integer times
+    // a power of two. Reduce several exponent bits per division.
+    using U = std::conditional_t<std::same_as<T, float>, std::uint32_t, std::uint64_t>;
+    constexpr int fraction = NumericTraits<T>::digits - 1;
+    constexpr U hidden = U{1} << fraction;
+    const U a = std::bit_cast<U>(ax), b = std::bit_cast<U>(ay);
+    const auto ea = static_cast<int>(a >> fraction), eb = static_cast<int>(b >> fraction);
+    const std::uint64_t divisor = (b & (hidden - 1)) | (eb ? hidden : 0);
+    std::uint64_t r = (a & (hidden - 1)) | (ea ? hidden : 0);
+    int delta = std::max(1, ea) - std::max(1, eb);
+    constexpr int step = 63 - fraction;
+    while (delta > step) {
+        r = (r << step) % divisor;
+        if (!r) return std::copysign(T{0}, x);
+        delta -= step;
     }
-    return std::copysign(std::ldexp(r, ey), x);
+    r = (r << delta) % divisor;
+    if (!r) return std::copysign(T{0}, x);
+    const int shift = fraction - (static_cast<int>(std::bit_width(r)) - 1);
+    const int exponent = std::max(1, eb);
+    const U encoded = shift < exponent
+        ? (U(exponent - shift - 1) << fraction) + static_cast<U>(r << shift)
+        : static_cast<U>(r << (exponent - 1));
+    return std::copysign(std::bit_cast<T>(encoded), x);
 }
 
 RADIX_SIMD_UNARY(abs);
@@ -118,6 +131,6 @@ RADIX_SIMD_BINARY(add);
 RADIX_SIMD_BINARY(subtract);
 RADIX_SIMD_BINARY(multiply);
 RADIX_SIMD_BINARY(divide);
-RADIX_BINARY(fmod);
+RADIX_SIMD_BINARY(fmod);
 
 }  // namespace radix::arithmetic
