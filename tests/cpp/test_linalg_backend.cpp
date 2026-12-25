@@ -89,6 +89,34 @@ void matrices() {
     for (auto& job : jobs) job.get();
 }
 
+void paired_panels() {
+    constexpr std::size_t m = 101, k = 321, n = 109;
+    // Sentinels in the row padding must not affect the grid or a result.
+    std::vector<double> x(m * (k + 3), std::numeric_limits<double>::quiet_NaN());
+    std::vector<double> y(k * (n + 2), std::numeric_limits<double>::infinity());
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t t = 0; t < k; ++t)
+            x[i * (k + 3) + t] = (i + t) % 3 ? 0.75 : 0x1p-53;
+    for (std::size_t t = 0; t < k; ++t)
+        for (std::size_t j = 0; j < n; ++j)
+            y[t * (n + 2) + j] = (t + j) % 5 ? 0x1.fffffffffffffp-1 : 0.25;
+    const radix::MatrixView<double> a(x, m, k, k + 3), b(y, k, n, n + 2);
+    const auto reference = la::matmul(a, b);
+    for (std::size_t j = 0; j < n; j += 9) {
+        std::array<double, k> column;
+        for (std::size_t t = 0; t < k; ++t) column[t] = b(t, j);
+        for (std::size_t i = 0; i < m; ++i)
+            check(reference(i, j) == la::dot<double>(a.row(i), column), "paired panel with padding");
+    }
+    std::array<std::future<void>, 3> jobs;
+    for (auto& job : jobs) job = std::async(std::launch::async, [&] {
+        const auto z = la::matmul(a, b);
+        for (std::size_t i = 0; i < m * n; ++i)
+            check(z.data()[i] == reference.data()[i], "concurrent paired panels");
+    });
+    for (auto& job : jobs) job.get();
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "serial") check(la::thread_limit() == 1, "thread limit");
     if (argc > 1 && std::string_view(argv[1]) == "avx2")
@@ -97,4 +125,5 @@ int main(int argc, char** argv) {
     reductions<double>();
     matrices<float>();
     matrices<double>();
+    paired_panels();
 }

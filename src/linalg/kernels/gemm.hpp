@@ -20,6 +20,7 @@ using Kernel = void (*)(const Block&) noexcept;
 #ifdef RADIX_HAS_AVX512
 void single512(const Block& block) noexcept;
 void double512(const Block& block) noexcept;
+void paired512(const Block& block) noexcept;
 #endif
 
 }  // namespace radix::linalg::detail::simd

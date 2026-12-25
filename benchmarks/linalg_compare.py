@@ -80,11 +80,19 @@ def native_time(driver, op, n, a, b, out, symbol=None, abi=0):
     return measure
 
 
-def inputs(np, op, n, dtype, seed):
+def inputs(np, op, n, dtype, seed, distribution="uniform"):
     rng = np.random.default_rng(seed + n + OPS.index(op))
+
+    def generate(shape):
+        if distribution == "normal":
+            return rng.standard_normal(shape).astype(dtype)
+        if distribution == "positive":
+            return rng.random(shape).astype(dtype)
+        return rng.uniform(-1, 1, shape).astype(dtype)
+
     matrix = op in ("matvec", "matmul")
-    a = rng.uniform(-1, 1, (n, n) if matrix else n).astype(dtype)
-    b = rng.uniform(-1, 1, (n, n) if op == "matmul" else n).astype(dtype)
+    a = generate((n, n) if matrix else n)
+    b = generate((n, n) if op == "matmul" else n)
     shape = (n, n) if op == "matmul" else (n,) if matrix else ()
     return a, b, np.empty(shape, dtype)
 
@@ -104,10 +112,10 @@ def compare(args):
     targets, info = configure_blas(args)
     numpy_ops = dict(sum=np.sum, dot=np.dot, norm=np.linalg.norm, matvec=np.matmul, matmul=np.matmul)
     report = dict(radix=radix.__version__, numpy=np.__version__, backend=radix.core.backend,
-                  baseline="dev4", candidate="dev5", gemm=radix.linalg.gemm_backend(),
+                  baseline="dev5", candidate="dev6", gemm=radix.linalg.gemm_backend(),
                   fma=radix.core.fma_enabled, platform=platform.platform(), threads=args.threads,
                   seed=args.seed, repeats=args.repeats, batch_ms=args.batch_ms, blas=info,
-                  inputs="grid" if args.grid else "uniform", results=[])
+                  inputs=args.distribution, results=[])
     # A preempted thread can take longer even if its kernel does less
     # work. Keep the raw Windows cycle counts as a single-thread diagnostic
     # only. Wall-clock timings remain the primary result on all platforms.
@@ -139,16 +147,18 @@ def compare(args):
     if args.quick:
         sizes = [(op, 4096 if op in OPS[:3] else 64) for op in OPS]
     for dtype, prefix in [(np.float32, "s"), (np.float64, "d")]:
+        if args.fp64 and dtype != np.float64:
+            continue
         for op, n in sizes:
-            a, b, out = inputs(np, op, n, dtype, args.seed)
-            if args.grid:
+            a, b, out = inputs(np, op, n, dtype, args.seed, args.distribution)
+            if args.distribution == "grid":
                 # Exact multiples of 2^-12. Kept separate from uniform timings.
                 for x in (a, b):
                     np.rint(x * 4096, out=x)
                     x *= 2.**-12
             data = (a,) if op in ("sum", "norm") else (a, b)
-            runners = dict(dev4=native_time(previous, op, n, a, b, out),
-                           dev5=native_time(current, op, n, a, b, out),
+            runners = dict(dev5=native_time(previous, op, n, a, b, out),
+                           dev6=native_time(current, op, n, a, b, out),
                            python=python_time(getattr(radix.linalg, op), data),
                            numpy=python_time(numpy_ops[op], data))
             if op in BLAS:
@@ -158,14 +168,14 @@ def compare(args):
 
             # Untimed full-output check. BLAS and NumPy use different precision policies.
             values = {name: np.asarray(fn(0), dtype=dtype) for name, fn in runners.items()}
-            reference = values["dev4"]
+            reference = values[report["baseline"]]
             deviations = {}
             for name, v in values.items():
                 if v.shape != out.shape or not np.all(np.isfinite(v)):
                     raise ArithmeticError((name, op, n, v.shape))
                 diff = float(np.max(np.abs(v.astype(float) - reference.astype(float))))
                 deviations[name] = diff
-                if name in ("dev5", "python"):
+                if name in (report["candidate"], "python"):
                     np.testing.assert_array_max_ulp(v, reference, maxulp=int(op == "norm"))
                 elif diff > (1e-4 if prefix == "s" else 1e-11) * max(1., float(np.max(np.abs(reference)))):
                     raise ArithmeticError((name, op, n, diff))
@@ -213,10 +223,18 @@ def main():
     mode.add_argument("--short", action="store_true", help="short vectors and small matrices")
     mode.add_argument("--large", action="store_true", help="large GEMV and 1024 by 1024 GEMM")
     mode.add_argument("--gemm", nargs="+", type=int, help="square matrix orders for a GEMM-only run")
-    parser.add_argument("--grid", action="store_true", help="round --gemm inputs to multiples of 2^-12")
+    parser.add_argument("--fp64", action="store_true", help="only measure binary64")
+    distribution = parser.add_mutually_exclusive_group()
+    parser.set_defaults(distribution="uniform")
+    distribution.add_argument("--grid", dest="distribution", action="store_const", const="grid",
+                              help="round --gemm inputs to multiples of 2^-12")
+    distribution.add_argument("--normal", dest="distribution", action="store_const", const="normal",
+                              help="use standard normal --gemm inputs")
+    distribution.add_argument("--positive", dest="distribution", action="store_const", const="positive",
+                              help="use uniform [0, 1) --gemm inputs")
     args = parser.parse_args()
-    if args.grid and not args.gemm:
-        parser.error("--grid requires --gemm")
+    if args.distribution != "uniform" and not args.gemm:
+        parser.error("non-default input distributions require --gemm")
     if args.gemm and (min(args.gemm) < 1 or len(set(args.gemm)) != len(args.gemm)):
         parser.error("matrix orders must be positive and distinct")
     if not 1 <= args.threads <= 32 or args.repeats < 1 or args.batch_ms <= 0:

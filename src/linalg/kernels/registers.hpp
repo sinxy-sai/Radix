@@ -33,6 +33,18 @@ struct Row {
         h1 = y;
     }
 
+    // Winograd's two cross differences are exact on the checked common grid.
+    // Keep the temporaries local to each vector to fit the AVX2 register file.
+    RADIX_KERNEL_INLINE void pair(V a0, V a1, V b00, V b01, V b10, V b11) noexcept {
+        const auto update = [](V& h, V& l, V x, V y) {
+            const V v = madd(x, y, h);
+            l = plus(l, madd(x, y, minus(h, v)));
+            h = v;
+        };
+        update(h0, l0, minus(a0, b10), minus(b00, a1));
+        update(h1, l1, minus(a0, b11), minus(b01, a1));
+    }
+
     RADIX_KERNEL_INLINE void end(const Block& p, std::size_t offset) const noexcept {
         if constexpr (!Compensate) {
             if (!p.first) {
@@ -49,6 +61,39 @@ struct Row {
         }
     }
 };
+
+// The first panel already contains the shared row and column
+// products. All depth boundaries are even except possibly the very last.
+void paired_kernel(const Block& p) noexcept {
+    constexpr std::size_t rows = lanes == 8 ? 2 : 1;
+    for (std::size_t j = 0; j < panel_cols; j += 2 * lanes) {
+        for (std::size_t i = 0; i < p.rows; i += rows) {
+            const auto offset = i * nc + j;
+            Row<true> r0;
+            [[maybe_unused]] Row<true> r1;
+            r0.begin(p, offset);
+            if constexpr (rows == 2) r1.begin(p, offset + nc);
+            const double* a = p.a + i * p.stride;
+            const auto stride = p.stride;
+            std::size_t k = 0;
+            for (; k + 1 < p.depth; k += 2) {
+                const double* b = p.b + k * panel_cols + j;
+                const V b00 = read(b), b01 = read(b + lanes);
+                const V b10 = read(b + panel_cols), b11 = read(b + panel_cols + lanes);
+                r0.pair(splat(a[k]), splat(a[k + 1]), b00, b01, b10, b11);
+                if constexpr (rows == 2)
+                    r1.pair(splat(a[stride + k]), splat(a[stride + k + 1]), b00, b01, b10, b11);
+            }
+            if (k < p.depth) {
+                const double* b = p.b + k * panel_cols + j;
+                r0.step(splat(a[k]), read(b), read(b + lanes));
+                if constexpr (rows == 2) r1.step(splat(a[stride + k]), read(b), read(b + lanes));
+            }
+            r0.end(p, offset);
+            if constexpr (rows == 2) r1.end(p, offset + nc);
+        }
+    }
+}
 
 template<bool Compensate>
 void panel_kernel(const Block& p) noexcept {
@@ -73,7 +118,9 @@ void panel_kernel(const Block& p) noexcept {
             const double* a = p.a + i * p.stride;
             const double* b = p.b + j;
             const auto stride = p.stride;
-            for (std::size_t k = 0; k < p.depth; ++k) {
+            // An equality exit keeps MSVC from unrolling the AVX2 loop
+            // beyond its register budget and spilling the accumulators.
+            for (std::size_t k = 0; k != p.depth; ++k) {
                 const V b0 = read(b + k * panel_cols), b1 = read(b + k * panel_cols + lanes);
                 r0.step(splat(a[k]), b0, b1);
                 r1.step(splat(a[k + stride]), b0, b1);

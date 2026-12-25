@@ -345,3 +345,59 @@ def test_binary32_grid_midpoints(k):
     b[-1] = 0.5
     z = la.matmul(a, b)
     assert not z.any() and np.signbit(z).all()
+
+
+@pytest.mark.parametrize("m,k,n,exponent", [
+    (96, 128, 96, -449), (99, 129, 103, 0), (133, 513, 129, 449),
+    (97, 1024, 127, 0), (105, 1025, 131, 0),
+])
+def test_paired_gemm(m, k, n, exponent):
+    # Every coefficient is an integer with at most 52 bits. Python integer
+    # products make an independent reference, including the final odd term.
+    rng = np.random.default_rng(117 + k)
+    x = rng.integers(-(2**52 - 1), 2**52, size=(m, k))
+    y = rng.integers(-(2**52 - 1), 2**52, size=(k, n))
+    x[-1, :] = 2**52 - 1
+    y[:, -1] = 2**52 - 1
+    x[0, :] = -x[-1]
+    y[:, 0] = -y[:, -1]
+    a = np.ldexp(x.astype(float), exponent - 52)
+    b = np.ldexp(y.astype(float), exponent - 52)
+    result = la.matmul(a, b)
+    for i in (0, 1, 31, 32, m - 2, m - 1):
+        for j in (0, 1, 15, 16, 63, 64, n - 2, n - 1):
+            total = sum(int(u) * int(v) for u, v in zip(x[i], y[:, j], strict=True))
+            assert result[i, j] == math.ldexp(float(total), 2 * exponent - 104)
+
+
+def test_paired_gemm_cancellation_and_late_rejection():
+    # A single low bit in the last panel must survive both the grid
+    # decision and the replay of a value close to a rounding boundary.
+    a = np.zeros((99, 515))
+    b = np.zeros((515, 131))
+    a[:, 0], b[0] = 0.5, 0.5
+    a[:, 1], b[1] = 2.**-27, 2.**-28
+    a[-1, -3], b[-3, -1] = 2.**-52, 2.**-52
+    a[-2, 1], b[1, -2] = 0., 0.
+    a[-2, -2], b[-2, -2] = -0.5, 0.5
+    up = np.nextafter(0.25, 1.)
+    for left, right in [(52, 52), (54, 52), (52, 54), (52, 52)]:
+        a[-1, -3], b[-3, -1] = 2.**-left, 2.**-right
+        c = la.matmul(a, b)
+        assert c[0, 0] == 0.25 and c[-1, -1] == up
+        assert c[-2, -2] == 0 and not np.signbit(c[-2, -2])
+
+
+@pytest.mark.parametrize("sign", [-1., 1.])
+def test_paired_gemm_full_precision_same_sign(sign):
+    rng = np.random.default_rng(116)
+    a = sign * rng.random((111, 323))
+    b = sign * rng.random((323, 107))
+    a[-1, -2], b[-2, -1] = sign * 2.**-53, sign * (1 - 2.**-53)
+    c = la.matmul(a, b)
+    for i in (0, 7, 32, 110):
+        for j in (0, 15, 16, 106):
+            x = np.ldexp(a[i], 53).astype(np.int64)
+            y = np.ldexp(b[:, j], 53).astype(np.int64)
+            total = sum(int(u) * int(v) for u, v in zip(x, y, strict=True))
+            assert c[i, j] == math.ldexp(float(total), -106)

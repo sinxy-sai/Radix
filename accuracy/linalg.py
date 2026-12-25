@@ -100,6 +100,23 @@ def verify(samples, seed, backend=False):
                         check("matvec", y[i], dot(row, columns[0]))
                         for j, col in enumerate(columns):
                             check("matmul", c[i, j], dot(row, col))
+            if backend and bits == 64:
+                # Exercise the shared row/column products, the final task
+                # splits and rejection of a single off-grid value. Sample
+                # boundary cells to keep the MPFR work linear in depth.
+                for k, kind in [(128, "signed"), (513, "positive"), (1025, "signed"),
+                                (1025, "reject"), (8192, "signed")]:
+                    a = rng.uniform(0 if kind == "positive" else -1, 1, (99, k))
+                    b = rng.uniform(0 if kind == "positive" else -1, 1, (k, 113))
+                    if kind == "reject":
+                        b[-2, -1] = 2.**-60
+                    c = linalg.matmul(a, b)
+                    cols = [0, 15, 16, 63, 64, 112]
+                    columns = [vector(b[:, j]) for j in cols]
+                    for i in (0, 31, 32, 98):
+                        row = vector(a[i])
+                        for j, col in zip(cols, columns, strict=True):
+                            check("matmul", c[i, j], dot(row, col))
         results.extend(rows.values())
     return dict(version=radix.__version__, mpfr=g.mpfr_version(), precision=4608,
                 seed=seed, samples=samples, backend=radix.core.backend, fma=radix.core.fma_enabled,

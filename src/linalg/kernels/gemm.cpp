@@ -1,6 +1,7 @@
 #include "dispatch.hpp"
 #include "registers.hpp"
 #include "guard.hpp"
+#include "pairs.hpp"
 #include "../parallel.hpp"
 #include "backend/dispatch.hpp"
 
@@ -23,8 +24,14 @@ constexpr std::size_t round_up(std::size_t n, std::size_t multiple) noexcept {
 // Convert a row or row fragment once, detecting NaNs before max can hide
 // them. All panel storage is private to this call and shared read-only
 // across the output tiles after the packing barrier.
+struct Range {
+    double lo{}, hi{};
+
+    double magnitude() const noexcept { return std::max(-lo, hi); }
+};
+
 struct Peak {
-    __m256d maximum{}, nan{};
+    __m256d minimum{}, maximum{}, nan{};
 
     template<Real T>
     void copy(double* dst, const T* src, std::size_t count) noexcept {
@@ -35,22 +42,34 @@ struct Peak {
             else x = _mm256_loadu_pd(src + i);
             _mm256_storeu_pd(dst + i, x);
             nan = _mm256_or_pd(nan, _mm256_cmp_pd(x, x, _CMP_UNORD_Q));
-            maximum = _mm256_max_pd(maximum, _mm256_andnot_pd(_mm256_set1_pd(-0.), x));
+            minimum = _mm256_min_pd(minimum, x);
+            maximum = _mm256_max_pd(maximum, x);
         }
         for (; i < count; ++i) {
             dst[i] = src[i];
             if (!std::isfinite(dst[i])) nan = _mm256_set1_pd(-1.);
-            maximum = _mm256_max_pd(maximum, _mm256_set1_pd(std::abs(dst[i])));
+            minimum = _mm256_min_pd(minimum, _mm256_set1_pd(dst[i]));
+            maximum = _mm256_max_pd(maximum, _mm256_set1_pd(dst[i]));
         }
     }
 
-    double value() const noexcept {
-        if (_mm256_movemask_pd(nan)) return std::numeric_limits<double>::infinity();
-        alignas(32) double temp[4];
-        _mm256_store_pd(temp, maximum);
-        return *std::max_element(temp, temp + 4);
+    Range range() const noexcept {
+        if (_mm256_movemask_pd(nan)) return {0, std::numeric_limits<double>::infinity()};
+        alignas(32) double lo[4], hi[4];
+        _mm256_store_pd(lo, minimum);
+        _mm256_store_pd(hi, maximum);
+        return {*std::min_element(lo, lo + 4), *std::max_element(hi, hi + 4)};
     }
 };
+
+Range bounds(const Range* begin, const Range* end) noexcept {
+    Range result{};
+    for (auto p = begin; p != end; ++p) {
+        result.lo = std::min(result.lo, p->lo);
+        result.hi = std::max(result.hi, p->hi);
+    }
+    return result;
+}
 
 template<Real T>
 Kernel choose_kernel() noexcept {
@@ -67,10 +86,37 @@ Kernel choose_kernel() noexcept {
 // addresses match a previous call. Only one modest scratch area is retained.
 struct Workspace {
     Buffer<double> data;
-    std::vector<double> peaks;
+    Buffer<double> factors;
+    std::vector<Range> peaks;
     void reserve(std::size_t count, std::size_t tasks) {
         if (data.size() < count) data = memory::detail::BufferAccess::output<double>(count);
         peaks.resize(tasks);
+    }
+};
+
+// Only the worker finishing the last ticket publishes the next phase.
+// No dependency on how many workers the OS actually started.
+struct Phase {
+    std::atomic<std::size_t> remaining;
+    std::atomic<bool> ready{false};
+
+    template<class Fn>
+    void complete(const Fn& publish) noexcept {
+        if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            publish();
+            ready.store(true, std::memory_order_release);
+            ready.notify_all();
+        }
+    }
+
+    void wait() const noexcept {
+        // The final panel often completes while the first few consumers
+        // are arriving. Bound the spin, then park if the owner is delayed.
+        for (int i = 0; i < 64; ++i) {
+            if (ready.load(std::memory_order_acquire)) return;
+            _mm_pause();
+        }
+        ready.wait(false, std::memory_order_acquire);
     }
 };
 
@@ -191,7 +237,7 @@ bool small_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
         rhs.copy(p, b.row(t).data(), n);
         std::fill(p + n, p + panel_cols, 0.);
     }
-    const double x = lhs.value(), y = rhs.value();
+    const double x = lhs.range().magnitude(), y = rhs.range().magnitude();
     if (x > 0x1p450 || y > 0x1p450 || x < 0x1p-450 || y < 0x1p-450) return false;
     const auto guard = Guard::make<T>(x * y, k);
     choose_kernel<T>()({left, right, high, low, 16, m, k, guard.bias, true});
@@ -204,15 +250,20 @@ template<Real T>
 void compute_tile(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
                   std::size_t row, std::size_t col, std::size_t rows, std::size_t cols,
                   const double* left, const double* right, std::size_t stride, Kernel kernel,
-                  Guard guard, bool exact_grid) {
+                  Guard guard, bool exact_grid, const PairFactors* factors,
+                  std::size_t factor_row, std::size_t factor_col) {
     alignas(64) double high[mc * nc], low[mc * nc];
     const auto k = a.cols();
     constexpr auto depth = std::same_as<T, float> ? single_depth : kc;
+    static_assert(kc % 2 == 0);
+    if constexpr (std::same_as<T, double>) {
+        if (factors) factors->seed(high, low, factor_row, factor_col, rows, cols);
+    }
     for (std::size_t start = 0; start < k; start += depth) {
         const auto n = std::min(depth, k - start);
         for (std::size_t j = 0; j < cols; j += panel_cols) {
             kernel({left + start, right + j * k + start * panel_cols, high + j, low + j,
-                    stride, rows, n, guard.bias, start == 0});
+                    stride, rows, n, guard.bias, start == 0 && !factors});
         }
     }
     for (std::size_t i = 0; i < rows; ++i) {
@@ -258,17 +309,20 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
                 std::fill(p + width, p + panel_cols, 0.);
             }
         }
-        peaks[index] = peak.value();
+        peaks[index] = peak.range();
     };
     enum class Mode { fallback, zero, product };
     Mode mode = Mode::fallback;
     Guard guard{};
     auto kernel = choose_kernel<T>();
     bool exact_grid = false;
+    PairFactors pairs{};
+    const PairFactors* active = nullptr;
+    const bool eligible = std::same_as<T, double> && PairFactors::eligible(m, n, k);
     const auto prepare = [&]() noexcept {
-        const auto mid = peaks.begin() + row_blocks;
-        const auto lhs = *std::max_element(peaks.begin(), mid);
-        const auto rhs = *std::max_element(mid, peaks.end());
+        const auto mid = peaks.data() + row_blocks;
+        const auto x = bounds(peaks.data(), mid), y = bounds(mid, peaks.data() + peaks.size());
+        const auto lhs = x.magnitude(), rhs = y.magnitude();
         if (!std::isfinite(lhs) || !std::isfinite(rhs)) return;
         if (lhs == 0 || rhs == 0) {
             mode = Mode::zero;
@@ -282,7 +336,38 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
                      on_grid(right, 1, padded_n * k, 0, rhs, bits - bits / 2);
         if (exact_grid) kernel = choose_kernel<float>();  // plain binary64 FMA
         guard = Guard::make<T>(lhs * rhs, k);
+        if (eligible && !exact_grid) {
+            const bool same_sign = (x.lo == 0 && y.lo == 0) || (x.hi == 0 && y.hi == 0);
+            pairs = PairFactors::make(scratch.factors.data(), padded_m + padded_n,
+                                      std::max(lhs, rhs), k, same_sign);
+            // Reject non-grid data early. Acceptance still requires a
+            // complete check of both inputs before the first output tile.
+            if (!pairs.accepts(left, 16) || !pairs.accepts(right, 16)) pairs = {};
+        }
         mode = Mode::product;
+    };
+    const auto factor = [&](std::size_t index) noexcept {
+        if (index < row_blocks) {
+            for (std::size_t i = index * 8; i < index * 8 + 8; ++i) {
+                const auto* p = left + i * stride;
+                if (!pairs.accepts(p, k)) return false;
+                pairs.row(i, p, k);
+            }
+        } else {
+            const auto j = (index - row_blocks) * panel_cols;
+            const auto* p = right + j * k;
+            if (!pairs.accepts(p, k * panel_cols)) return false;
+            pairs.panel(padded_m + j, p, k);
+        }
+        return true;
+    };
+    const auto use_pairs = [&]() noexcept {
+        active = &pairs;
+        guard = pairs.guard;
+        kernel = paired_kernel;
+#ifdef RADIX_HAS_AVX512
+        if (backend::avx512_enabled()) kernel = paired512;
+#endif
     };
     const auto height = m <= 64 ? 16u : mc;
     const auto width = n <= 64 ? panel_cols : nc;
@@ -292,46 +377,69 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
     const auto threads = m * n / std::max<std::size_t>(1, grain / k);
     const auto tiles = across * down;
     const auto participants = std::min({threads, tiles, thread_limit()});
-    // Split only the last wave of full-height tiles. Workers that finish
-    // early can help with the final rows instead of waiting for a large tile.
-    const auto split = participants > 1 && tiles >= 2 * participants && height == mc
+    // Keep full cache tiles in the bulk. As the queue drains, give a
+    // delayed worker fewer rows and, for long reductions, fewer panels.
+    const auto split = participants > 1 && height == mc && (tiles >= 2 * participants || eligible)
         ? tiles - participants : tiles;
-    const auto tasks = split + 4 * (tiles - split);
+    const auto tail_width = eligible && k >= 512 ? (k >= 1024 ? panel_cols : 2 * panel_cols) : width;
+    const auto groups = width / tail_width;
+    const auto tasks = split + 4 * groups * (tiles - split);
     const auto compute = [&](std::size_t ticket) {
-        const auto index = ticket < split ? ticket : split + (ticket - split) / 4;
-        const auto offset = ticket < split ? 0 : (ticket - split) % 4 * 8;
+        const auto tail = ticket < split ? 0 : ticket - split;
+        const auto index = ticket < split ? ticket : split + tail / (4 * groups);
+        const auto offset = tail % 4 * 8;
         // Reuse the wider B panels on long products. For shorter
         // reductions, keep the left rows hot and write contiguous tiles.
         const bool vertical = k >= (std::same_as<T, double> ? 512 : 768);
         const auto row = (vertical ? index % down : index / across) * height + offset;
         if (row >= m) return;
-        const auto col = (vertical ? index / down : index % across) * width;
+        const auto col = (vertical ? index / down : index % across) * width + tail / 4 % groups * tail_width;
+        if (col >= n) return;
         compute_tile(a, b, result, first_row + row, first_col + col,
-                     std::min(ticket < split ? height : 8, m - row), std::min(width, n - col),
-                     left + row * stride, right + col * k, stride, kernel, guard, exact_grid);
+                     std::min(ticket < split ? height : 8, m - row),
+                     std::min(ticket < split ? width : tail_width, n - col),
+                     left + row * stride, right + col * k, stride, kernel, guard, exact_grid,
+                     active, row, padded_m + col);
     };
     if (participants > 1 && (m + n) * k >= 65536) {
-        // One team for both phases. Ticket order guarantees that all
-        // packing tasks are already running or complete before any worker
-        // waits. The barrier counts panels, not requested OS threads.
-        std::atomic<std::size_t> remaining{peaks.size()};
-        std::atomic<bool> ready{false};
-        parallel_for(peaks.size() + tasks, participants, [&](std::size_t t) {
+        // Tickets are issued in dependency order. Combine the full grid
+        // check with computing the independent row and column corrections.
+        const auto jobs = eligible ? std::min(peaks.size(), 4 * participants) : 0;
+        Phase packed{peaks.size()}, factored{jobs};
+        std::atomic<bool> rejected{false};
+        parallel_for(peaks.size() + jobs + tasks, participants, [&](std::size_t t) {
             if (t < peaks.size()) {
                 pack(t);
-                if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                    prepare();
-                    ready.store(true, std::memory_order_release);
-                    ready.notify_all();
+                packed.complete(prepare);
+                return;
+            }
+            packed.wait();
+            if (mode != Mode::product) return;
+            t -= peaks.size();
+            if (t < jobs) {
+                if (!pairs.high) return;
+                for (auto i = t; i < peaks.size(); i += jobs) {
+                    if (!factor(i)) {
+                        rejected.store(true, std::memory_order_relaxed);
+                        break;
+                    }
                 }
+                factored.complete([&]() noexcept {
+                    if (!rejected.load(std::memory_order_relaxed)) use_pairs();
+                });
             } else {
-                ready.wait(false, std::memory_order_acquire);
-                if (mode == Mode::product) compute(t - peaks.size());
+                if (pairs.high) factored.wait();
+                compute(t - jobs);
             }
         });
     } else {
         for (std::size_t i = 0; i < peaks.size(); ++i) pack(i);
         prepare();
+        if (pairs.high) {
+            std::size_t i = 0;
+            while (i < peaks.size() && factor(i)) ++i;
+            if (i == peaks.size()) use_pairs();
+        }
         if (mode == Mode::product) parallel_for(tasks, participants, compute);
     }
     if (mode == Mode::zero) {
@@ -365,6 +473,11 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     try {
         scratch.reserve(round_up(rows, 8) * stride + round_up(cols, panel_cols) * k,
                         (rows + 7) / 8 + (cols + panel_cols - 1) / panel_cols);
+        if constexpr (std::same_as<T, double>) {
+            const auto count = 2 * (round_up(rows, 8) + round_up(cols, panel_cols));
+            if (PairFactors::eligible(rows, cols, k) && scratch.factors.size() < count)
+                scratch.factors = memory::detail::BufferAccess::output<double>(count);
+        }
     } catch (const std::bad_alloc&) {
         return false;
     }

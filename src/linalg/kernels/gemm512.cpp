@@ -6,6 +6,7 @@ namespace radix::linalg::detail::simd {
 
 void single512(const Block& p) noexcept { panel_kernel<false>(p); }
 void double512(const Block& p) noexcept { panel_kernel<true>(p); }
+void paired512(const Block& p) noexcept { paired_kernel(p); }
 
 template<Real T>
 void gemv512(MatrixView<T> a, VectorView<T> x, T* out, std::size_t first, std::size_t last, double peak) {
