@@ -8,6 +8,19 @@ import pytest
 from radix.arithmetic import BigInt, FixedPoint
 
 
+def test_integer_add_sub_crossing_inline_limit():
+    edge = 1 << 256
+    values = [0, 1, (1 << 64) - 1, 1 << 127, 1 << 192, edge - 1, edge, edge + 1]
+    values.extend([(1 << 320) - 1, 1 << 320, (1 << 320) + 1])
+    signed = values + [-v for v in values[1:]]
+    for a in signed:
+        for b in signed:
+            x, y = BigInt(a), BigInt(b)
+            total, diff = x + y, x - y
+            assert int(total) == a + b and int(diff) == a - b
+            assert total - y == diff + y == x and x - diff == y
+
+
 def test_integer_conversions():
     assert not BigInt() and str(BigInt("-000")) == "0"
     assert int(BigInt("+001234567890123456789")) == 1234567890123456789

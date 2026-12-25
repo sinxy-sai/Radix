@@ -289,8 +289,14 @@ void compute_tile(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
     alignas(64) double high[mc * nc], low[mc * nc];
     const auto k = a.cols();
     const bool exact_grid = output == Output::direct;
+    // Keep a 16 KiB slice of B hot across the row microkernels. A paired
+    // kernel resumes from both accumulators, with no change of summation
+    // order or additional correction at an even slice boundary.
+    constexpr std::size_t pair_depth = 16 * 1024 / (panel_cols * sizeof(double));
+    static_assert(pair_depth % 2 == 0);
     const auto depth = fixed.depth ? fixed.depth :
-        (std::same_as<T, float> ? single_depth : (exact_grid ? kc : guard.depth));
+        std::same_as<T, float> ? single_depth :
+        factors && k >= 1024 ? pair_depth : exact_grid ? kc : guard.depth;
     const bool merge = std::same_as<T, double> && !factors && !exact_grid && depth < k;
     const auto limit = fixed.depth ? round_up(k, 2) : k;
     const auto digit_scale = static_cast<double>(1 << (fixed.left_shift + fixed.right_shift));
@@ -756,7 +762,11 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
                        panel::unit_grid(b.row(0).data(), 8) && !on_grid(first, 1, 8, 0, 0.5, 49)) {
                 source = LeftMode::unit;
             }
-            if (source != LeftMode::pack && partition(std::min(m, extent), std::min(n, extent), source))
+            // Borrowed rows need no packed storage. Allow up to 192 KiB
+            // of row factors before repacking B for another row slab.
+            constexpr std::size_t factor_rows = 192 * 1024 / (3 * sizeof(double));
+            const auto height = std::min(m, std::max(extent, factor_rows));
+            if (source != LeftMode::pack && partition(height, std::min(n, extent), source))
                 return true;
         }
     }

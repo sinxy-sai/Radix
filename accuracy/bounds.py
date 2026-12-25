@@ -738,13 +738,80 @@ def scaled_exp_bound(table, backend):
     return error + max(radius*U, Q(1, 2**65)) + Q(1, 2**65), guard
 
 
+def float_rotation_bounds(src):
+    """Binary64 enclosures used to decide a scalar binary32 rounding."""
+    text = (src / "elementary/single.cpp").read_text(encoding="utf-8")
+    body = text.split("float rotate(float x)", 1)[1].split("const double z =", 1)[0]
+    inv, neg_low, high = words(body)
+    pi = enclose(g.const_pi)
+    require(distance([512/x for x in pi], inv) <= U*inv, "float rotation index")
+    step = HALF + 2**21*U
+    nmax = 4096*inv + step
+    require(nmax < 2**20 and high.numerator.bit_length() <= 33, "exact angle product")
+    split = distance([x/512 for x in pi], high-neg_low)
+    first = pi[1]*step/512 + nmax*(abs(neg_low)+split)
+    error = nmax*split + gamma(2)*(first + nmax*abs(neg_low))
+    r = Q(31, 10000)
+    require(pi[1]*step/512 + error < r, "float rotation radius")
+    # rotation_table checks the high parts to within 2u + 2u^2.
+    # Account for the table, coefficients, evaluation and both endpoints.
+    rotation = error + r**5/factorial(5) + 2*gamma(24)
+    # P(t) = t + t^3/3 + 2t^5/15. Multiplying by the degree-four
+    # cosine cancels the sine series through degree five. The remaining
+    # terms, including both Taylor tails, cost less than 2*r^7.
+    part = 2*error + 2*r**7/(1-r*r/2) + 2*gamma(28)
+    require(part*2**20 < HALF, "float tangent denominator")
+    # With |q| >= 2^-20 the exact denominator is at least |q|/2.
+    # Factor out (1+|p/q|)/|q| as in the kernel, allowing for division.
+    tangent = 2*part + 2*gamma(12)
+    return {"float_rotation": (rotation, constant(text, "float_rotation_guard")),
+            "float_tangent": (tangent, constant(text, "float_tangent_guard"))}
+
+
+def direct_atan_bounds(src):
+    """Bound atan(h+t) via the power series for Im log(1+i*(h+t))."""
+    table = (src / "elementary/kernels/inverse_table.hpp").read_text(encoding="utf-8")
+    cells = words(table.split("direct_cells[] {", 1)[1].split("};", 1)[0])
+    require(len(cells) == 256*13, "direct atan table")
+    radius = Q(16, 1000)
+    for i in range(256):
+        level, cell = divmod(i, 64)
+        h, value, low, slope, tail, *coeff = cells[13*i:13*i+13]
+        require(h == ((1 + Q(2*cell+1, 128))*2**level - 1 if i else 0), f"direct atan center {i}")
+        truth = enclose(lambda: g.atan(g.mpfr(h)))
+        require(abs(low) <= 2*U and distance(truth, value+low) <= 4*U**2, f"direct atan split {i}")
+        d = 1/(1+h*h)
+        require(abs(tail) <= U and abs(slope+tail-d) <= 2*U**2, f"direct atan slope {i}")
+        # Include the rounding of 1+|x| at the edges of a binade.
+        t = Q(2**level, 128 if i else 64) + Q(1, 2**48)
+        require(t*t*d < radius**2, f"direct atan radius {i}")
+        if i:
+            require(2*t <= h and 2*t*slope < value*(1-4*U), f"direct atan dominance {i}")
+        c = [Q(0), d]
+        for k, actual in enumerate(coeff):
+            expected = -((2*k+2)*h*c[-1]+k*c[-2])*d/(k+2)
+            require(abs(actual-expected) <= U*abs(expected), f"direct atan coefficient {i},{k}")
+            c.append(expected)
+
+    # Each Taylor term of degree j is bounded by radius**j/j.
+    # The linear part has its own FMA residual; all non-linear terms
+    # include coefficient quantization, Estrin evaluation and endpoints.
+    double = radius**10/(10*(1-radius)) + gamma(24)*radius**2/(2*(1-radius)) + 300*U**2
+    single = radius**6/(6*(1-radius)) + gamma(20)*2
+    native = (src / "elementary/native.cpp").read_text(encoding="utf-8")
+    short = (src / "elementary/single.cpp").read_text(encoding="utf-8")
+    return {"direct_atan": (double, constant(native, "direct_atan_guard")),
+            "float_atan": (single, constant(short, "float_atan_guard"))}
+
+
 def scalar_bounds(src=SRC):
     """Check the independent scalar FMA grids and all three log bases."""
     backend = src / "elementary/kernels"
     table = (backend / "scalar_tables.hpp").read_text(encoding="utf-8")
     kernel = (src / "elementary/scalar_fma.hpp").read_text(encoding="utf-8")
     shared = (backend / "fused_tables.hpp").read_text(encoding="utf-8")
-    checks = {"scaled_exp": scaled_exp_bound(table, backend)}
+    checks = {"scaled_exp": scaled_exp_bound(table, backend),
+              **direct_atan_bounds(src), **float_rotation_bounds(src)}
     inverse = array(table, "inverse")
     radius = Q(12, 10000)
     # exp2 shares the already checked exp table. The dyadic reduction

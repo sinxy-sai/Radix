@@ -52,6 +52,27 @@ bool edge_acos(__m128d x, __m128d a, __m128d& result) noexcept {
 }
 }  // namespace
 
+// Direct atan avoids the reciprocal reduction for |x| below 15.
+// Bin widths double with 1+|x|, bounding the Taylor radius relative
+// to the distance to the singularities at +/-i. See accuracy/bounds.py.
+inline constexpr double direct_atan_guard = 0x1p-60;
+
+double direct_atan(double x) noexcept {
+    const auto a = std::abs(x);
+    const auto index = (std::bit_cast<std::uint64_t>(1. + a) >> 46) - (1023u << 6);
+    if (index >= 256) return arctangent<Ops>(x);
+    const auto& cell = backend::tables::direct_cells[index];
+    const double t = a - cell.center, z = t * t;
+    const auto p = math::add_product<Ops>(cell.value.hi, cell.slope.hi, t);
+    const double extra = Ops::madd(cell.slope.lo, t, cell.value.lo);
+    const double tail = Ops::polynomial8(t, z, cell.tail);
+    const double rest = Ops::madd(z, tail, extra + p.lo);
+    const double lower = p.hi + (rest - direct_atan_guard);
+    const double upper = p.hi + (rest + direct_atan_guard);
+    if (lower == upper) return copy_sign(lower, x);
+    return arctangent<Ops>(x);
+}
+
 template<bool Cos>
 double short_inverse(double x) noexcept {
     const double a = std::abs(x);
@@ -144,6 +165,7 @@ double native_log10(double x) noexcept { return logarithm<backend::Op::log10, Op
 constinit const Functions native = [] {
     auto table = kernels<Ops>(native_exp, native_log, native_log10);
 #ifdef RADIX_HAS_FMA
+    table.atan = direct_atan;
     table.asin = short_inverse<false>;
     table.acos = short_inverse<true>;
 #endif

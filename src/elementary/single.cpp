@@ -78,6 +78,9 @@ inline float logarithm(float x, double arg, double factor) noexcept {
     return checked(log_positive(arg) * factor, 0x1p-40, retry);
 }
 
+constexpr double float_rotation_guard = 0x1p-43;
+constexpr double float_tangent_guard = 0x1p-42;
+
 template<bool Cos, bool Tan>
 float rotate(float x) noexcept {
     const auto retry = [=] { return Cos ? functions().cos(x) : Tan ? functions().tan(x) : functions().sin(x); };
@@ -90,41 +93,45 @@ float rotate(float x) noexcept {
     // At most 20 bits in n. The high pi/512 product is exact.
     const double t = fma_step(n, -0x1.0b4611a626331p-42, a - n * 0x1.921fb544p-8);
     const double z = t * t;
-    const double s = t * fma_step(z, fma_step(z, 1./120, -1./6), 1.);
-    const double c = fma_step(z, fma_step(z, 1./24, -.5), 1.);
-    const double p = fma_step(cell.cosine.hi, s, cell.sine.hi * c);
+    const double s = cell.sine.hi, c = cell.cosine.hi;
     if constexpr (Tan) {
-        const double q = fma_step(-cell.sine.hi, s, cell.cosine.hi * c);
+        // Divide both rotation components by cos(t). The same small
+        // tangent supplies numerator and denominator, including at poles.
+        const double r = fma_step(t * z, fma_step(z, 2./15, 1./3), t);
+        const double p = fma_step(c, r, s), q = fma_step(-s, r, c);
         if (std::abs(q) < 0x1p-20) return static_cast<float>(retry());
         const double inv = 1. / q;
         const double v = toggle_sign(p * inv, x, 0);
-        return checked(v, (1. + std::abs(v)) * (0x1p-42 * std::abs(inv)), retry);
+        return checked(v, (1. + std::abs(v)) * (float_tangent_guard * std::abs(inv)), retry);
     }
-    return checked(toggle_sign(p, Cos ? 0. : x, phase >> 9), 0x1p-43, retry);
+    // Degree four in t, with |t| <= pi/1024. The omitted fifth
+    // order term is below 2.3e-15 even for a unit slope.
+    const double tail = fma_step(t * (-1./6), c, s * fma_step(z, 1./24, -.5));
+    const double p = fma_step(z, tail, fma_step(c, t, s));
+    return checked(toggle_sign(p, Cos ? 0. : x, phase >> 9), float_rotation_guard, retry);
 }
 
 // The first cell starts at zero. Subsequent asin cells halve their
 // widths as the singularity approaches. Use the first five terms of
 // the existing degree-nine expansion and recheck uncertain endpoints.
-template<bool Asin>
-inline double arc(double x) noexcept {
-    const auto index = Asin ? (0x3ff0000000000000ULL - std::bit_cast<std::uint64_t>(1. - x)) >> 46
-                            : static_cast<unsigned>(x * 128);
-    const auto& cell = (Asin ? tables::asin_cells : tables::atan_cells)[index];
+inline double arc(double x, const tables::InverseCell& cell, double base) noexcept {
     const double t = x - cell.center;
     const double z = t * t;
     const auto* c = cell.tail;
     const double p = fma_step(z, fma_step(t, c[3], c[2]), fma_step(t, c[1], c[0]));
-    return fma_step(z, p, fma_step(t, cell.slope.hi, cell.value.hi));
+    return fma_step(z, p, fma_step(t, cell.slope.hi, base));
 }
 
+constexpr double float_atan_guard = 0x1p-38;
 constexpr double pi = 0x1.921fb54442d18p+1;
 template<bool Cos>
 inline float inverse(float x) noexcept {
     const double a = std::abs(double(x));
     const auto retry = [=] { return Cos ? functions().acos(x) : functions().asin(x); };
     if (!(a <= 0x1.f8p-1)) return static_cast<float>(retry());
-    const double v = copy_sign(arc<true>(a), x);
+    const auto index = (0x3ff0000000000000ULL - std::bit_cast<std::uint64_t>(1. - a)) >> 46;
+    const auto& cell = tables::asin_cells[index];
+    const double v = copy_sign(arc(a, cell, cell.value.hi), x);
     return checked(Cos ? pi / 2 - v : v, 0x1p-38, retry);
 }
 }  // namespace
@@ -163,18 +170,23 @@ float acos(float x) noexcept { return inverse<true>(x); }
 
 float atan(float x) noexcept {
     const auto a = std::abs(double(x));
-    if (!(a > 0 && std::isfinite(a))) return static_cast<float>(functions().atan(x));
-    const double v = arc<false>(std::min(a, 1. / a));
-    return checked(copy_sign(a > 1 ? pi / 2 - v : v, x), 0x1p-38, [=] { return functions().atan(x); });
+    const auto index = (std::bit_cast<std::uint64_t>(1. + a) >> 46) - (1023u << 6);
+    if (index >= 256) return static_cast<float>(functions().atan(x));
+    const auto& cell = tables::direct_cells[index];
+    const double v = arc(a, cell, cell.value.hi);
+    return checked(copy_sign(v, x), float_atan_guard, [=] { return functions().atan(x); });
 }
 
 float atan2(float y, float x) noexcept {
     const double a = std::abs(double(y)), b = std::abs(double(x));
     const auto retry = [=] { return functions().atan2(y, x); };
     if (a == 0 || b == 0 || !std::isfinite(a + b)) return static_cast<float>(retry());
-    const double t = arc<false>(std::min(a, b) / std::max(a, b));
-    const double u = a > b ? pi / 2 - t : t;
-    return checked(copy_sign(x < 0 ? pi - u : u, y), 0x1p-38, retry);
+    const double ratio = std::min(a, b) / std::max(a, b);
+    const auto index = static_cast<unsigned>(ratio * 128);
+    const auto phase = static_cast<unsigned>(a > b) + 2 * static_cast<unsigned>(x < 0);
+    const auto base = tables::atan_values[4 * index + phase].hi;
+    const auto t = arc(ratio, tables::atan_cells[index], base);
+    return checked(copy_sign(t, y), 0x1p-38, retry);
 }
 
 }  // namespace radix::elementary::detail::single

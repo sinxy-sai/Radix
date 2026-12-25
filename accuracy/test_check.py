@@ -279,6 +279,15 @@ def test_large_angle_exponents():
             assert same(fn(arg), target) and same(result, target), (name, arg)
 
 
+def test_float_atan_cells():
+    grid = [(1 + i/64)*2.**k - 1 for k in range(4) for i in range(65)]
+    x = neighbors(grid, np.float32)
+    args = np.concatenate([x, -x])
+    for arg, value in zip(args, elementary.atan(args), strict=True):
+        target, _ = certified("atan", [float(arg)], 32)
+        assert same(value, target), arg
+
+
 def test_inverse_seams():
     # 1-x loses a bit near zero. Sample all binade transitions of that
     # index, the switch to half angles and the corresponding reciprocals.

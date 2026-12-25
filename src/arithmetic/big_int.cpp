@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstring>
 #include <stdexcept>
+#include <vector>
 
 #if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
@@ -17,8 +18,39 @@ namespace radix::arithmetic {
 
 using Wide = std::uint64_t;
 
+detail::Magnitude::Heap detail::Magnitude::allocate(std::size_t n) {
+    constexpr auto small = memory::alignment / sizeof(Word);
+    if (n <= small) return {static_cast<Word*>(memory::detail::acquire_small()), small};
+    return {static_cast<Word*>(memory::detail::allocate_bytes(memory::checked_product(n, sizeof(Word)))), n};
+}
+
+void detail::Magnitude::release(Heap block) noexcept {
+    if (block.capacity == memory::alignment / sizeof(Word)) memory::detail::release_small(block.words);
+    else memory::detail::release_bytes(block.words, block.capacity * sizeof(Word));
+}
+
+void detail::Magnitude::resize_heap(std::size_t n) {
+    // Grow before releasing any storage. Returning to inline storage on
+    // shrink cannot allocate, including during normalization.
+    if (n <= limit) {
+        const auto old = storage_.heap;
+        storage_.local = Short{};
+        std::copy_n(old.words, n, storage_.local.words);
+        release(old);
+    } else {
+        if (local() || n > storage_.heap.capacity) {
+            const auto next = allocate(std::max(n, size_ + size_ / 2));
+            std::copy_n(data(), size_, next.words);
+            if (!local()) release(storage_.heap);
+            storage_.heap = next;
+        }
+        if (n > size_) std::fill(storage_.heap.words + size_, storage_.heap.words + n, 0);
+    }
+    size_ = n;
+}
+
 void BigInt::normalize() noexcept {
-    while (!words_.empty() && !words_.back()) words_.pop_back();
+    words_.normalize();
     if (is_zero()) negative_ = false;
 }
 
@@ -253,27 +285,62 @@ void divide_pairs(Digit* u, std::size_t m, const Digit* v, std::size_t n, Digit*
 #endif
 }  // namespace
 
-BigInt BigInt::combine(const BigInt& a, const BigInt& b, bool subtract) {
+BigInt::BigInt(const BigInt& a, const BigInt& b, bool subtract) {
     const bool difference = (a.negative_ != b.negative_) != subtract;
+#if defined(_M_X64) || defined(__x86_64__)
+    if (a.words_.size() <= 8 && b.words_.size() <= 8) {
+        // Four fixed-width pairs. A final borrow encodes a negative
+        // difference modulo 2^256, so no magnitude scan is needed.
+        static_assert(detail::Magnitude::limit > 8);
+        auto* dst = words_.data();
+        const auto* x = a.words_.data();
+        const auto* y = b.words_.data();
+        unsigned char carry = 0;
+        const auto step = [&](auto subtracting, std::size_t i) {
+            Pair z;
+            if constexpr (decltype(subtracting)::value)
+                carry = _subborrow_u64(carry, read_pair(x + i), read_pair(y + i), &z);
+            else carry = _addcarry_u64(carry, read_pair(x + i), read_pair(y + i), &z);
+            write_pair(dst + i, z);
+        };
+        const auto run = [&](auto op) {
+            step(op, 0);
+            step(op, 2);
+            step(op, 4);
+            step(op, 6);
+        };
+        if (difference) {
+            run(std::true_type{});
+            if (carry) {
+                constexpr Word zero[8]{};
+                combine_words<true>(dst, zero, 8, dst, 8);
+            }
+        } else {
+            run(std::false_type{});
+            dst[8] = carry;
+        }
+        negative_ = a.negative_ != (difference && carry);
+        words_.resize(8 + dst[8]);
+        if (!dst[7] && !dst[8]) normalize();
+        return;
+    }
+#endif
     const bool reverse = difference ? a.compare_magnitude(b) < 0 : a.words_.size() < b.words_.size();
     const auto& large = reverse ? b : a;
     const auto& small = reverse ? a : b;
-    BigInt result(large);
-    if (reverse && subtract) result.negative_ = !result.negative_;
-    auto* dst = result.words_.data();
+    words_.prepare_result(large.words_.size());
+    negative_ = large.negative_;
+    if (reverse && subtract) negative_ = !negative_;
+    auto* dst = words_.data();
     const auto* src = small.words_.data();
-    const auto n = result.words_.size(), m = small.words_.size();
+    const auto n = words_.size(), m = small.words_.size();
     if (difference) {
-        combine_words<true>(dst, dst, n, src, m);
-        result.normalize();
-    } else if (combine_words<false>(dst, dst, n, src, m)) {
-        result.words_.push_back(1);
+        combine_words<true>(dst, large.words_.data(), n, src, m);
+        normalize();
+    } else if (combine_words<false>(dst, large.words_.data(), n, src, m)) {
+        words_.push_back(1);
     }
-    return result;
 }
-
-BigInt operator+(const BigInt& a, const BigInt& b) { return BigInt::combine(a, b, false); }
-BigInt operator-(const BigInt& a, const BigInt& b) { return BigInt::combine(a, b, true); }
 
 BigInt operator*(const BigInt& a, const BigInt& b) {
     if (a.is_zero() || b.is_zero()) return {};

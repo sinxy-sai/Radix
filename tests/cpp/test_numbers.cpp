@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #include <limits>
+#include <string>
+#include <utility>
 
 using radix::arithmetic::BigInt;
 using radix::arithmetic::FixedPoint;
@@ -18,6 +20,17 @@ int main() {
     check((-a) / b == -4294967295LL && (-a) % b == -1, "truncated negative divmod");
     check(a / (-b) == -4294967295LL && a % (-b) == 1, "negative divisor");
     check(BigInt::from_bytes(a.magnitude_bytes(), true) == -a, "byte conversion");
+    const BigInt full = BigInt::from_bytes(std::string(32, '\xff'));
+    const BigInt local_max = BigInt::from_bytes(std::string(40, '\xff'));
+    auto wide = -(local_max + 1);
+    const auto backup = wide;
+    BigInt moved = std::move(wide);
+    check(wide == 0 && !wide.negative() && moved == backup, "move heap magnitude");
+    wide = -moved - 1;
+    check(wide == local_max && wide.magnitude_bytes().size() == 40, "return to inline magnitude");
+    moved = std::move(wide);
+    check(wide == 0 && moved + backup == -1 && moved - local_max == 0, "move inline magnitude");
+    check((full + 1).bit_length() == 257 && -full - 1 == -(full + 1), "carry past 256 bits");
     check((-a).to_string() == "-18446744073709551616", "decimal output");
     check(-a < -b && a > b && -b < 0, "ordering");
     expect_error<radix::DivisionByZero>([&] { (void)(a / zero); }, "division by zero");

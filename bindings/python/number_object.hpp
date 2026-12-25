@@ -33,19 +33,22 @@ struct Number {
         return obj;
     }
 
-    // For exact-type arithmetic, construct the prvalue in its final
-    // storage. Register the object only after its C++ value exists.
+    // Allocate and initialize the exact type in a single CPython call.
+    // The prvalue is constructed directly in the result's storage.
     template<class Factory>
     static PyObject* make_result(Factory fn) {
-        auto* obj = static_cast<Number*>(PyObject_Malloc(sizeof(Number)));
-        if (!obj) return PyErr_NoMemory();
+        static_assert(std::is_nothrow_default_constructible_v<T>);
+        auto* obj = PyObject_New(Number, &type);
+        if (!obj) return nullptr;
         try {
             ::new (static_cast<void*>(&obj->value)) T(fn());
         } catch (...) {
-            PyObject_Free(obj);
+            // tp_dealloc expects a live value, even on allocation failure.
+            std::construct_at(&obj->value);
+            Py_DECREF(obj);
             throw;
         }
-        return PyObject_Init(reinterpret_cast<PyObject*>(obj), &type);
+        return reinterpret_cast<PyObject*>(obj);
     }
 
     static void destroy(PyObject* obj) noexcept {

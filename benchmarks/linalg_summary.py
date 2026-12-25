@@ -20,7 +20,8 @@ def summarize(paths):
         if distribution is not None and inputs != distribution:
             raise ValueError(f"mixed input distributions in {path}")
         distribution = inputs
-        pair = data.get("baseline", "dev1"), data.get("candidate", "dev2"), data.get("older")
+        pair = (data.get("baseline", "dev1"), data.get("candidate", "dev2"),
+                data.get("older"), data.get("prior"))
         if versions and pair != versions:
             raise ValueError(f"mixed baselines in {path}")
         versions = pair
@@ -50,15 +51,17 @@ def summarize(paths):
         cases = seen
     if len({frozenset(v) for v in seeds.values()}) != 1:
         raise ValueError("each thread limit must use the same seeds")
-    baseline_name, candidate_name, older_name = versions
+    baseline_name, candidate_name, older_name, prior_name = versions
     previous_python = baseline_name + '_python'
     pairs = ((baseline_name, candidate_name), ("numpy", "python"), (previous_python, "python"),
              ("openblas", candidate_name), ("mkl", candidate_name))
+    if prior_name:
+        pairs += ((prior_name, candidate_name),)
     if older_name:
         pairs += ((older_name, candidate_name),)
     for (threads, bits, op, n), runs in groups.items():
         record = dict(threads=threads, bits=bits, op=op, n=n, seeds=len(runs), inputs=distribution)
-        for name in (baseline_name, candidate_name, older_name, previous_python,
+        for name in (baseline_name, candidate_name, prior_name, older_name, previous_python,
                      "python", "numpy", "openblas", "mkl"):
             if name in runs[0]:
                 record[name + "_us"] = median(r[name] for r in runs) / 1000
