@@ -14,10 +14,22 @@ ShapeError = _native.ShapeError
 SizeOverflowError = _native.SizeOverflowError
 alignment: int = _native.alignment
 backend: str = _native.backend
+cpu_profile: str = _native.cpu_profile
 fma_enabled: bool = _native.fma_enabled
 
 __all__ = ["ShapeError", "SizeOverflowError", "alignment", "backend", "fma_enabled", "FloatInfo", "Constants",
-           "finfo", "constants", "zeros"]
+           "finfo", "constants", "zeros", "cpu_profile", "kernel_for"]
+
+
+def kernel_for(name: str, dtype: DTypeLike, size: SupportsIndex, *, broadcast: bool = False) -> str:
+    """Planned kernel for disjoint contiguous arrays, before tail and exceptional lane repairs."""
+    dt = np.dtype(dtype)
+    if dt not in (np.dtype(np.float32), np.dtype(np.float64)):
+        raise TypeError("kernel_for requires float32 or float64")
+    count = operator.index(size)
+    if count < 0:
+        raise ValueError("negative array length")
+    return _native.kernel_for(name, dt.itemsize * 8, count, broadcast)
 
 
 class FloatInfo(NamedTuple):

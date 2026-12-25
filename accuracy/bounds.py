@@ -967,6 +967,42 @@ def scalar_bounds(src=SRC):
     return checks
 
 
+def float_small_bounds(src=SRC):
+    """Bound the correction before the final binary32 FMA, in units of x, x² or x³."""
+    text = (src / "elementary/single_small.hpp").read_text(encoding="utf-8")
+    u = Q(1, 2**24)
+    r = constant(text, "log_radius")
+    z = constant(text, "odd_radius")**2
+    require(0 < r <= Q(1, 1024) and 0 < z <= Q(1, 1024), "single series domains")
+    tiny = constant(text, "linear_limit")
+    identity = constant(text, "odd_limit")
+    require(Q(1, 2**32) <= tiny < u and Q(1, 2**24) <= identity, "normal corrections")
+    require(tiny/(2*(1-tiny)) < u/2 and identity**2 < u/2, "round to input")
+    for base, scale in zip((2, 10), words(text.split("constexpr double scale = ")[1].split(";", 1)[0]),
+                           strict=True):
+        actual = enclose(lambda: 1/g.log(g.mpfr(base)))
+        require(distance(actual, scale) <= U*Q(3, 2) and abs(scale) < Q(3, 2), "linear scale")
+
+    # Split residual, its conversion, two operations on the correction and
+    # endpoint addition. Allow four roundings for the guard itself.
+    split = Q(3, 2) * (U + 5*u*u/(1-5*u))
+    guard = constant(text, "correction_guard")*(1-4*u)
+    # Log and expm1 tail from x^5. Bound the polynomial absolute sum by
+    # 3/2 * sum(r^i/(i+2)). Include coefficient conversion and endpoint.
+    even = Q(3, 2) * (r**3/5 + 9*u/(2*(1-9*u)))/(1-r)
+    # sin/atan are alternating. The asin tail starts at 5/112.
+    # For tan, bound sin(x) - P5(x)*cos(x) through separate remainders,
+    # then divide by cos(x) >= 1-z/2.
+    tan = (Q(1, 5040) + Q(1, 720) + Q(1, 72) + Q(1, 15))/(1-z/2)
+    tail = max(Q(1, 7), Q(5, 112)/(1-z), tan)
+    odd = tail*z*z + (Q(1, 3) + z/5)*9*u/(1-9*u)
+    checks = {"small_split": (split, constant(text, "split_guard")*(1-4*u)),
+              "small_series": (even, guard), "small_odd": (odd, guard)}
+    for name, (error, budget) in checks.items():
+        require(error < budget, name)
+    return checks
+
+
 def wide_constants(src=SRC):
     source = (src / "elementary/wide.cpp").read_text(encoding="utf-8")
     for name, fn in (("pi_half", lambda: g.const_pi()/2), ("log2_value", lambda: g.log(g.mpfr(2))),
@@ -1002,5 +1038,5 @@ if __name__ == "__main__":
         print(f"{name:12} pre-rounding error / (u*|hi|) <= {upper(error)} < {margin}")
     for name, (error, margin) in power_bounds().items():
         print(f"{name:12} pre-rounding error / (u*|hi|) <= {upper(error)} < {margin}")
-    for name, (error, guard) in {**fused_bounds(), **scalar_bounds()}.items():
+    for name, (error, guard) in {**fused_bounds(), **scalar_bounds(), **float_small_bounds()}.items():
         print(f"{name:12} endpoint budget / guard <= {upper(error/guard)} < 1")

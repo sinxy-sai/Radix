@@ -131,4 +131,37 @@ void binary(py::module_ m, const char* name, double (*scalar)(double, double)) {
     }, py::name(name), py::arg("x"), py::arg("y"), py::arg("normalize") = py::none()));
 }
 
+// Inputs have been normalized by _arrays.py. Validate the original output
+// object without a pybind11 conversion that could silently write to a copy.
+template<class T, class Fn, class... Inputs>
+py::object into(Fn fn, py::handle out, Inputs... inputs) {
+    if (!ready<T>(out) || !(ready<T>(inputs) && ...))
+        throw py::type_error("expected aligned contiguous arrays with matching real dtype");
+    auto result = py::reinterpret_borrow<Array<T>>(out);
+    if (!result.writeable()) throw py::value_error("output is read-only");
+    const Array<T> arrays[]{py::reinterpret_borrow<Array<T>>(inputs)...};
+    const auto* shape = &arrays[sizeof...(inputs) - 1];
+    for (const auto& a : arrays) if (a.size() != 1) shape = &a;
+    if (result.ndim() != shape->ndim() ||
+        (shape->ndim() && !std::equal(shape->shape(), shape->shape() + shape->ndim(), result.shape())))
+        throw radix::ShapeError("incorrect elementwise output dimensions");
+    std::span<T> dst(result.mutable_data(), static_cast<std::size_t>(result.size()));
+    compute(fn, values(py::reinterpret_borrow<Array<T>>(inputs))..., dst);
+    return result;
+}
+
+template<auto F32, auto F64>
+void unary_into(py::module_ m, const char* name) {
+    m.def(name, [](py::handle a, py::handle out) {
+        return ready<float>(a) ? into<float>(F32, out, a) : into<double>(F64, out, a);
+    });
+}
+
+template<auto F32, auto F64>
+void binary_into(py::module_ m, const char* name) {
+    m.def(name, [](py::handle a, py::handle b, py::handle out) {
+        return ready<float>(a) ? into<float>(F32, out, a, b) : into<double>(F64, out, a, b);
+    });
+}
+
 }  // namespace binding

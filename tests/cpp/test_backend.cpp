@@ -2,6 +2,7 @@
 #include "elementary/kernels/dispatch.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <string_view>
@@ -27,6 +28,9 @@ void check_log_repair() {
         check(count == 4, "log vector length");
         for (int i = 0; i < 4; ++i)
             check(same(result[i], i == lane ? marker(input[i]) : el::log(input[i])), "log lane repair");
+        el::log_into<T>(input, result);
+        for (int i = 0; i < 4; ++i)
+            check(same(result[i], el::log(input[i])), "log pole and neighbors");
     }
 }
 
@@ -149,6 +153,39 @@ void run() {
     }
 }
 
+template<radix::Real T>
+void check_buffers() {
+    namespace be = radix::backend;
+    constexpr auto bits = sizeof(T) * 8;
+    check(be::operation("log") == be::Op::log && be::operation("?") == be::Op::none, "registry names");
+    check(be::select(be::Op::exp, bits, 1) == be::Kernel::scalar, "scalar length");
+    check(be::select(be::Op::add, bits, 4096, true) != be::Kernel::avx512, "broadcast path");
+    if (be::fma_enabled())
+        check(be::select(be::Op::log, bits, 4) == be::Kernel::short_fma, "short selection");
+    else check(be::select(be::Op::fmod, bits, 4096) == be::Kernel::scalar, "remainder guard");
+
+    for (unsigned n = 0; n < 81; ++n) {
+        radix::Buffer<T> a(n), b(n), dst(n);
+        const T eps = std::numeric_limits<T>::epsilon(), minus_one = -1;
+        std::fill_n(a.data(), n, T{1} + eps);
+        std::fill_n(b.data(), n, T{1} - eps);
+        const radix::VectorView<T> c(&minus_one, 1);
+        ar::multiply_add_into<T>(a, b, c, dst.span());
+        for (auto x : dst.span()) check(same(x, T{0}), "two roundings including tail");
+        for (unsigned j = 0; j < n; ++j) a[j] = j % 5 ? T(j)/T{32} : -T{0};
+        const auto ordinary = el::log<T>(a);
+        el::log_into<T>(a, dst.span());
+        el::log_into<T>(a, a.span());
+        for (unsigned j = 0; j < n; ++j)
+            check(same(ordinary[j], dst[j]) && same(ordinary[j], a[j]), "preallocated log and alias");
+    }
+    T v[] = {1, 2, 3, 4};
+    bool caught = false;
+    try { ar::add_into<T>({v, 3}, {v + 1, 3}, {v + 1, 3}); }
+    catch (const radix::ShapeError&) { caught = true; }
+    check(caught && v[1] == 2 && v[3] == 4, "partial overlap before writes");
+}
+
 int main(int argc, char** argv) {
     // Select the implementation from an array call alone, without a scalar warm-up.
     const float pair[]{1.f, 2.f};
@@ -157,7 +194,7 @@ int main(int argc, char** argv) {
     const std::string_view backend = radix::backend::name();
     const bool fused = radix::backend::fma_enabled();
     std::cout << backend << " fma=" << fused << '\n';
-    check(!fused || backend == "avx2", "FMA requires AVX2 dispatch");
+    check(!fused || backend == "avx2" || backend == "avx512", "FMA requires AVX2 dispatch");
     if (fused) {
         check(&el::detail::functions() == &el::detail::native, "short log selects native table");
         check_log_repair<float>();
@@ -169,6 +206,8 @@ int main(int argc, char** argv) {
         else if (requested == "fma") check(fused, "enabled FMA");
         else check(backend == requested, "requested backend");
     }
+    check_buffers<float>();
+    check_buffers<double>();
     run<float>();
     run<double>();
 }

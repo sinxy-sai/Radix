@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from radix import arithmetic, elementary
-from accuracy.bounds import (check_margins, fused_bounds, log_bounds, log_cells, power_bounds,
+from accuracy.bounds import (check_margins, float_small_bounds, fused_bounds, log_bounds, log_cells, power_bounds,
                              scalar_bounds, trig_bounds, wide_constants, U)
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
 from accuracy.compare_polynomials import compare
@@ -50,6 +50,25 @@ def test_coverage():
     assert sorted(generated) == sorted(names)
 
 
+@pytest.mark.parametrize("name,limits", [
+    ("sin", (2**-16, 2**-5, 4096.)), ("tan", (2**-16, 2**-5, 4096.)),
+    ("asin", (2**-16, 2**-5, 0.984375)), ("atan", (2**-16, 2**-5, 15.)),
+    ("expm1", (2**-25, 2**-10, 87.)), ("log1p", (2**-25, 2**-10)),
+    ("log", (1-2**-10, 1., 1+2**-10)), ("log2", (1-2**-10, 1., 1+2**-10)),
+    ("log10", (1-2**-10, 1., 1+2**-10)),
+])
+def test_single_switches(name, limits):
+    fn = getattr(elementary, name)
+    centers = [0., -0., *limits, *(-x for x in limits)]
+    with np.errstate(all="ignore"):
+        x = neighbors(centers, np.float32)
+        batch = fn(x)
+        for i, v in enumerate(x):
+            target = certified(name, [v], 32)[0]
+            assert same(fn(x[i:i+1])[0], target)
+            assert same(batch[i], target)
+
+
 def test_reduction_table():
     path = Path(__file__).resolve().parents[1] / "src/elementary/reduction.cpp"
     table = path.read_text(encoding="utf-8").split("two_over_pi{", 1)[1].split("}", 1)[0]
@@ -74,7 +93,7 @@ def test_analytic_bounds():
     wide_constants()
     assert max(log_bounds().values()) < g.mpq(502, 1000)
     for error, margin in (*trig_bounds().values(), *power_bounds().values(), *fused_bounds().values(),
-                          *scalar_bounds().values()):
+                          *scalar_bounds().values(), *float_small_bounds().values()):
         assert error < margin
     with pytest.raises(ValueError, match="midpoint margin"):
         check_margins("double rotation_limit = 0x1.ffffp-54;", {"rotation": U / 4096})

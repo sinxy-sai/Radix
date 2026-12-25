@@ -79,7 +79,7 @@ bool vnni_enabled() noexcept {
 #endif
 }
 
-const char* name() noexcept { return avx2_enabled() ? "avx2" : "scalar"; }
+const char* name() noexcept { return avx512_enabled() ? "avx512" : avx2_enabled() ? "avx2" : "scalar"; }
 
 bool fma_enabled() noexcept {
 #if defined(RADIX_HAS_FMA)

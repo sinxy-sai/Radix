@@ -767,8 +767,4 @@ std::size_t elementary_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span
     }
 }
 
-template<Real T>
-std::size_t fused_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
-                         Unary<T> fallback, Binary<T> binary) noexcept;
-
 }  // namespace radix::backend::avx2

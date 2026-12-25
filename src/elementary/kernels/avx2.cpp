@@ -17,9 +17,6 @@ std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
         }
         return end;
     }
-#ifdef RADIX_HAS_FMA
-    if (fma_enabled()) return fused_prefix(op, a, b, out, fallback, binary);
-#endif
     return elementary_prefix<math::Portable>(op, a, b, out, fallback, binary);
 }
 

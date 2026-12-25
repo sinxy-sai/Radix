@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev13")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev14")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
@@ -28,7 +28,7 @@ function(radix_module name)
     endif()
 endfunction()
 
-radix_module(core src/core/memory.cpp src/backend/simd/features.cpp)
+radix_module(core src/core/memory.cpp src/backend/simd/features.cpp src/backend/registry.cpp)
 if(MSVC)
     set_source_files_properties(src/backend/simd/features.cpp PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
 endif()

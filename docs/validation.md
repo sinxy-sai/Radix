@@ -87,9 +87,17 @@ python -m accuracy.rounding --native build/native/benchmarks/Release/radix_compa
 
 程序逐项比较 Radix 标量、标准库与 Radix 数组，分别报告偏离参考值的项数。Radix 的有限结果偏差超过 1 ULP、特殊值错误或标量与数组不一致都会报错。历史误差样本在 [回归测试](../accuracy/test_check.py) 中另行要求逐位匹配。
 
+## 单精度小区间与输出复用
+
+`python -m accuracy.single --native <原生对照程序> --samples 16384` 穷举 1 附近三个对数入口的 FP32 输入，补充零附近的样本、正负零、次正规数和各切换点的相邻值。每个输入都用 MPFR 向下和向上舍入核对标量及数组。可加 `--baseline <旧版程序>` 统计相对旧标量结果的位变化。`python -m accuracy.bounds` 另行核对误差预算。
+
+[预分配输出测试](../tests/python/test_outputs.py)覆盖所有逐元素接口、输出对象身份、形状、广播和重叠。`accuracy.check` 的 `multiply_add` 参考值使用目标 IEEE 格式逐步舍入乘法和加法。跨版本 `--eval` 二进制协议仍只传递一元和二元运算。
+
 ## 与标准库对比
 
-`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录原生程序实际选中的路径。具体构建方式和结果解读见 [dev8 报告](history/comparison-multiword.md)。
+`radix_compare --loops` 测静态可知函数名的标量循环，`--reuse` 测预分配数组，两者都与写入已有缓冲区的 C++ 标准库循环配对。`--small32` 专测 9 个单精度小区间。`--costs` 单独输出每次调用的纳秒数，包含分配释放、清零分配、查询分派、拥有或复用输出，以及两趟和一趟乘加。分配时间包括线程缓存命中，分派时间包括查询调用和计时循环开销。各部分耗时不可直接相加。
+
+`python -m benchmarks.compare --native <原生对照程序> --json build/reports/compare.json` 在同一进程内成对测量 C++ 入口，再对相同的精度样本分别求出 Radix 标量、标准库和 Radix 数组结果。附加 `--stress --seed 728 --samples 32000` 可对比压力样本，计时仍使用普通有限输入。`--quick` 仅缩短计时。报告的 `backend` 和 `fma` 记录最高可用后端和 FMA 状态。逐项内核见 `--costs` 或 `core.kernel_for`。具体构建方式和结果解读见 [dev8 报告](history/comparison-multiword.md)。
 
 `radix_compare --elementary` 仅测双精度的 16 个初等函数。`radix_compare --entry` 只测 9 个有短路径的标量入口。除 `pow(x, 1)` 外，测试输入按 2⁻⁸⁰ 缩小，函数能在少量判断后返回。这项测量包括驱动的间接调用、实参读取、分派、内核判断和结果写入，不单独计量某条指令。
 

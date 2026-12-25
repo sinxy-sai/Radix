@@ -1,4 +1,3 @@
-#include "core/buffer_access.hpp"
 #include "fma_ops.hpp"
 #include "avx2_math.hpp"
 #include <radix/core/constants.hpp>
@@ -163,8 +162,7 @@ RADIX_COLD void repair(VectorView<T> x, T* out, unsigned retry, Unary<T> fallbac
 // Specialize up to two groups. No dynamic loop bounds
 // or overlapping writes are needed for these sizes.
 template<int N>
-Buffer<float> tiny_log(const float* x, Unary<float> fallback) {
-    auto out = memory::detail::BufferAccess::output<float>(N);
+void tiny_log(const float* x, std::span<float> out, Unary<float> fallback) {
     static_assert(N >= 2 && N <= 8);
     unsigned retry;
     if constexpr (N == 2) retry = float_log_pair(x, out.data());
@@ -174,15 +172,14 @@ Buffer<float> tiny_log(const float* x, Unary<float> fallback) {
     if constexpr (N == 7) retry |= float_log<math::Fused, 3, true, false>(x + 4, out.data() + 4) << 4;
     if constexpr (N == 8) retry |= float_log<math::Fused, 4, true, false>(x + 4, out.data() + 4) << 4;
     if (retry) repair<Op::log, float>({x, N}, out.data(), retry, fallback);
-    return out;
 }
-template Buffer<float> tiny_log<2>(const float*, Unary<float>);
-template Buffer<float> tiny_log<3>(const float*, Unary<float>);
-template Buffer<float> tiny_log<4>(const float*, Unary<float>);
-template Buffer<float> tiny_log<5>(const float*, Unary<float>);
-template Buffer<float> tiny_log<6>(const float*, Unary<float>);
-template Buffer<float> tiny_log<7>(const float*, Unary<float>);
-template Buffer<float> tiny_log<8>(const float*, Unary<float>);
+template void tiny_log<2>(const float*, std::span<float>, Unary<float>);
+template void tiny_log<3>(const float*, std::span<float>, Unary<float>);
+template void tiny_log<4>(const float*, std::span<float>, Unary<float>);
+template void tiny_log<5>(const float*, std::span<float>, Unary<float>);
+template void tiny_log<6>(const float*, std::span<float>, Unary<float>);
+template void tiny_log<7>(const float*, std::span<float>, Unary<float>);
+template void tiny_log<8>(const float*, std::span<float>, Unary<float>);
 
 RADIX_KERNEL_INLINE unsigned log_remainder(const float* in, float* dst, std::size_t n) noexcept {
     switch (n) {
@@ -194,9 +191,8 @@ RADIX_KERNEL_INLINE unsigned log_remainder(const float* in, float* dst, std::siz
 }
 
 // For up to 32 elements a single mask can defer all scalar work.
-Buffer<float> short_log(VectorView<float> x, Unary<float> fallback) {
+void short_log(VectorView<float> x, std::span<float> out, Unary<float> fallback) {
     static_assert(short_limit <= 32);
-    auto out = memory::detail::BufferAccess::output<float>(x.size());
     const auto end = x.size() / 4 * 4;
     unsigned retry = 0;
     for (std::size_t i = 0; i < end; i += 4)
@@ -204,12 +200,10 @@ Buffer<float> short_log(VectorView<float> x, Unary<float> fallback) {
     if (x.size() != end)
         retry |= log_remainder(x.data() + end, out.data() + end, x.size() - end) << end;
     if (retry) repair<Op::log, float>(x, out.data(), retry, fallback);
-    return out;
 }
 
 // Avoid a second dispatch and never evaluate a tail element twice.
-Buffer<float> array_log(VectorView<float> x, Unary<float> fallback) {
-    auto out = memory::detail::BufferAccess::output<float>(x.size());
+void array_log(VectorView<float> x, std::span<float> out, Unary<float> fallback) {
     const auto end = x.size() / 4 * 4;
     // Keep near-one runs cheap. After the first mixed group the table
     // is valid for every remaining normal input, including those near one.
@@ -228,28 +222,25 @@ Buffer<float> array_log(VectorView<float> x, Unary<float> fallback) {
     auto* dst = out.data() + end;
     const auto retry = log_remainder(in, dst, x.size() - end);
     if (retry) repair<Op::log, float>({in, x.size() - end}, dst, retry, fallback);
-    return out;
 }
 
 // The last complete load can overlap the previous group. Direct stores
 // and the final repair pass together cover every output lane.
 template<Op Kernel, Real T>
-Buffer<T> short_unary(VectorView<T> x, Unary<T> fallback) {
+void short_unary(VectorView<T> x, std::span<T> out, Unary<T> fallback) {
     static_assert(short_limit <= 32);
-    auto out = memory::detail::BufferAccess::output<T>(x.size());
     const auto last = x.size() - 4;
     unsigned retry = math_group<Kernel>(x, 0, out.data());
     for (std::size_t i = 4; i < last; i += 4)
         retry |= math_group<Kernel>(x, i, out.data() + i) << i;
     if (last) retry |= math_group<Kernel>(x, last, out.data() + last) << last;
     if (retry) repair<Kernel>(x, out.data(), retry, fallback);
-    return out;
 }
-template Buffer<double> short_unary<Op::log>(VectorView<double>, Unary<double>);
-template Buffer<float> short_unary<Op::acos>(VectorView<float>, Unary<float>);
-template Buffer<double> short_unary<Op::acos>(VectorView<double>, Unary<double>);
-template Buffer<float> short_unary<Op::atan>(VectorView<float>, Unary<float>);
-template Buffer<double> short_unary<Op::atan>(VectorView<double>, Unary<double>);
+template void short_unary<Op::log>(VectorView<double>, std::span<double>, Unary<double>);
+template void short_unary<Op::acos>(VectorView<float>, std::span<float>, Unary<float>);
+template void short_unary<Op::acos>(VectorView<double>, std::span<double>, Unary<double>);
+template void short_unary<Op::atan>(VectorView<float>, std::span<float>, Unary<float>);
+template void short_unary<Op::atan>(VectorView<double>, std::span<double>, Unary<double>);
 
 template<Real T>
 std::size_t fused_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,

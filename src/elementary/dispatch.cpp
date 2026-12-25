@@ -2,19 +2,80 @@
 #include "scalar_math.hpp"
 #include <radix/core/backend.hpp>
 
+#ifdef RADIX_HAS_FMA
+namespace radix::elementary::detail {
+double tiny_acos(double x) noexcept;
+void tiny_acos_pair(const double* x, double* out) noexcept;
+}
+#endif
+
 namespace radix::backend {
 
+#ifdef RADIX_HAS_FMA
+namespace {
 template<Real T>
+void short_prefix(Op op, VectorView<T> x, std::span<T> out, Unary<T> fallback) noexcept {
+    if (op == Op::log) {
+        if constexpr (std::same_as<T, float>) {
+            switch (x.size()) {
+                case 2: return avx2::tiny_log<2>(x.data(), out, fallback);
+                case 3: return avx2::tiny_log<3>(x.data(), out, fallback);
+                case 4: return avx2::tiny_log<4>(x.data(), out, fallback);
+                case 5: return avx2::tiny_log<5>(x.data(), out, fallback);
+                case 6: return avx2::tiny_log<6>(x.data(), out, fallback);
+                case 7: return avx2::tiny_log<7>(x.data(), out, fallback);
+                case 8: return avx2::tiny_log<8>(x.data(), out, fallback);
+                default: return avx2::short_log(x, out, fallback);
+            }
+        } else return avx2::short_unary<Op::log>(x, out, fallback);
+    }
+    if (op == Op::atan) return avx2::short_unary<Op::atan>(x, out, fallback);
+    if constexpr (std::same_as<T, double>) {
+        if (x.size() < 4) {
+            elementary::detail::tiny_acos_pair(x.data(), out.data());
+            if (x.size() == 3) out[2] = elementary::detail::tiny_acos(x[2]);
+            return;
+        }
+    }
+    avx2::short_unary<Op::acos>(x, out, fallback);
+}
+}  // namespace
+#endif
+
+template<Real T, bool LocalRepair>
 std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
                    Unary<T> fallback, Binary<T> binary) noexcept {
+#ifdef RADIX_HAS_AVX2
+    const auto path = select(op, sizeof(T) * 8, out.size(), a.size() == 1 || b.size() == 1);
 #ifdef RADIX_HAS_AVX512
     if constexpr (std::same_as<T, float>) {
-        if ((op == Op::sin || op == Op::cos || op == Op::tan || op == Op::exp) && a.size() >= 32 &&
-            fallback && avx512_enabled()) return avx512::float_prefix(op, a, out, fallback);
+        if (path == Kernel::avx512) return avx512::float_prefix(op, a, out, fallback);
     }
 #endif
-#ifdef RADIX_HAS_AVX2
-    if (avx2_enabled()) return avx2::prefix(op, a, b, out, fallback, binary);
+#ifdef RADIX_HAS_FMA
+    if constexpr (!LocalRepair) {
+        if (path == Kernel::short_fma || path == Kernel::avx2_fma)
+            return avx2::fused_prefix(op, a, b, out, fallback, binary);
+    }
+    if (path == Kernel::short_fma) {
+        // Selection has already checked OS and FMA support. Publish the
+        // native scalar table even if no lane needs repair on this call.
+        namespace el = elementary::detail;
+        if (&el::functions() != &el::native) el::selected.store(&el::native, std::memory_order_relaxed);
+        short_prefix(op, a, out, fallback);
+        return out.size();
+    }
+    if (path == Kernel::avx2_fma) {
+        if constexpr (std::same_as<T, float>) {
+            if (op == Op::log) {
+                avx2::array_log(a, out, fallback);
+                return out.size();
+            }
+        }
+        return avx2::fused_prefix(op, a, b, out, fallback, binary);
+    }
+#endif
+    if (path == Kernel::avx2) return avx2::prefix(op, a, b, out, fallback, binary);
 #else
     (void)op; (void)a; (void)b; (void)out; (void)fallback; (void)binary;
 #endif
@@ -24,6 +85,11 @@ std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
 template std::size_t prefix(Op, VectorView<float>, VectorView<float>, std::span<float>,
                             Unary<float>, Binary<float>) noexcept;
 template std::size_t prefix(Op, VectorView<double>, VectorView<double>, std::span<double>,
+                            Unary<double>, Binary<double>) noexcept;
+
+template std::size_t prefix<float, true>(Op, VectorView<float>, VectorView<float>, std::span<float>,
+                            Unary<float>, Binary<float>) noexcept;
+template std::size_t prefix<double, true>(Op, VectorView<double>, VectorView<double>, std::span<double>,
                             Unary<double>, Binary<double>) noexcept;
 
 }  // namespace radix::backend
@@ -57,13 +123,30 @@ constexpr Functions first_call{
 }  // namespace
 constinit std::atomic<const Functions*> selected{&first_call};
 
-// A short array can arrive before any scalar call has selected the table.
-bool resolve_native() noexcept {
-    return &functions() != &portable && select_table() == &native;
-}
 #else
 constinit std::atomic<const Functions*> selected{&native};
 #endif
+
+template<auto Member, class... Args>
+float fallback_single(Args... args) noexcept {
+    return static_cast<float>((functions().*Member)(args...));
+}
+
+template float fallback_single<&Functions::exp>(float) noexcept;
+template float fallback_single<&Functions::expm1>(float) noexcept;
+template float fallback_single<&Functions::exp2>(float) noexcept;
+template float fallback_single<&Functions::log>(float) noexcept;
+template float fallback_single<&Functions::log2>(float) noexcept;
+template float fallback_single<&Functions::log10>(float) noexcept;
+template float fallback_single<&Functions::log1p>(float) noexcept;
+template float fallback_single<&Functions::sin>(float) noexcept;
+template float fallback_single<&Functions::cos>(float) noexcept;
+template float fallback_single<&Functions::tan>(float) noexcept;
+template float fallback_single<&Functions::asin>(float) noexcept;
+template float fallback_single<&Functions::acos>(float) noexcept;
+template float fallback_single<&Functions::atan>(float) noexcept;
+template float fallback_single<&Functions::pow>(float, float) noexcept;
+template float fallback_single<&Functions::atan2>(float, float) noexcept;
 
 // Keep the indirect call out of the inline caller. On MSVC this lets
 // both sides of dispatch compile to tail jumps without a stack frame.

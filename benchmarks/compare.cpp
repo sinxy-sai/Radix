@@ -1,5 +1,8 @@
 // Native, paired measurements. Python only supplies the MPFR test inputs.
 #include <radix/radix.hpp>
+#if __has_include("core/buffer_access.hpp")
+#include "core/buffer_access.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -48,33 +51,65 @@ bool fma_enabled() {
 }
 
 template<class T>
+Buffer<T> overwrite(std::size_t n) {
+#if __has_include("core/buffer_access.hpp")
+    return radix::memory::detail::BufferAccess::output<T>(n);
+#else
+    // When compiling against older installed SDKs only the owning
+    // constructor is available. Use --loops for allocation-free comparisons.
+    return Buffer<T>(n);
+#endif
+}
+
+template<class T>
 struct Operation {
     using Scalar = T (*)(T, T);
     using Batch = Buffer<T> (*)(VectorView<T>, VectorView<T>);
     std::string_view name;
     Scalar native, standard;
     Batch batch, baseline;
+    using Loop = void (*)(VectorView<T>, VectorView<T>, std::span<T>);
+    Loop direct, reference, reuse;
 };
 
-// Both batch paths allocate and return one owning Radix buffer.
+// Both loops overwrite every element. Skip value initialization on both sides.
 // Standard expressions can be inlined/vectorized in the baseline loop.
 template<class T>
 const Operation<T>* operations() {
     using namespace radix;
-#define UNARY(ns, fn, expr)                                                             \
-    {#fn, [](T x, T) { return ns::fn(x); }, [](T x, T) { return expr; },                \
-     [](VectorView<T> a, VectorView<T>) { return ns::fn<T>(a); },                       \
-     [](VectorView<T> a, VectorView<T>) {                                               \
-        Buffer<T> out(a.size());                                                        \
-        for (std::size_t i = 0; i < a.size(); ++i) { T x = a[i]; out[i] = expr; }       \
-        return out; }}
-#define BINARY(ns, fn, expr)                                                            \
-    {#fn, [](T x, T y) { return ns::fn(x, y); }, [](T x, T y) { return expr; },         \
-     [](VectorView<T> a, VectorView<T> b) { return ns::fn<T>(a, b); },                   \
-     [](VectorView<T> a, VectorView<T> b) {                                              \
-        Buffer<T> out(a.size());                                                         \
-        for (std::size_t i = 0; i < a.size(); ++i) { T x = a[i], y = b[i]; out[i] = expr; } \
-        return out; }}
+#ifdef RADIX_COMPARE_PATHS
+#define REUSE1(ns, fn) [](VectorView<T> a, VectorView<T>, std::span<T> out) { ns::fn##_into<T>(a, out); }
+#define REUSE2(ns, fn) [](VectorView<T> a, VectorView<T> b, std::span<T> out) { ns::fn##_into<T>(a, b, out); }
+#else
+#define REUSE1(ns, fn) nullptr
+#define REUSE2(ns, fn) nullptr
+#endif
+#define UNARY(ns, fn, expr)                                                                           \
+    {#fn, [](T x, T) { return ns::fn(x); }, [](T x, T) { return expr; },                              \
+     [](VectorView<T> a, VectorView<T>) { return ns::fn<T>(a); },                                     \
+     [](VectorView<T> a, VectorView<T>) {                                                             \
+        auto out = overwrite<T>(a.size());                                                            \
+        for (std::size_t i = 0; i < a.size(); ++i) { T x = a[i]; out[i] = expr; }                     \
+        return out; },                                                                                \
+     [](VectorView<T> a, VectorView<T>, std::span<T> out) {                                           \
+        for (std::size_t i = 0; i < a.size(); ++i) { T x = a[i]; out[i] = ns::fn(x); }                \
+     },                                                                                               \
+     [](VectorView<T> a, VectorView<T>, std::span<T> out) {                                           \
+        for (std::size_t i = 0; i < a.size(); ++i) { T x = a[i]; out[i] = expr; }                     \
+     }, REUSE1(ns, fn)}
+#define BINARY(ns, fn, expr)                                                                          \
+    {#fn, [](T x, T y) { return ns::fn(x, y); }, [](T x, T y) { return expr; },                       \
+     [](VectorView<T> a, VectorView<T> b) { return ns::fn<T>(a, b); },                                \
+     [](VectorView<T> a, VectorView<T> b) {                                                           \
+        auto out = overwrite<T>(a.size());                                                            \
+        for (std::size_t i = 0; i < a.size(); ++i) { T x = a[i], y = b[i]; out[i] = expr; }           \
+        return out; },                                                                                \
+     [](VectorView<T> a, VectorView<T> b, std::span<T> out) {                                         \
+        for (std::size_t i = 0; i < a.size(); ++i) { T x = a[i], y = b[i]; out[i] = ns::fn(x, y); }   \
+     },                                                                                               \
+     [](VectorView<T> a, VectorView<T> b, std::span<T> out) {                                         \
+        for (std::size_t i = 0; i < a.size(); ++i) { T x = a[i], y = b[i]; out[i] = expr; }           \
+     }, REUSE2(ns, fn)}
     static const Operation<T> table[]{
         UNARY(arithmetic, abs, std::abs(x)),
         UNARY(arithmetic, trunc, std::trunc(x)),
@@ -105,6 +140,8 @@ const Operation<T>* operations() {
         {}
     };
 #undef BINARY
+#undef REUSE1
+#undef REUSE2
 #undef UNARY
     return table;
 }
@@ -201,12 +238,14 @@ template<class T>
 void run(std::string_view mode) {
     const bool quick = mode == "--quick", chain = mode == "--chain";
     const bool nearby = mode == "--near", entry = mode == "--entry";
-    const bool large = mode == "--large";
+    const bool large = mode == "--large", small = mode == "--small32";
     constexpr int n = 4096, bits = sizeof(T) * 8;
     Buffer<T> a(n), b(n), out(n);
     for (auto op = operations<T>(); !op->name.empty(); ++op) {
         std::mt19937 rng(2026);
         const auto name = op->name;
+        if (small && !name.starts_with("log") && name != "expm1" &&
+            name != "sin" && name != "tan" && name != "asin" && name != "atan") continue;
         if (large && name != "sin" && name != "cos" && name != "tan") continue;
         const bool short_path = name.starts_with("exp") || name == "sin" || name == "cos" ||
                                 name == "tan" || name == "atan" || name == "log1p" || name == "pow";
@@ -227,6 +266,11 @@ void run(std::string_view mode) {
             b[i] = (v < T{0.5} ? T{-1} : T{1}) * (v * T{3} + T{0.125});
             if (name == "sqrt" || name.starts_with("log") || name == "pow") a[i] = T{8} * u;
             if (name == "asin" || name == "acos" || name == "log1p") a[i] = T{2} * u - T{1};
+            if (small) {
+                const T d = (T{2} * u - T{1}) * (name.starts_with("log") || name == "expm1"
+                                                    ? T{0x1p-10} : T{0x1p-5});
+                a[i] = name.starts_with("log") && name != "log1p" ? T{1} + d : d;
+            }
             if (nearby) {
                 // Keep the reduced arguments small. Powers use the same
                 // varying exponents as the ordinary throughput benchmark.
@@ -241,6 +285,14 @@ void run(std::string_view mode) {
                 if (name == "pow") b[i] = 1;
                 else a[i] *= T{0x1p-80};
             }
+        }
+        if (mode == "--loops" || mode == "--reuse" || small) {
+            const auto fn = mode == "--reuse" ? op->reuse : op->direct;
+            if (!fn) throw std::runtime_error("reuse requires the in-tree dev14 build");
+            pair([&](int i) { fn(a, b, out.span()); return out[i % n]; },
+                 [&](int i) { op->reference(a, b, out.span()); return out[i % n]; },
+                 bits, name, small ? "small32" : mode == "--loops" ? "loops" : "reuse", n, false);
+            continue;
         }
         if (chain) {
             // Force a loop-carried dependency while keeping exactly the same
@@ -273,6 +325,55 @@ void run(std::string_view mode) {
              bits, name, "array", n, quick);
     }
 }
+#ifdef RADIX_COMPARE_PATHS
+// A separate schema keeps ns/call out of the ns/element comparisons.
+// Allocation includes destruction and reuse by the thread-local allocator.
+template<class T>
+void costs() {
+    namespace be = radix::backend;
+    namespace ar = radix::arithmetic;
+    constexpr unsigned bits = sizeof(T) * 8;
+    for (unsigned n : {4u, 16u, 64u, 4096u, 262144u}) {
+        Buffer<T> a(n), b(n), c(n), tmp(n), out(n);
+        for (unsigned i = 0; i < n; ++i) {
+            a[i] = T(1) + T(i % 300) / T(300);
+            b[i] = T(1) / a[i];
+            c[i] = T(-.25);
+        }
+        const auto time = [&](const char* op, const char* label, auto fn) {
+            const int count = calibrate(fn, false);
+            std::array<double, 9> samples{};
+            for (auto& ns : samples) ns = elapsed(fn, count) / count;
+            std::sort(samples.begin(), samples.end());
+            const auto id = be::operation(op);
+            std::cout << bits << ',' << n << ',' << be::cpu_profile() << ',' << op << ','
+                      << be::kernel_name(be::select(id, bits, n)) << ',' << label << ',' << samples[4] << '\n';
+        };
+        time("none", "overwrite_alloc", [&](int) {
+            auto buf = overwrite<T>(n);
+            return buf.data() != nullptr;
+        });
+        time("none", "zero_alloc", [&](int i) { return Buffer<T>(n)[i % n]; });
+        for (auto op = operations<T>(); !op->name.empty(); ++op) {
+            if (op->name != "log" && op->name != "add" && op->name != "sin" &&
+                op->name != "exp" && op->name != "cos" && op->name != "tan") continue;
+            const auto id = be::operation(op->name);
+            time(op->name.data(), "select", [&](int) { return static_cast<int>(be::select(id, bits, n)); });
+            time(op->name.data(), "owning", [&](int i) { return op->batch(a, b)[i % n]; });
+            time(op->name.data(), "reuse", [&](int i) { op->reuse(a, b, out.span()); return out[i % n]; });
+        }
+        time("multiply_add", "two_pass", [&](int i) {
+            ar::multiply_into<T>(a, b, tmp.span());
+            ar::add_into<T>(tmp, c, out.span());
+            return out[i % n];
+        });
+        time("multiply_add", "one_pass", [&](int i) {
+            ar::multiply_add_into<T>(a, b, c, out.span());
+            return out[i % n];
+        });
+    }
+}
+#endif
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -296,11 +397,22 @@ int main(int argc, char** argv) {
         }
         return std::cin.eof() ? 0 : 2;
     }
-    if (!mode.empty() && mode != "--quick" && mode != "--chain" && mode != "--near" &&
+#ifdef RADIX_COMPARE_PATHS
+    if (mode == "--costs" && !interleave) {
+        std::cout << std::setprecision(10)
+                  << "bits,n,profile,op,kernel,measurement,ns_per_call\n";
+        costs<float>();
+        costs<double>();
+        return 0;
+    }
+#endif
+    if (!mode.empty() && mode != "--loops" && mode != "--reuse" && mode != "--small32" && mode != "--quick" && mode != "--chain" && mode != "--near" &&
         mode != "--entry" && mode != "--elementary" && mode != "--large" && mode != "--midpoint") return 2;
     std::cout << std::setprecision(10)
               << "version,compiler,backend,fma,bits,op,mode,n,repeats,radix_ns,std_ns,radix_min,std_min\n";
-    if (mode.empty() || mode == "--quick") run<float>(mode);
+    if (mode.empty() || mode == "--quick" || mode == "--loops" || mode == "--reuse" || mode == "--small32")
+        run<float>(mode);
+    if (mode == "--small32") return 0;
     if (mode == "--midpoint") run_midpoints();
     else run<double>(mode);
 }

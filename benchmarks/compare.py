@@ -67,7 +67,10 @@ def accuracy(path, samples, seed, stress=False):
         rng = np.random.default_rng(seed if stress else [seed, bits])
         groups = stress_cases(rng, samples) if stress else cases(dtype, rng, samples)
         for name, *args in groups:
-            inputs[bits, name] = args
+            # The version-independent --eval protocol covers the unary
+            # and binary APIs. accuracy.check also validates multiply_add.
+            if len(args) <= 2:
+                inputs[bits, name] = args
 
     rows = {}
     for (bits, name), data in evaluate(path, inputs).items():

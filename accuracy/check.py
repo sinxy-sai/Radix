@@ -24,7 +24,7 @@ def ulps(a: float, b: float, bits: int) -> int:
 # Sample acceptance limits in representable steps, not global error bounds.
 LIMITS = {
     "constants": 0, "abs": 0, "trunc": 0, "floor": 0, "ceil": 0, "round": 0,
-    "add": 0, "subtract": 0, "multiply": 0, "divide": 0, "fmod": 0, "sqrt": 0,
+    "add": 0, "subtract": 0, "multiply": 0, "multiply_add": 0, "divide": 0, "fmod": 0, "sqrt": 0,
     "exp": 1, "expm1": 1, "exp2": 1, "log": 1, "log1p": 1, "log2": 1, "log10": 1,
     "pow": 1, "sin": 1, "cos": 1, "tan": 1, "asin": 1, "acos": 1, "atan": 1, "atan2": 1,
 }
@@ -87,7 +87,14 @@ def integral(fn, x):
     return g.copy_sign(g.mpfr(fn(x)), x)
 
 
+def multiply_add(x, y, z, *, bits):
+    # The fused traversal preserves *two* roundings, including at underflow.
+    with g.ieee(bits):
+        return g.add(g.mul(x, y), z)
+
+
 REFERENCES = {
+    "multiply_add": multiply_add,
     "abs": abs, "floor": lambda x: integral(g.floor, x), "ceil": lambda x: integral(g.ceil, x),
     "trunc": lambda x: integral(g.trunc, x), "round": g.round_away,
     "add": g.add, "subtract": g.sub, "multiply": g.mul, "divide": g.div, "fmod": g.fmod,
@@ -106,9 +113,10 @@ def check_case(stats, *args):
     module = arithmetic if stats.name in arithmetic.__all__ else elementary
     out = getattr(module, stats.name)(*args)
     ref = REFERENCES[stats.name]
+    precision = {"bits": stats.bits} if stats.name == "multiply_add" else {}
     for actual, *values in zip(out, *args, strict=True):
         inputs = [float(x) for x in values]
-        expected = ref(*(g.mpfr(x) for x in inputs))
+        expected = ref(*(g.mpfr(x) for x in inputs), **precision)
         stats.observe(actual, expected, ", ".join(x.hex() for x in inputs))
 
 
@@ -135,6 +143,9 @@ def cases(dtype, rng, samples):
     a, b = np.repeat(edge, len(edge)), np.tile(edge, len(edge))
     for name in ("add", "subtract", "multiply", "divide", "fmod", "atan2"):
         yield name, np.concatenate([a, x]), np.concatenate([b, y])
+
+    # Reuse existing draws so the other reference sets keep their seeds.
+    yield "multiply_add", np.concatenate([a, x]), np.concatenate([b, y]), np.concatenate([np.roll(a, 1), x[::-1]])
 
     powers = np.ldexp(dtype(1), np.arange(info.minexp, info.maxexp))
     for name in ("sqrt", "log", "log2", "log10"):

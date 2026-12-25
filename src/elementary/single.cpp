@@ -4,12 +4,15 @@
 #include "kernels/scalar_tables.hpp"
 #include "kernels/fused_tables.hpp"
 #include "scalar_sign.hpp"
+#include "single_small.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <type_traits>
 
 namespace radix::elementary::detail::single {
 namespace {
@@ -28,11 +31,16 @@ inline double fma_step(double a, double b, double c) noexcept {
 }
 
 template<class Fn>
-inline float checked(double v, double radius, Fn retry) noexcept {
+RADIX_KERNEL_INLINE float checked(double v, double radius, Fn retry, std::uint32_t sign = 0) noexcept {
     const float lo = static_cast<float>(v - radius);
     const float hi = static_cast<float>(v + radius);
-    if (std::bit_cast<std::uint32_t>(lo) == std::bit_cast<std::uint32_t>(hi)) return lo;
+    const auto bits = std::bit_cast<std::uint32_t>(lo);
+    if (bits == std::bit_cast<std::uint32_t>(hi)) return std::bit_cast<float>(bits ^ sign);
     return static_cast<float>(retry());
+}
+
+inline std::uint32_t sign_bit(float x) noexcept {
+    return std::bit_cast<std::uint32_t>(x) & 0x80000000u;
 }
 
 // Keep only the biased heads. A binary32 result needs neither the
@@ -61,7 +69,7 @@ constexpr double linear = 1. + float_exp_radius * float_exp_radius / 8;
 enum class Exponent { natural, binary, minus_one, power };
 
 template<Exponent Kind, class Fn>
-inline float exponential(double x, Fn retry) noexcept {
+RADIX_KERNEL_INLINE float exponential(double x, Fn retry) noexcept {
     constexpr bool two = Kind == Exponent::binary || Kind == Exponent::power;
     // At this exponent an increment of one in the low bits denotes
     // 1/1024. Adding and subtracting the bias leaves n/1024 directly.
@@ -100,13 +108,19 @@ alignas(64) constexpr auto logs = [] {
     return out;
 }();
 
-template<bool Binary>
-inline double log_positive(double x) noexcept {
-    const auto word = std::bit_cast<std::uint64_t>(x);
-    const auto& cell = logs<Binary>[(word >> 42) & 1023];
-    const auto m = std::bit_cast<double>((word & 0xfffffffffffffULL) | 0x3ff0000000000000ULL);
+// Extract the cell, exponent and mantissa directly from the source
+// format. Only the reduced mantissa needs widening for the cubic.
+template<bool Binary, class T>
+RADIX_KERNEL_INLINE double log_positive(T x) noexcept {
+    using Word = std::conditional_t<std::same_as<T, float>, std::uint32_t, std::uint64_t>;
+    constexpr auto one = std::bit_cast<Word>(T{1});
+    constexpr int fraction = std::numeric_limits<T>::digits - 1;
+    constexpr Word mask = (Word{1} << fraction) - 1;
+    const auto word = std::bit_cast<Word>(x);
+    const auto& cell = logs<Binary>[(word >> (fraction - 10)) & 1023];
+    const auto m = std::bit_cast<T>((word & mask) | one);
     const double r = fma_step(m, cell.inverse, -1.);
-    const double k = static_cast<int>(word >> 52) - 1023;
+    const double k = static_cast<int>(word >> fraction) - static_cast<int>(one >> fraction);
     const double base = Binary ? k + cell.value : fma_step(k, ln2, cell.value);
     constexpr double scale = Binary ? inv_ln2 : 1.;
     const double t = fma_step(scale/3, r, -.5*scale);
@@ -114,11 +128,21 @@ inline double log_positive(double x) noexcept {
 }
 
 template<Functions::Unary Functions::*Member, bool Binary = false>
-inline float logarithm(float x, double arg, double factor) noexcept {
-    const auto retry = [=] { return (functions().*Member)(x); };
-    constexpr auto inf = 0x7ff0000000000000ULL;
-    if (std::bit_cast<std::uint64_t>(arg) - 1 >= inf - 1) return static_cast<float>(retry());
-    return checked(log_positive<Binary>(arg) * factor, float_log_guard, retry);
+RADIX_KERNEL_INLINE float logarithm(float x, double factor) noexcept {
+    const auto retry = [=] { return fallback_single<Member>(x); };
+    constexpr auto kind = Binary ? small::Series::binary :
+                          Member == &Functions::log10 ? small::Series::decimal : small::Series::natural;
+    const bool near = Member == &Functions::log1p ? std::abs(x) <= small::log_radius : small::near_one(x);
+    if (near) return small::series<kind, Member>(x);
+    if constexpr (Member == &Functions::log1p) {
+        const double arg = 1. + x;
+        constexpr auto inf = 0x7ff0000000000000ULL;
+        if (std::bit_cast<std::uint64_t>(arg) - 1 >= inf - 1) return retry();
+        return checked(log_positive<false>(arg), float_log_guard, retry);
+    } else {
+        if (std::bit_cast<std::uint32_t>(x) - 0x00800000u >= 0x7f000000u) return retry();
+        return checked(log_positive<Binary>(x) * factor, float_log_guard, retry);
+    }
 }
 
 constexpr double float_rotation_guard = 0x1p-39;
@@ -140,9 +164,15 @@ alignas(64) constexpr auto rotations = [] {
 
 template<bool Cos, bool Tan>
 float rotate(float x) noexcept {
-    const auto retry = [=] { return Cos ? functions().cos(x) : Tan ? functions().tan(x) : functions().sin(x); };
+    const auto retry = [=] {
+        return fallback_single<Cos ? &Functions::cos : Tan ? &Functions::tan : &Functions::sin>(x);
+    };
     const double a = std::abs(double(x));
-    if (!(a <= 4096.)) return static_cast<float>(retry());
+    if constexpr (!Cos) {
+        if (small::outside_grid(x, 4096.f))
+            return small::odd<Tan ? small::Odd::tan : small::Odd::sin,
+                              Tan ? &Functions::tan : &Functions::sin>(x);
+    } else if (!(a <= 4096.)) return retry();
     const double code = fma_step(a, 0x1.45f306dc9c883p+7, rounding_bias);
     const double n = code - rounding_bias;
     const auto phase = std::bit_cast<std::uint64_t>(code) + (Cos ? 256 : 0);
@@ -156,19 +186,20 @@ float rotate(float x) noexcept {
         const double r = fma_step(t * z, fma_step(z, 2./15, 1./3), t);
         const double p = fma_step(c, r, s), q = fma_step(-s, r, c);
         if (std::abs(q) < 0x1p-20) return static_cast<float>(retry());
-        const double v = toggle_sign(p / q, x, 0);
+        const double v = p / q;
         const double scale = 1. + std::abs(v);
-        return checked(v, scale * (float_tangent_guard * scale), retry);
+        return checked(v, scale * (float_tangent_guard * scale), retry, sign_bit(x));
     }
     const double tail = fma_step(t, cell.c3, cell.c2);
     const double p = fma_step(z, tail, fma_step(c, t, s));
-    return checked(toggle_sign(p, Cos ? 0. : x, phase >> 9), float_rotation_guard, retry);
+    const auto quadrant = static_cast<std::uint32_t>((phase >> 9) & 1) << 31;
+    return checked(p, float_rotation_guard, retry, quadrant ^ (Cos ? 0u : sign_bit(x)));
 }
 
 // The first cell starts at zero. Subsequent asin cells halve their
 // widths as the singularity approaches. Use the first five terms of
 // the existing degree-nine expansion and recheck uncertain endpoints.
-inline double arc(double x, const tables::InverseCell& cell, double base) noexcept {
+RADIX_KERNEL_INLINE double arc(double x, const tables::InverseCell& cell, double base) noexcept {
     const double t = x - cell.center;
     const double z = t * t;
     const auto* c = cell.tail;
@@ -181,12 +212,15 @@ constexpr double pi = 0x1.921fb54442d18p+1;
 template<bool Cos>
 inline float inverse(float x) noexcept {
     const double a = std::abs(double(x));
-    const auto retry = [=] { return Cos ? functions().acos(x) : functions().asin(x); };
-    if (!(a <= 0x1.f8p-1)) return static_cast<float>(retry());
+    const auto retry = [=] { return fallback_single<Cos ? &Functions::acos : &Functions::asin>(x); };
+    if constexpr (!Cos) {
+        if (small::outside_grid(x, 0x1.f8p-1f)) return small::odd<small::Odd::asin, &Functions::asin>(x);
+    } else if (!(a <= 0x1.f8p-1)) return retry();
     const auto index = (0x3ff0000000000000ULL - std::bit_cast<std::uint64_t>(1. - a)) >> 46;
     const auto& cell = tables::asin_cells[index];
-    const double v = copy_sign(arc(a, cell, cell.value.hi), x);
-    return checked(Cos ? pi / 2 - v : v, 0x1p-38, retry);
+    const double v = arc(a, cell, cell.value.hi);
+    if constexpr (Cos) return checked(pi / 2 - copy_sign(v, x), 0x1p-38, retry);
+    return checked(v, 0x1p-38, retry, sign_bit(x));
 }
 }  // namespace
 
@@ -203,21 +237,22 @@ float exp2(float x) noexcept {
 }
 
 float expm1(float x) noexcept {
-    const auto retry = [=] { return functions().expm1(x); };
-    if (!(std::abs(x) <= 87)) return static_cast<float>(retry());
+    const auto retry = [=] { return fallback_single<&Functions::expm1>(x); };
+    if (small::outside_grid(x, 87.f, small::log_radius))
+        return small::series<small::Series::expm1, &Functions::expm1>(x);
     return exponential<Exponent::minus_one>(x, retry);
 }
 
-float log(float x) noexcept { return logarithm<&Functions::log>(x, x, 1.); }
-float log10(float x) noexcept { return logarithm<&Functions::log10>(x, x, grid::scale); }
-float log2(float x) noexcept { return logarithm<&Functions::log2, true>(x, x, 1.); }
-float log1p(float x) noexcept { return logarithm<&Functions::log1p>(x, 1. + x, 1.); }
+float log(float x) noexcept { return logarithm<&Functions::log>(x, 1.); }
+float log10(float x) noexcept { return logarithm<&Functions::log10>(x, grid::scale); }
+float log2(float x) noexcept { return logarithm<&Functions::log2, true>(x, 1.); }
+float log1p(float x) noexcept { return logarithm<&Functions::log1p>(x, 1.); }
 
 float pow(float x, float y) noexcept {
     const auto retry = [=] { return functions().pow(x, y); };
     const auto word = std::bit_cast<std::uint32_t>(x);
     if (word - 1 < 0x7f7fffffu && std::abs(y) <= 128) {
-        const double p = log_positive<true>(x) * y;
+        const double p = log_positive<true>(double(x)) * y;
         if (std::abs(p) <= 126) return exponential<Exponent::power>(p, retry);
     }
     return static_cast<float>(retry());
@@ -230,12 +265,14 @@ float asin(float x) noexcept { return inverse<false>(x); }
 float acos(float x) noexcept { return inverse<true>(x); }
 
 float atan(float x) noexcept {
+    // 1 + |x| must remain below 16 for the 256-cell grid.
+    if (small::outside_grid(x, 0x1.dffffep+3f))
+        return small::odd<small::Odd::atan, &Functions::atan>(x);
     const auto a = std::abs(double(x));
     const auto index = (std::bit_cast<std::uint64_t>(1. + a) >> 46) - (1023u << 6);
-    if (index >= 256) return static_cast<float>(functions().atan(x));
     const auto& cell = tables::direct_cells[index];
     const double v = arc(a, cell, cell.value.hi);
-    return checked(copy_sign(v, x), float_atan_guard, [=] { return functions().atan(x); });
+    return checked(v, float_atan_guard, [=] { return fallback_single<&Functions::atan>(x); }, sign_bit(x));
 }
 
 float atan2(float y, float x) noexcept {

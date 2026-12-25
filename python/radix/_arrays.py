@@ -51,3 +51,20 @@ def binary(x: ArrayLike, y: ArrayLike) -> tuple[RealArray, RealArray]:
         if a.size == b.size == 1:
             b = b.reshape(shape)
     return _buffer(a, dtype), _buffer(b, dtype)
+
+
+def ternary(x: ArrayLike, y: ArrayLike, z: ArrayLike) -> tuple[tuple[RealArray, ...], tuple[int, ...]]:
+    """Normalize three inputs, passing singleton broadcasts as one value."""
+    args = (_read(x), _read(y), _read(z))
+    dtype = np.float32 if all(_single(a) for a in args) else np.float64
+    if args[0].shape == args[1].shape == args[2].shape:
+        shape = args[0].shape
+    else:
+        try:
+            shape = np.broadcast_shapes(*(a.shape for a in args))
+        except ValueError as exc:
+            raise ShapeError(str(exc)) from exc
+        args = tuple(a if a.size == 1 else np.broadcast_to(a, shape) for a in args)
+        if all(a.size == 1 for a in args):
+            args = (*args[:2], args[2].reshape(shape))
+    return tuple(_buffer(a, dtype) for a in args), shape

@@ -34,6 +34,12 @@ void bind_core(py::module_ m) {
     m.attr("alignment") = memory::alignment;
     m.attr("backend") = radix::backend::name();
     m.attr("fma_enabled") = radix::backend::fma_enabled();
+    m.attr("cpu_profile") = radix::backend::cpu_profile();
+    m.def("kernel_for", [](std::string_view name, unsigned bits, std::size_t n, bool broadcast) {
+        const auto op = backend::operation(name);
+        if (op == backend::Op::none) throw py::value_error("unknown elementwise operation");
+        return backend::kernel_name(backend::select(op, bits, n, broadcast));
+    });
     m.def("finfo", [](const py::dtype& dtype) {
         if (dtype.equal(py::dtype::of<float>())) return float_info<float>();
         if (dtype.equal(py::dtype::of<double>())) return float_info<double>();

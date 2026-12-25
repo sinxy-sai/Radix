@@ -57,13 +57,18 @@ double native_asin(double) noexcept;
 double native_acos(double) noexcept;
 double native_atan(double) noexcept;
 
+// In a separate function both branches of dispatch_single can tail-call.
+// In particular the conversions on the cold branch need no hot stack frame.
+template<auto Member, class... Args>
+float fallback_single(Args... args) noexcept;
+
 // The float approximation may use the native ISA. Route unsupported
 // processors and the first (resolving) call through the double table.
 template<auto Member, auto Fast, class... Args>
 inline float dispatch_single(Args... args) noexcept {
     const auto& table = functions();
     if (&table == &native) return Fast(args...);
-    return static_cast<float>((table.*Member)(args...));
+    return fallback_single<Member>(args...);
 }
 
 template<Functions::Unary Functions::*Member>

@@ -161,7 +161,14 @@ double short_inverse(double x) noexcept {
     const double lower = p.hi + (rest - short_acos_guard);
     const double upper = p.hi + (rest + short_acos_guard);
     if (lower == upper) return Cos ? std::abs(lower) : copy_sign(lower, x);
-    return inverse<Ops, Cos>(x);
+    // The generic inverse_cell would repeat this exact expansion with
+    // x.lo == 0. Reuse its unrounded terms on the shared interval.
+    if (a <= 0.9375) {
+        const auto v = math::fast_sum(p.hi, rest);
+        if (within_limit(v, inverse_limit))
+            return Cos ? toggle_sign(v.hi, x, 1) : copy_sign(v.hi, x);
+    }
+    return inverse_slow<Ops, Cos>(x);
 }
 
 double tiny_acos(double x) noexcept {

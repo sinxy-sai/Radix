@@ -18,31 +18,29 @@ template<Real T>
 std::size_t prefix(backend::Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
                    backend::Unary<T>, backend::Binary<T>) noexcept {
 #ifdef RADIX_HAS_AVX2
+    const auto path = backend::select(op, sizeof(T) * 8, out.size(), a.size() == 1 || b.size() == 1);
 #ifdef RADIX_HAS_FMA
-    if (op == backend::Op::fmod && backend::fma_enabled())
-        return backend::avx2::remainder_prefix(a, b, out);
+    if (path == backend::Kernel::avx2_fma) return backend::avx2::remainder_prefix(a, b, out);
 #endif
 #ifdef RADIX_HAS_AVX512
-    if (out.size() >= 256 / sizeof(T) && a.size() != 1 && b.size() != 1 && backend::avx512_enabled())
-        return backend::avx512::arithmetic_prefix(op, a, b, out);
+    if (path == backend::Kernel::avx512) return backend::avx512::arithmetic_prefix(op, a, b, out);
 #endif
-    if (backend::avx2_enabled()) return backend::avx2::arithmetic_prefix(op, a, b, out);
+    if (path == backend::Kernel::avx2) return backend::avx2::arithmetic_prefix(op, a, b, out);
 #else
     (void)op; (void)a; (void)b; (void)out;
 #endif
     return 0;
 }
 
-template<backend::Op Kernel, Real T, class Fn>
-Buffer<T> map(VectorView<T> x, Fn op) {
-    return backend::map<Kernel, prefix<T>>(x, op);
+template<backend::Op Kernel, Real T, class... Args>
+Buffer<T> map(VectorView<T> x, Args... args) {
+    return backend::map<Kernel, prefix<T>>(x, args...);
 }
 
-template<backend::Op Kernel, Real T, class Fn>
-Buffer<T> map(VectorView<T> x, VectorView<T> y, Fn op) {
-    return backend::map<Kernel, prefix<T>>(x, y, op);
+template<backend::Op Kernel, Real T, class... Args>
+void map_into(VectorView<T> x, Args... args) {
+    backend::map_into<Kernel, prefix<T>>(x, args...);
 }
-
 
 template<bool Round, Real T>
 T integral_part(T x) noexcept {
@@ -177,5 +175,37 @@ RADIX_SIMD_BINARY(subtract);
 RADIX_SIMD_BINARY(multiply);
 RADIX_SIMD_BINARY(divide);
 RADIX_SIMD_BINARY(fmod);
+
+template<Real T>
+void multiply_add_into(VectorView<T> x, VectorView<T> y, VectorView<T> z, std::span<T> out) {
+    const auto n = backend::broadcast_size(backend::broadcast_size(x.size(), y.size()), z.size());
+    if (out.size() != n) throw ShapeError("incorrect elementwise output length");
+    // No provisional stores or repairs, so even exact aliases can use SIMD.
+    backend::alias(x, out);
+    backend::alias(y, out);
+    backend::alias(z, out);
+    std::size_t i = 0;
+#ifdef RADIX_HAS_AVX2
+    if (backend::select(backend::Op::multiply_add, sizeof(T) * 8, n) == backend::Kernel::avx2)
+        i = backend::avx2::multiply_add_prefix(x, y, z, out);
+#endif
+    for (; i < n; ++i) {
+        const T product = x[x.size() == 1 ? 0 : i] * y[y.size() == 1 ? 0 : i];
+        out[i] = product + z[z.size() == 1 ? 0 : i];
+    }
+}
+
+template<Real T>
+Buffer<T> multiply_add(VectorView<T> x, VectorView<T> y, VectorView<T> z) {
+    const auto n = backend::broadcast_size(backend::broadcast_size(x.size(), y.size()), z.size());
+    auto out = memory::detail::BufferAccess::output<T>(n);
+    multiply_add_into(x, y, z, out.span());
+    return out;
+}
+
+template Buffer<float> multiply_add(VectorView<float>, VectorView<float>, VectorView<float>);
+template Buffer<double> multiply_add(VectorView<double>, VectorView<double>, VectorView<double>);
+template void multiply_add_into(VectorView<float>, VectorView<float>, VectorView<float>, std::span<float>);
+template void multiply_add_into(VectorView<double>, VectorView<double>, VectorView<double>, std::span<double>);
 
 }  // namespace radix::arithmetic

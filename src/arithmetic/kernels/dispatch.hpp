@@ -21,6 +21,9 @@ std::size_t arithmetic_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span
 template<Real T>
 std::size_t remainder_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out) noexcept;
 
+template<Real T>
+std::size_t multiply_add_prefix(VectorView<T> x, VectorView<T> y, VectorView<T> z, std::span<T> out) noexcept;
+
 }  // namespace radix::backend::avx2
 
 namespace radix::arithmetic::detail {

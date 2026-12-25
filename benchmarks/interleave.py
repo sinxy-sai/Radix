@@ -7,7 +7,7 @@ import subprocess
 
 
 CASES = {"full": 104, "quick": 104, "elementary": 32, "entry": 9, "chain": 16, "near": 12,
-         "large": 3, "midpoint": 7}
+         "large": 3, "midpoint": 7, "loops": 52, "reuse": 52, "small32": 9}
 
 
 def measure(executables, mode, reverse):

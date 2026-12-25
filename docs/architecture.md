@@ -34,7 +34,7 @@ graph LR
 
 ### 内核归属
 
-- [公共后端](../src/backend)包含[运算标识](../src/backend/operations.hpp)、[补偿原语](../src/backend/compensated.hpp)和[逐元素遍历](../src/backend/elementwise.hpp)。遍历模板负责形状检查、广播、输出分配和调用向量前缀，余下元素交给[标量循环](../src/backend/scalar/elementwise.hpp)。
+- [公共后端](../src/backend)包含[运算标识](../include/radix/core/backend.hpp)、[内核注册表](../src/backend/registry.cpp)、[补偿原语](../src/backend/compensated.hpp)和[逐元素遍历](../src/backend/elementwise.hpp)。遍历模板负责形状检查、广播、输出分配和调用向量前缀，余下元素交给[标量循环](../src/backend/scalar/elementwise.hpp)。
 - [共享 SIMD 层](../src/backend/simd)提供[硬件检测](../src/backend/simd/features.cpp)和[双精度向量操作](../src/backend/simd/fp64.hpp)。各模块的 `kernels/` 保留专用算法和入口，按指令集单独编译。这样仅使用算术库的程序无需链接矩阵或初等函数内核。
 - [公开头文件](../include/radix)按模块归类。初等函数内联入口所需的[分派声明](../include/radix/elementary/dispatch.hpp)随模块安装。应用直接包含 `<radix/elementary.hpp>` 即可。仅库内部和绑定使用的[输出存储访问](../src/core/buffer_access.hpp)位于 `src/core/`。
 - [算术内核](../src/arithmetic/kernels)在循环外选择广播方向，每次处理四组向量，再处理剩余完整向量。仅链接算术库时不需要初等函数的查找表。
@@ -43,7 +43,11 @@ graph LR
 
 ### 运行时分派与硬件加速
 
-[运行时分派](../src/backend/simd/features.cpp) 在第一次使用时检测 CPU 和操作系统对 AVX2 寄存器的支持。在此基础上独立检测 FMA3。基础算术、初等函数和线性代数还会检查 CPU 和操作系统能否使用 AVX-512，包括掩码和 ZMM 寄存器状态。整数点积额外检测 AVX-512 VNNI，构建时也会检查编译器是否支持该指令。`core.backend` 表示公共 AVX2 基线。即使它返回 `avx2`，部分运算也能在支持的处理器上使用 AVX-512。未通过检测时，基础代码可以直接运行。
+[运行时分派](../src/backend/simd/features.cpp) 在第一次使用时检测 CPU 和操作系统对 AVX2 寄存器的支持。在此基础上独立检测 FMA3。基础算术、初等函数和线性代数还会检查 CPU 和操作系统能否使用 AVX-512，包括掩码和 ZMM 寄存器状态。整数点积额外检测 AVX-512 VNNI，构建时也会检查编译器是否支持该指令。`core.backend` 报告可用的最高逐元素后端。具体运算可用 `core.kernel_for(name, dtype, size, broadcast=False)` 或 C++ 的 `backend::select(op, bits, size, broadcast)` 查询。结果描述独立、连续输出的主路径，尾部和异常元素仍可能转入标量函数。
+
+[注册表](../src/backend/registry.cpp)在首次查询时根据处理器型号、指令集与环境开关，分别生成两种精度的分派表。之后每批输入只需要查看该运算的最短向量长度、短数组范围、宽向量阈值和广播状态。当前调优配置只匹配 AMD 19h 家族 74h 型号，其他 CPU 保留通用配置。`core.cpu_profile` 返回选中的配置。查询和执行使用同一张表。
+
+基础浮点运算和初等函数的 C++ `*_into` 与拥有输出的入口共享遍历代码。独立输出允许向量内核先写近似值，再读取原输入修正异常项。精确原地别名使用安全的标量遍历，部分重叠及与广播输入重叠会在写入前拒绝。`multiply_add` 没有重算步骤，支持精确原地向量写入。Python 的 `out=` 只借用满足形状、类型、布局、对齐和可写要求的数组。
 
 [标量入口](../include/radix/elementary.hpp) 除开方外都内联读取[函数表指针](../include/radix/elementary/dispatch.hpp)。启用 FMA 构建时，指针初始指向[首次调用入口](../src/elementary/dispatch.cpp)，检测后指向普通表或[硬件加速表](../src/elementary/native.cpp)。多线程同时首次进入时会选中同一张表。两张表都以常量初始化，指针只切换目标，不发布动态数据，因此可以使用宽松原子读写。
 
@@ -61,7 +65,7 @@ FMA 标量和四路 AVX2 的 `exp` 共享 [1,024 格表与还原公式](../src/e
 
 单精度 `log` 与双精度实现共用对数表。两项、长度 3 到 5 的首组、长度 9 到 32 的各完整分组以及更长数组开头的连续完整分组可在所有输入都接近 1 时直接计算 `x−1`。其他分组从 binary32 提取格号和指数。两种算法都用 binary64 求五次多项式，两个端点舍入到不同的 binary32 值时按位置重算。含特殊值的向量分组通过整数位判断区分正负零、负数、无穷和 NaN，直接填入结果。正次正规数先精确归一化再查表。单元素尾部只对正有限数使用表。
 
-[初等函数数组入口](../src/elementary/elementwise.hpp)在支持 AVX2 和 FMA3 时为长度 4 到 32 的双精度 `log`、两种精度的 `acos` 和 `atan` 选择[短数组实现](../src/elementary/kernels/avx2_fma.cpp)。每组将四个结果直接写入返回的独立缓冲区。最后一组允许与前一组重叠，读取始终在视图内。各组的四位重算掩码按起始下标移位并合并，最后统一修正，重叠位置最多重算一次。
+[初等函数分派](../src/elementary/dispatch.cpp)在支持 AVX2 和 FMA3 时为长度 4 到 32 的双精度 `log`、两种精度的 `acos` 和 `atan` 选择[短数组实现](../src/elementary/kernels/avx2_fma.cpp)。每组将四个结果直接写入目标缓冲区。最后一组允许与前一组重叠，读取始终在视图内。各组的四位重算掩码按起始下标移位并合并，最后统一修正，重叠位置最多重算一次。
 
 四路 `asin` 和 `acos` 在 |x| > 1/2 时直接把 (1 − |x|)/2 作为半角参数的平方。FMA 版 `acos` 先将端点、越界值和 NaN 所在的位置临时置零，使同组其他输入可继续计算，再单独处理这些位置。长度 4 到 32 的单精度 `acos` 用双精度计算区间端点，转换为单精度的结果不一致时按位置重算。其余分支保留开方与乘减的残差修正。`atan` 按 1 + |x| 的指数和七位小数查表，缩小余量后使用九次多项式，逐元素判定舍入。详见[误差估算](fused-rounding.md)和[实测结果](history/comparison-log-repair.md)。
 
@@ -78,6 +82,7 @@ FMA 标量和四路 AVX2 的 `exp` 共享 [1,024 格表与还原公式](../src/e
 | 批量运算 | 实现 |
 | --- | --- |
 | `add`、`subtract`、`multiply`、`divide` | [AVX2](../src/arithmetic/kernels/avx2.cpp) 每组 8 个单精度或 4 个双精度元素，支持单元素广播。等长且至少 256 字节时可用 [AVX-512](../src/arithmetic/kernels/avx512.cpp)，每组宽度翻倍 |
+| `multiply_add` | AVX2 先乘后加，保留两次舍入，支持三个输入中的任意单元素广播 |
 | `abs`、`trunc`、`floor`、`ceil`、`round` | 位掩码、向量舍入和中点修正 |
 | `sqrt` | 硬件向量开方。x86-64 单个数与尾部使用标量硬件指令，其他架构使用逐位算法 |
 | `exp`、`exp2`、`expm1` | 每组 4 个双精度中间值，查表恢复尾数，按位构造缩放因子。接近上下溢的分组转到标量路径 |
@@ -183,9 +188,20 @@ Python 的 [BigInt](../bindings/python/numbers.cpp) 与 [FixedPoint](../bindings
 
 [求值器](../src/elementary/kernels/polynomial.hpp) 按 Estrin 方法将相邻系数两两分组，让各组与幂次计算独立进行。8、12 和 16 个系数分别分成两组、三组和四组四项式，再用四次幂及八次幂合并。高位乘积一产生就能用于多项式，残差在最后累加。一般的高低位相乘仍保留规格化步骤。
 
+### 单精度小区间与舍入
+
+从 dev14 开始，单精度原生入口把双精度备用调用放在独立函数中。普通正规格化输入的 `log`、`log2`、`log10` 直接从 FP32 位模式提取指数和表索引。小区间使用[单精度近似](../src/elementary/single_small.hpp)，常量拆分发生在编译期。普通区间仍使用较宽的中间值。
+
+- 对数在 1 附近令 `t = x − 1`，相减精确。`log1p` 和 `expm1` 用 `t = x`。当 `|t| ≤ 2⁻¹⁰` 时用四次式逼近。把一次项系数拆成高低两部分，二到四次项与低位一起计算。修正量的包围半径为 `|t| (2⁻²⁰ |t| + 2⁻⁴⁴)`。最终在 FMA 内将一次项与修正区间的上下端点分别相加。
+- `sin`、`tan`、`asin`、`atan` 在 `|x| ≤ 2⁻⁵` 时使用五次奇多项式。令 `z = x²`，对 `z (c₃ + z c₅)` 使用半径 `2⁻²⁰ z`。最终 FMA 将误差范围缩放为与 `|x|³` 成比例的量。
+- 两个端点舍入到相同 FP32 值时返回该值，否则使用原双精度路径。极小输入使用解析界直接返回原值，保留零的符号。缩放对数的非零 `t` 至少为 2⁻²⁴，不能误入直接返回输入的区间。
+- [误差预算](../accuracy/bounds.py)以 2⁻²⁴ 为单精度单位舍入误差，单独约束系数拆分、级数截断和各次运算的舍入。对数尾项按几何级数估计，正切用五次式与余弦乘积相对正弦的残差除以余弦下界。该检查依赖上述表达式、区间、最近舍入与真正的融合乘加。
+
+双精度 `asin`、`acos` 在公共查表区间内，若首轮端点不一致，会把已求出的高位和残差合并，复用原来的中点距离判定。仍不确定时继续加精。超过公共区间时保留半角归约。
+
 ### 平方根、指数和对数
 
-C++ [标量入口](../include/radix/elementary.hpp)与数组入口共享后端选择。[单精度标量](../src/elementary/single.cpp)可在双精度中使用较短的级数，把误差区间两端转换为单精度，按位一致时返回。其余输入沿用双精度路径。浮点分派先检查运行时能力，未选择原生表的调用不会进入单独编译的 FMA 对象。双精度 `log2` 和 `exp2` 的标量首轮判定见[误差界](fused-rounding.md#标量二进制对数与指数)。
+C++ [标量入口](../include/radix/elementary.hpp)与数组入口共享后端选择。[单精度标量](../src/elementary/single.cpp)在上述小区间以外可在双精度中使用较短的级数，把误差区间两端转换为单精度，按位一致时返回。其余输入沿用双精度路径。浮点分派先检查运行时能力，未选择原生表的调用不会进入单独编译的 FMA 对象。双精度 `log2` 和 `exp2` 的标量首轮判定见[误差界](fused-rounding.md#标量二进制对数与指数)。
 
 支持 FMA3 时，常规输入使用[区间端点判定](../src/elementary/kernels/fused_power.hpp)。四路 AVX2 的对数按 1,024 格归约，`exp` 采用 1,024 格指数表，`exp2`、`expm1` 和 `pow` 采用 512 格指数表。两个端点舍入相同即可返回。AVX2 用四位掩码指明需要标量重算的元素。输入域或缩放范围不满足要求时，`log1p` 和 `pow` 仍可整组回到标量。标量 `exp2` 和 `expm1` 在常规范围内先尝试 1,024 格归约。单精度 `exp`、`exp2` 和正底数 `pow` 根据双精度结果的低 29 位判断是否靠近单精度中点。公式与限制见[端点判定说明](fused-rounding.md)和[数组性能报告](history/comparison-arrays.md)。
 

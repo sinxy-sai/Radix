@@ -136,4 +136,31 @@ std::size_t arithmetic_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span
 template std::size_t arithmetic_prefix(Op, VectorView<float>, VectorView<float>, std::span<float>) noexcept;
 template std::size_t arithmetic_prefix(Op, VectorView<double>, VectorView<double>, std::span<double>) noexcept;
 
+template<Real T>
+std::size_t multiply_add_prefix(VectorView<T> x, VectorView<T> y, VectorView<T> z, std::span<T> out) noexcept {
+    constexpr unsigned lanes = 32 / sizeof(T);
+    const auto end = out.size() / lanes * lanes;
+    for (std::size_t i = 0; i < end; i += lanes) {
+        if constexpr (std::same_as<T, float>) {
+            const auto load = [i](VectorView<T> a) {
+                return a.size() == 1 ? _mm256_set1_ps(a[0]) : _mm256_loadu_ps(a.data() + i);
+            };
+            const auto product = _mm256_mul_ps(load(x), load(y));
+            _mm256_storeu_ps(out.data() + i, _mm256_add_ps(product, load(z)));
+        } else {
+            const auto load = [i](VectorView<T> a) {
+                return a.size() == 1 ? _mm256_set1_pd(a[0]) : _mm256_loadu_pd(a.data() + i);
+            };
+            const auto product = _mm256_mul_pd(load(x), load(y));
+            _mm256_storeu_pd(out.data() + i, _mm256_add_pd(product, load(z)));
+        }
+    }
+    return end;
+}
+
+template std::size_t multiply_add_prefix(VectorView<float>, VectorView<float>, VectorView<float>,
+                                         std::span<float>) noexcept;
+template std::size_t multiply_add_prefix(VectorView<double>, VectorView<double>, VectorView<double>,
+                                         std::span<double>) noexcept;
+
 }  // namespace radix::backend::avx2
