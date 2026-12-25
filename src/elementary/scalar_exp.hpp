@@ -104,6 +104,10 @@ RADIX_KERNEL_INLINE double exponential(double x) noexcept {
                 if (bounds.lower == bounds.upper) return bounds.lower;
                 return refinement::refined_exp<Kernel, Ops>(x);
             }
+            if (x >= -8.5 && x <= 32.) {
+                const auto bounds = scalar_expm1<Ops>(x);
+                if (same_rounding(bounds)) return bounds.lower;
+            }
         }
         if (std::abs(x) <= (two ? 1022. : 700.) && (!minus || x > -18.)) {
             double out;

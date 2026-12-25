@@ -2,6 +2,37 @@
 
 #include <immintrin.h>
 
+namespace radix::arithmetic::detail {
+
+template<Direction Kernel, Real T>
+T native_integral(T x) noexcept {
+    constexpr int mode = _MM_FROUND_NO_EXC |
+        (Kernel == Direction::floor ? _MM_FROUND_TO_NEG_INF :
+         Kernel == Direction::ceil ? _MM_FROUND_TO_POS_INF : _MM_FROUND_TO_ZERO);
+    if constexpr (Kernel == Direction::round) {
+        // The predecessor of 1/2 is small enough that the largest input
+        // below a tie stays below the next integer. At an exact tie the
+        // sum rounds to the integer, including 1/2 + prev(1/2) -> 1.
+        constexpr T bias = std::same_as<T, float> ? T(0x1.fffffep-2f) : T(0x1.fffffffffffffp-2);
+        x += backend::avx2::signed_magnitude(bias, x);
+    }
+    if constexpr (std::same_as<T, float>)
+        return _mm_cvtss_f32(_mm_round_ss(_mm_setzero_ps(), _mm_set_ss(x), mode));
+    else
+        return _mm_cvtsd_f64(_mm_round_sd(_mm_setzero_pd(), _mm_set_sd(x), mode));
+}
+
+template float native_integral<Direction::trunc>(float) noexcept;
+template double native_integral<Direction::trunc>(double) noexcept;
+template float native_integral<Direction::floor>(float) noexcept;
+template double native_integral<Direction::floor>(double) noexcept;
+template float native_integral<Direction::ceil>(float) noexcept;
+template double native_integral<Direction::ceil>(double) noexcept;
+template float native_integral<Direction::round>(float) noexcept;
+template double native_integral<Direction::round>(double) noexcept;
+
+}  // namespace radix::arithmetic::detail
+
 namespace radix::backend::avx2 {
 namespace {
 

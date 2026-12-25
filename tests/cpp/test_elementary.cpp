@@ -110,9 +110,21 @@ void test_sqrt() {
     }
 }
 
+void test_float_midpoints() {
+    // Binary32 inputs near output rounding breaks. Independent MPFR
+    // lower and upper evaluations agree on each rounded value.
+    check(el::exp(-0x1.b75242p+0f) == 0x1.70293p-3f, "exp midpoint");
+    check(el::exp2(-0x1.ac6f1ap-1f) == 0x1.1ea9ep-1f, "exp2 midpoint");
+    check(el::pow(0x1.914b76p-1f, 0x1.3b8f08p-8f) == 0x1.ff6654p-1f, "pow midpoint");
+    check(el::sin(0x1.95fd4ap+11f) == -0x1.e34b54p-2f, "sin midpoint");
+    check(el::cos(-0x1.360ceap+9f) == -0x1.6c3b66p-2f, "cos midpoint");
+    check(el::tan(0x1.4547a2p+8f) == -0x1.fd6de6p+2f, "tan midpoint");
+}
+
 int main() {
     test_sqrt<float, std::uint32_t>();
     test_sqrt<double, std::uint64_t>();
     test_functions<float>();
     test_functions<double>();
+    test_float_midpoints();
 }

@@ -1,3 +1,4 @@
+#include <radix/arithmetic.hpp>
 #include <radix/elementary.hpp>
 #include <radix/core/constants.hpp>
 
@@ -56,7 +57,9 @@ int main() {
                 }
                 default: first = el::pow(2., 3.) == 8.; break;
             }
-            valid[i] = first && el::log2(8.) == 3. && el::cos(0.f) == 1.f
+            valid[i] = first && radix::arithmetic::round(-1.5f) == -2.f
+                       && radix::arithmetic::floor(-1.25) == -2. && radix::arithmetic::fmod(-5., 2.) == -1.
+                       && el::log2(8.) == 3. && el::cos(0.f) == 1.f
                        && el::atan2(0., 1.) == 0. && el::sin(0.5) == 0x1.eaee8744b05f0p-2;
             thread_local LateBuffer late;
             (void)late;

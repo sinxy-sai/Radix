@@ -34,7 +34,7 @@ set_tests_properties(radix.linalg_parallel radix.linalg_serial radix.linalg_port
     PROPERTIES LABELS "linalg;backend;concurrency" TIMEOUT 60)
 
 add_executable(test_dispatch test_dispatch.cpp)
-target_link_libraries(test_dispatch PRIVATE radix::elementary Threads::Threads)
+target_link_libraries(test_dispatch PRIVATE radix::elementary radix::arithmetic Threads::Threads)
 add_test(NAME radix.dispatch COMMAND test_dispatch)
 add_test(NAME radix.dispatch_no_fma COMMAND test_dispatch)
 set_tests_properties(radix.dispatch_no_fma PROPERTIES ENVIRONMENT "RADIX_DISABLE_FMA=1")

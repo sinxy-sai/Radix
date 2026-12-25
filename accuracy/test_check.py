@@ -215,11 +215,13 @@ def test_scalar_power_seams():
     with g.context(precision=256, round=g.RoundToNearest):
         step = g.log(g.mpfr(2))/1024
         cuts = [float((k*1024+i+.5)*step) for k in (-1009, -1, 0, 1008) for i in range(1024)]
+        minus = [float((k*1024+i+.5)*step) for k in (-12, -1, 0, 45) for i in range(1024)]
         decades = [float(g.mpfr(10)**i) for i in range(-323, 309)]
     powers = np.ldexp(np.ones(2046), np.arange(-1022, 1024))
     binary_cuts = [k + (i + .5)/1024 for k in (-1021, -1, 0, 1020) for i in range(1024)]
     mantissas = 1 + np.arange(1024)/1024
     for name, points in (("exp", cuts), ("exp2", [*binary_cuts, -1021., 1021.]),
+                         ("expm1", [*minus, -8.5, 32., -2.**-8, 2.**-8]),
                          ("log", powers), ("log2", np.concatenate((powers, mantissas, mantissas/2))),
                          ("log10", np.concatenate((decades, powers)))):
         fn = getattr(elementary, name)
@@ -254,6 +256,7 @@ def test_rotation_seams():
     angles = n * (math.pi / 512)
     x = neighbors(np.concatenate([angles, angles + math.pi / 1024, angles - 2.**-27,
                                   angles + 2.**-27, angles - 2.**-18, angles + 2.**-18,
+                                  angles - 2.**-16, angles + 2.**-16,
                                   [2.**-27, 2.**-7, 4096., 2.**20]]), np.float64)
     x[::2] *= -1
     # All sixteen choices of sin/cos series across four independent lanes.

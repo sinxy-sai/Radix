@@ -113,6 +113,19 @@ python -m benchmarks.interleave path/to/previous/radix_compare path/to/current/r
 
 输出文件名中依次为从零开始的构建序号、测试模式和轮次。默认是 `full`，可用 `--mode` 选择 `entry`、`chain`、`near`、`large`、`midpoint`、`elementary` 或 `quick`。最后一种仅检查流程。比较前还应分别检查两个程序内部的标准库耗时。如果同一段基准的耗时也有很大差异，仅凭跨进程耗时无法判断实现变化带来的增益。
 
+### dev13 标量和数组对照
+
+[浮点运算对照](performance-dev13.md)分别列出 26 个运算的标量吞吐、数组吞吐和 16 个双精度初等函数的依赖链结果。用各自源码编译 dev12 和 dev13 的 `radix_compare`，再用同一个 Python 环境运行以下命令。将两个可执行文件路径换成相应的构建产物。
+
+```powershell
+python -m benchmarks.interleave build/dev13/compare-base.exe build/native/benchmarks/Release/radix_compare.exe --rounds 6 --out build/dev13/final
+python -m benchmarks.interleave build/dev13/compare-base.exe build/native/benchmarks/Release/radix_compare.exe --mode chain --rounds 3 --out build/dev13/final
+python -m accuracy.bounds
+python -m pytest -q tests/python/test_arithmetic.py tests/python/test_elementary.py accuracy/test_check.py
+```
+
+两版每个项目交替运行 9 批，每轮分别取中位数。逐轮计算参照时间除以 Radix 时间，再取各轮中位数。若某项速度比在各轮中跨过 1，需结合每轮数据判断。标量调用与数组分开统计，依赖链只统计双精度。重新测量前先结束编译和其他基准任务。
+
 ### dev12 跨版本对照
 
 [整库实测](performance-dev12.md)给出四版同机数据。原生逐元素可依次传入 dev9、dev10、dev11 和 dev12 的 `radix_compare`。线性代数使用 [linalg_compare](../benchmarks/linalg_compare.py) 的 `--older`、`--prior`、`--baseline`、`--current` 分别加载这四版桥接库，前两项可选。长内积还可通过 `--previous-python` 指向解包的 dev11 wheel。相同测量设置、不同种子的 JSON 可交给 [linalg_summary](../benchmarks/linalg_summary.py) 配对汇总。单独比较线程波动时用 [linalg_stability](../benchmarks/linalg_stability.py)，两版使用相同的迭代次数。本轮 2,048 阶测试每种子 8 个配对块，其余为 12 个。

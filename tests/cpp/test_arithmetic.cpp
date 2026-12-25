@@ -32,6 +32,22 @@ void run() {
     check(ar::round(T{-0.5}) == -1 && ar::round(T{0.5}) == 1, "ties away");
     check(ar::round(std::nextafter(T{0.5}, T{0})) == 0, "below half");
     check(ar::fmod(L::max(), L::denorm_min()) == 0, "extreme exponent difference");
+    check(identical(ar::fmod(-T{0}, T{3}), -T{0}), "zero dividend");
+    check(identical(ar::fmod(T{-1}, L::infinity()), T{-1}), "infinite divisor");
+    check(std::isnan(ar::fmod(L::infinity(), T{1})), "infinite dividend");
+    check(std::isnan(ar::fmod(T{1}, -T{0})), "negative zero divisor");
+    // The rounded quotient can land on the next integer. The remainder
+    // must still have the dividend's sign, including at an exact multiple.
+    for (T d : {T(0.1), T{1}/3, T{3}, T{5} * L::denorm_min(), std::ldexp(T{1}, L::max_exponent - 6)}) {
+        for (T k : {T{1}, T{3}, T{5}, T{31}}) {
+            const T m = k * d;
+            for (T x : {std::nextafter(m, T{0}), m, std::nextafter(m, L::infinity())}) {
+                const T r = std::fmod(x, d);
+                check(identical(ar::fmod(x, -d), r), "remainder near multiple");
+                check(identical(ar::fmod(-x, d), -r), "negative remainder near multiple");
+            }
+        }
+    }
 
     check(identical(ar::round(-T{0}), -T{0}), "round negative zero");
     check(identical(ar::round(-L::infinity()), -L::infinity()), "round infinity");

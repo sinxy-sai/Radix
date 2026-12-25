@@ -72,6 +72,16 @@ double fallback(double x) noexcept {
     return (functions().*Member)(x);
 }
 template double fallback<&Functions::exp>(double) noexcept;
+template double fallback<&Functions::exp2>(double) noexcept;
+template double fallback<&Functions::expm1>(double) noexcept;
 template double fallback<&Functions::log>(double) noexcept;
+template double fallback<&Functions::log1p>(double) noexcept;
+template double fallback<&Functions::log2>(double) noexcept;
 template double fallback<&Functions::log10>(double) noexcept;
+template double fallback<&Functions::sin>(double) noexcept;
+template double fallback<&Functions::cos>(double) noexcept;
+template double fallback<&Functions::tan>(double) noexcept;
+template double fallback<&Functions::asin>(double) noexcept;
+template double fallback<&Functions::acos>(double) noexcept;
+template double fallback<&Functions::atan>(double) noexcept;
 }  // namespace radix::elementary::detail

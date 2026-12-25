@@ -738,34 +738,129 @@ def scaled_exp_bound(table, backend):
     return error + max(radius*U, Q(1, 2**65)) + Q(1, 2**65), guard
 
 
+def float_power_bounds(src):
+    """Enclosures before conversion of the scalar float results."""
+    text = (src / "elementary/single.cpp").read_text(encoding="utf8")
+    exp_guard = constant(text, "float_exp_guard")
+    log_guard = constant(text, "float_log_guard")
+    # For widened binary32 inputs the exponent is between -149 and 127.
+    # log1p has |k| <= 128 or falls back. The inverse cells and table
+    # splits are checked for all bases below. The direct small-r series
+    # uses three terms, including for the two cells adjacent to one.
+    r = Q(12, 10000)
+    scale = constant(text, "inv_ln2")
+    ln2 = enclose(lambda: g.log(g.mpfr(2)))
+    require(distance(ln2, constant(text, "ln2")) <= U, "float ln2")
+    require(distance([1/x for x in ln2], scale) <= 2*U, "float inv_ln2")
+    log_error = scale*r**4/(4*(1-r)) + gamma(24)*151
+    # The n/1024 reduction is exact for exp2. For exp, include the
+    # rounded step multiplied by n, and the rounding of the index FMA.
+    radius = constant(text, "float_exp_radius")
+    require(ln2[1]*(HALF+2**20*U)/1024 + gamma(8)*128 < radius, "float exp reduction")
+    # |u^3 - 3u/4| <= 1/4 on [-1,1]. The scaled head is rounded
+    # once, and expm1 also includes subtraction and endpoint rounding.
+    exp_error = radius**3/24 + radius**4/(24*(1-radius)) + gamma(12)*128
+    # pow applies exp2 to RN(y*log2(x)). Include both product rounding
+    # and the propagation of the log enclosure, for every |y| <= 128.
+    require((log_error*ln2[1])*(1+Q(1, 2**30)) < log_guard, "float power propagation")
+    require(128*log_guard+exp_guard < Q(1, 2**30), "float power exponent error")
+    return {"float_quadratic_exp": (exp_error, exp_guard),
+            "float_cubic_log": (log_error, log_guard)}
+
+
+def minus_one_bound(table, kernel):
+    """Check the truncated heads and the expm1 reconstruction."""
+    r = Q(34, 100000)
+    log2 = enclose(lambda: g.log(g.mpfr(2)))
+    require(Q(-17, 2)/log2[0] - Q(1, 1024) >= -13 and
+            32/log2[0] + Q(1, 1024) < 47, "exact expm1 subtraction range")
+    cells = re.findall(r"\{(0x[0-9a-f]+)ULL, (" + HEX + r")\}", table)
+    require(len(cells) == 1024, "expm1 table")
+    b = Q(1, 2**39)
+    step_low = abs(constant(table, "step_low"))
+    # The uncut heads and tails were checked against directed MPFR
+    # endpoints by scaled_exp_bound. The first subtraction is exact.
+    for i, (bits, tail) in enumerate(cells):
+        word = int(bits, 16) + (i << 42) - (1023 << 52)
+        h = 1 + Q(word, 2**52)
+        head = 1 + Q(word & ~4095, 2**52)
+        require((head * 2**40).denominator == 1, f"expm1 head {i}")
+        rel = (h-head + h*Q(float.fromhex(tail)))/head
+        require(abs(rel) + gamma(4)*b + 48000*step_low < b,
+                f"expm1 relative correction {i}")
+    # (1+c)*exp(t) = exp(t) + c*(1+t) + c*O(t^2). This also
+    # covers the product of the two small relative corrections.
+    error = (r**5/480 + r**6/(720*(1-r)) + b*r**2/(2*(1-r)) + 4*b*b
+             + gamma(20)*(r*r+b) + 48000*U/2**65 + 2*Q(1, 2**65))
+    return error, constant(kernel, "scalar_expm1_guard")
+
+
 def float_rotation_bounds(src):
     """Binary64 enclosures used to decide a scalar binary32 rounding."""
     text = (src / "elementary/single.cpp").read_text(encoding="utf-8")
     body = text.split("float rotate(float x)", 1)[1].split("const double z =", 1)[0]
-    inv, neg_low, high = words(body)
+    inv, neg_step = words(body)
     pi = enclose(g.const_pi)
     require(distance([512/x for x in pi], inv) <= U*inv, "float rotation index")
     step = HALF + 2**21*U
     nmax = 4096*inv + step
-    require(nmax < 2**20 and high.numerator.bit_length() <= 33, "exact angle product")
-    split = distance([x/512 for x in pi], high-neg_low)
-    first = pi[1]*step/512 + nmax*(abs(neg_low)+split)
-    error = nmax*split + gamma(2)*(first + nmax*abs(neg_low))
-    r = Q(31, 10000)
+    require(nmax < 2**20, "float angle index")
+    split = distance([x/512 for x in pi], -neg_step)
+    # Include the product rounding even in a build without FMA.
+    error = nmax*(split + U*abs(neg_step)) + 2*U
+    r = constant(text, "angle_radius")
     require(pi[1]*step/512 + error < r, "float rotation radius")
     # rotation_table checks the high parts to within 2u + 2u^2.
     # Account for the table, coefficients, evaluation and both endpoints.
-    rotation = error + r**5/factorial(5) + 2*gamma(24)
+    # For u = (t/r)^2 in [0,1], u*(u-5/6) lies in [-25/144,1/6].
+    rotation = error + Q(25, 144)*r**4/24 + r**5/factorial(5) + 2*gamma(24)
     # P(t) = t + t^3/3 + 2t^5/15. Multiplying by the degree-four
     # cosine cancels the sine series through degree five. The remaining
     # terms, including both Taylor tails, cost less than 2*r^7.
     part = 2*error + 2*r**7/(1-r*r/2) + 2*gamma(28)
     require(part*2**20 < HALF, "float tangent denominator")
     # With |q| >= 2^-20 the exact denominator is at least |q|/2.
-    # Factor out (1+|p/q|)/|q| as in the kernel, allowing for division.
-    tangent = 2*part + 2*gamma(12)
+    # The exact rotation has length >= 1. Therefore |p|+|q| >= 1-2*part
+    # and 1/|q| <= (1+|p/q|)/(1-2*part) before the rounded division.
+    tangent = 2*part/(1-2*part) + 2*gamma(12)
     return {"float_rotation": (rotation, constant(text, "float_rotation_guard")),
             "float_tangent": (tangent, constant(text, "float_tangent_guard"))}
+
+
+def native_rotation_bounds(src):
+    """Absolute errors before the final addition or quotient correction."""
+    native = (src / "elementary/native.cpp").read_text(encoding="utf-8")
+    source = (src / "elementary/scalar_trig.hpp").read_text(encoding="utf-8")
+    a, b = words(source.split("Pair table_remainder(", 1)[1].split("} else", 1)[0])
+    pi = enclose(g.const_pi)
+    n = 667544
+    r = Q(31, 10000)
+    # trig_bounds checks the index range, exact first FMA and table.
+    # Here first-t need not be exact near an axis. Its absolute rounding
+    # error is bounded in terms of n*b even if t is very small.
+    reduction = n*distance([x/512 for x in pi], a+b) + gamma(4)*(n*b + U*r)
+    require(pi[1]*(HALF + 2**21*U)/512 + reduction + U*r < r, "native angle radius")
+    low = U*r + reduction
+    # Degree-six rotation. The derivative of its nonlinear tail is
+    # bounded by 2*r. The linear sum includes its FMA residual.
+    sine = (reduction + r**7/factorial(7) + 2*r*low
+            + gamma(24)*r**2 + 128*U**2)
+    # Multiply the odd tangent polynomial by the Taylor series for
+    # cosine. The terms up to degree seven agree with sine.
+    p = [Q(1), Q(1, 3), Q(2, 15), Q(17, 315)]
+    c = [Q((-1)**j, factorial(2*j)) for j in range(5)]
+    product = [sum(v*c[j-i] for i, v in enumerate(p) if 0 <= j-i < len(c)) for j in range(8)]
+    require(product[:4] == [Q((-1)**j, factorial(2*j+1)) for j in range(4)],
+            "tangent series")
+    tail = (sum(abs(v)*r**(2*j+1) for j, v in enumerate(product) if j >= 4)
+            + r**9/factorial(9) + 2*r**11/factorial(10))/(1-r*r/2)
+    # tan'(t)-1 <= 2*r^2. In units of the numerator, factor out
+    # (1+|q|) from both component errors. A second-order interaction
+    # with the denominator correction costs at most another 2^16.
+    tangent = (tail + 2*reduction + 2*r*r*low + gamma(30)*r**3
+               + 1024*U**2*2**16)
+    return {"native_rotation": (sine, constant(native, "native_rotation_guard")),
+            "native_tangent": (tangent, constant(native, "native_tangent_guard"))}
 
 
 def direct_atan_bounds(src):
@@ -811,7 +906,9 @@ def scalar_bounds(src=SRC):
     kernel = (src / "elementary/scalar_fma.hpp").read_text(encoding="utf-8")
     shared = (backend / "fused_tables.hpp").read_text(encoding="utf-8")
     checks = {"scaled_exp": scaled_exp_bound(table, backend),
-              **direct_atan_bounds(src), **float_rotation_bounds(src)}
+              "scalar_expm1": minus_one_bound(table, kernel),
+              **float_power_bounds(src), **direct_atan_bounds(src), **float_rotation_bounds(src),
+              **native_rotation_bounds(src)}
     inverse = array(table, "inverse")
     radius = Q(12, 10000)
     # exp2 shares the already checked exp table. The dyadic reduction
@@ -819,6 +916,9 @@ def scalar_bounds(src=SRC):
     # omitted relative cross term, polynomial and both endpoint additions.
     r = Q(34, 100000)
     require(max(enclose(lambda: g.log(g.mpfr(2)))) / 2048 < r, "exp2 remainder")
+    for j, c in enumerate(array(kernel, "exp2_terms"), 2):
+        ref = enclose(lambda: g.log(g.mpfr(2))**j / factorial(j))
+        require(distance(ref, c) <= U*c, f"exp2 coefficient {j}")
     exp2_error = (3*r*U + r**5/(120*(1-r)) + gamma(14)*(r**2+U)
                   + 2*Q(1, 2**65) + 16*Q(1, 2**1022))
     checks["scalar_exp2"] = exp2_error, constant(kernel, "scalar_exp2_guard")

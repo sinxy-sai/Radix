@@ -2,6 +2,7 @@
 #include "kernels/fma_ops.hpp"
 #endif
 #include "scalar_math.hpp"
+#include <array>
 
 namespace radix::elementary::detail {
 
@@ -51,6 +52,68 @@ bool edge_acos(__m128d x, __m128d a, __m128d& result) noexcept {
     return !_mm_movemask_pd(_mm_cmpneq_pd(result, upper));
 }
 }  // namespace
+
+// Expand the final rotated sine directly, without forming two series
+// for sin(t) and cos(t). The four additional coefficients fit alongside
+// each split rotation in one 64-byte cache line.
+struct RotationCell {
+    Pair s, c;
+    double c3, c4, c5, c6;
+};
+alignas(64) constexpr auto rotation_cells = [] {
+    std::array<RotationCell, 512> values{};
+    for (int i = 0; i < 512; ++i) {
+        const auto [s,c] = backend::tables::rotations[i];
+        values[i] = {s, c, -c.hi/6, s.hi/24, c.hi/120, -s.hi/720};
+    }
+    return values;
+}();
+
+inline constexpr double native_rotation_guard = 0x1p-64;
+inline constexpr double native_tangent_guard = 0x1p-72;
+
+template<backend::Op Kernel>
+double short_rotation(double x) noexcept {
+    constexpr bool cosine = Kernel == backend::Op::cos;
+    const double a = std::abs(x);
+    if (!(a <= 4096. && a >= 0x1p-7)) return circular<Kernel, Ops>(x);
+    const double code = Ops::madd(a, 256 * math::two_over_pi, math::rounding_bias);
+    const auto index = std::bit_cast<std::uint64_t>(code) + (cosine ? 256 : 0);
+    const auto r = table_remainder<Ops>(a, code - math::rounding_bias);
+    const double t = r.hi, z = t*t;
+    if constexpr (Kernel == backend::Op::tan) {
+        // Divide numerator and denominator by cos(t). A single small
+        // tangent supplies both. Keep the low word through the quotient.
+        const auto [s,c] = backend::tables::rotations[index & 511];
+        const double p = Ops::madd(z, Ops::madd(z, 17./315, 2./15), 1./3);
+        const auto u = math::fast_sum(t, Ops::madd(z*t, p, r.lo));
+        const auto num = math::add_product<Ops>(s.hi, c.hi, u.hi);
+        const auto den = math::add_product<Ops>(c.hi, -s.hi, u.hi);
+        if (std::abs(den.hi) >= 0x1p-16) {
+            const double inv = 1. / den.hi;
+            const double q = num.hi * inv;
+            const double dn = num.lo + Ops::madd(c.hi, u.lo, Ops::madd(c.lo, u.hi, s.lo));
+            const double dd = den.lo + Ops::madd(-s.hi, u.lo, Ops::madd(-s.lo, u.hi, c.lo));
+            const double e = Ops::madd(-q, den.hi, num.hi) + Ops::madd(-q, dd, dn);
+            const double g = (1. + std::abs(q)) * native_tangent_guard;
+            const double lower = Ops::madd(inv, e - g, q);
+            const double upper = Ops::madd(inv, e + g, q);
+            if (lower == upper) return toggle_sign(lower, x, 0);
+        }
+    } else {
+        const auto& b = rotation_cells[index & 511];
+        const auto head = math::add_product<Ops>(b.s.hi, b.c.hi, t);
+        const double low = Ops::madd(b.c.hi, r.lo, Ops::madd(b.c.lo, t, b.s.lo));
+        const double p = Ops::madd(t, b.c3, -.5*b.s.hi);
+        const double q = Ops::madd(t, b.c5, b.c4);
+        const double tail = Ops::madd(z*z, b.c6, Ops::madd(z, q, p));
+        const double rest = Ops::madd(z, tail, low + head.lo);
+        const double lower = head.hi + (rest - native_rotation_guard);
+        const double upper = head.hi + (rest + native_rotation_guard);
+        if (lower == upper) return toggle_sign(lower, cosine ? 0. : x, index >> 9);
+    }
+    return circular<Kernel, Ops>(x);
+}
 
 // Direct atan avoids the reciprocal reduction for |x| below 15.
 // Bin widths double with 1+|x|, bounding the Taylor radius relative
@@ -157,19 +220,34 @@ using Ops = backend::math::Portable;
 #endif
 
 double native_exp(double x) noexcept { return exponential<backend::Op::exp, Ops>(x); }
+double native_exp2(double x) noexcept { return exponential<backend::Op::exp2, Ops>(x); }
+double native_expm1(double x) noexcept { return exponential<backend::Op::expm1, Ops>(x); }
 double native_log(double x) noexcept { return logarithm<backend::Op::log, Ops>(x); }
 double native_log10(double x) noexcept { return logarithm<backend::Op::log10, Ops>(x); }
 
-// First calls through the table and subsequent direct calls use the
-// same three entry points, even in a build without hardware FMA.
-constinit const Functions native = [] {
-    auto table = kernels<Ops>(native_exp, native_log, native_log10);
+double native_log2(double x) noexcept { return logarithm<backend::Op::log2, Ops>(x); }
+double native_log1p(double x) noexcept { return log_shifted<Ops>(x); }
+
 #ifdef RADIX_HAS_FMA
-    table.atan = direct_atan;
-    table.asin = short_inverse<false>;
-    table.acos = short_inverse<true>;
+double native_sin(double x) noexcept { return short_rotation<backend::Op::sin>(x); }
+double native_cos(double x) noexcept { return short_rotation<backend::Op::cos>(x); }
+double native_tan(double x) noexcept { return short_rotation<backend::Op::tan>(x); }
+double native_asin(double x) noexcept { return short_inverse<false>(x); }
+double native_acos(double x) noexcept { return short_inverse<true>(x); }
+double native_atan(double x) noexcept { return direct_atan(x); }
+#else
+double native_sin(double x) noexcept { return circular<backend::Op::sin, Ops>(x); }
+double native_cos(double x) noexcept { return circular<backend::Op::cos, Ops>(x); }
+double native_tan(double x) noexcept { return circular<backend::Op::tan, Ops>(x); }
+double native_asin(double x) noexcept { return inverse<Ops, false>(x); }
+double native_acos(double x) noexcept { return inverse<Ops, true>(x); }
+double native_atan(double x) noexcept { return arctangent<Ops>(x); }
 #endif
-    return table;
-}();
+
+// First calls through the table and subsequent direct calls use the
+// same entry points, even in a build without hardware FMA.
+constinit const Functions native{
+    native_sin, native_cos, native_tan, native_asin, native_acos, native_atan, angle<Ops>,
+    native_exp, native_exp2, native_expm1, native_log, native_log1p, native_log2, native_log10, power<Ops>};
 
 }  // namespace radix::elementary::detail

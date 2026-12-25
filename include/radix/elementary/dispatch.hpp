@@ -5,6 +5,9 @@
 namespace radix::elementary::detail {
 
 namespace single {
+float exp(float x) noexcept;
+float log(float x) noexcept;
+float log10(float x) noexcept;
 float expm1(float x) noexcept;
 float exp2(float x) noexcept;
 float log1p(float x) noexcept;
@@ -41,8 +44,18 @@ inline const Functions& functions() noexcept {
 // through the resolver, so unsupported CPUs never enter the FMA object.
 extern const Functions native;
 double native_exp(double) noexcept;
+double native_exp2(double) noexcept;
+double native_expm1(double) noexcept;
 double native_log(double) noexcept;
+double native_log1p(double) noexcept;
+double native_log2(double) noexcept;
 double native_log10(double) noexcept;
+double native_sin(double) noexcept;
+double native_cos(double) noexcept;
+double native_tan(double) noexcept;
+double native_asin(double) noexcept;
+double native_acos(double) noexcept;
+double native_atan(double) noexcept;
 
 // The float approximation may use the native ISA. Route unsupported
 // processors and the first (resolving) call through the double table.

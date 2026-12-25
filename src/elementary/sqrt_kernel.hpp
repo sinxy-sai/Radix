@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #if defined(__x86_64__) || defined(_M_X64)
-#include <emmintrin.h>
+#include <radix/elementary.hpp>
 #endif
 
 namespace radix::elementary::detail {
@@ -45,15 +45,10 @@ T digit_sqrt(T x) noexcept {
     return std::ldexp(static_cast<T>(root), e / 2 - (p - 1));
 }
 
-// SSE2 is part of the x86-64 baseline, independent of AVX2 dispatch.
-// Round in the requested format, including for a single float.
 template<Real T>
 inline T scalar_sqrt(T x) noexcept {
 #if defined(__x86_64__) || defined(_M_X64)
-    if constexpr (std::same_as<T, float>)
-        return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
-    else
-        return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x)));
+    return elementary::sqrt(x);
 #else
     return digit_sqrt(x);
 #endif

@@ -66,32 +66,16 @@ T integral_part(T x) noexcept {
     return std::bit_cast<T>(bits & ~mask);
 }
 
-}  // namespace detail
-
-template<Real T>
-T trunc(T x) noexcept {
-    return detail::integral_part<false>(x);
+template<Direction Kernel, Real T>
+T portable_integral(T x) noexcept {
+    const T t = integral_part<Kernel == Direction::round>(x);
+    if constexpr (Kernel == Direction::floor) return t > x ? t - T{1} : t;
+    if constexpr (Kernel == Direction::ceil) return t < x ? t + T{1} : t;
+    return t;
 }
 
 template<Real T>
-T floor(T x) noexcept {
-    const T t = arithmetic::trunc(x);
-    return t > x ? t - T{1} : t;
-}
-
-template<Real T>
-T ceil(T x) noexcept {
-    const T t = arithmetic::trunc(x);
-    return t < x ? t + T{1} : t;
-}
-
-template<Real T>
-T round(T x) noexcept {
-    return detail::integral_part<true>(x);
-}
-
-template<Real T>
-T fmod(T x, T y) noexcept {
+T integer_remainder(T x, T y) noexcept {
     if (!std::isfinite(x) || std::isnan(y) || y == 0) return constants::quiet_nan<T>;
     const T ax = arithmetic::abs(x), ay = arithmetic::abs(y);
     if (ax < ay) return x;
@@ -121,6 +105,67 @@ T fmod(T x, T y) noexcept {
         : static_cast<U>(r << (exponent - 1));
     return std::copysign(std::bit_cast<T>(encoded), x);
 }
+
+template float integer_remainder(float, float) noexcept;
+template double integer_remainder(double, double) noexcept;
+
+constinit std::atomic<bool> use_rounding{};
+constinit std::atomic<bool> use_remainder{};
+
+template<Direction D, Real T>
+T resolve_integral(T x) noexcept {
+#ifdef RADIX_HAS_AVX2
+    if (backend::avx2_enabled()) {
+        use_rounding.store(true, std::memory_order_relaxed);
+        return native_integral<D>(x);
+    }
+#endif
+    return portable_integral<D>(x);
+}
+template<Real T>
+T resolve_remainder(T x, T y) noexcept {
+#ifdef RADIX_HAS_FMA
+    if (backend::fma_enabled()) {
+        use_remainder.store(true, std::memory_order_relaxed);
+        return native_remainder(x, y);
+    }
+#endif
+    return integer_remainder(x, y);
+}
+
+#ifndef RADIX_HAS_AVX2
+template<Direction D, Real T>
+T native_integral(T x) noexcept { return portable_integral<D>(x); }
+template float native_integral<Direction::trunc>(float) noexcept;
+template double native_integral<Direction::trunc>(double) noexcept;
+template float native_integral<Direction::floor>(float) noexcept;
+template double native_integral<Direction::floor>(double) noexcept;
+template float native_integral<Direction::ceil>(float) noexcept;
+template double native_integral<Direction::ceil>(double) noexcept;
+template float native_integral<Direction::round>(float) noexcept;
+template double native_integral<Direction::round>(double) noexcept;
+#endif
+#ifndef RADIX_HAS_FMA
+template<Real T>
+T native_remainder(T x, T y) noexcept { return integer_remainder(x, y); }
+template float native_remainder(float, float) noexcept;
+template double native_remainder(double, double) noexcept;
+#endif
+
+// Inline callers in other translation units need these symbols even
+// when the compiler inlines every use within this object.
+template float resolve_integral<Direction::trunc>(float) noexcept;
+template double resolve_integral<Direction::trunc>(double) noexcept;
+template float resolve_integral<Direction::floor>(float) noexcept;
+template double resolve_integral<Direction::floor>(double) noexcept;
+template float resolve_integral<Direction::ceil>(float) noexcept;
+template double resolve_integral<Direction::ceil>(double) noexcept;
+template float resolve_integral<Direction::round>(float) noexcept;
+template double resolve_integral<Direction::round>(double) noexcept;
+template float resolve_remainder(float, float) noexcept;
+template double resolve_remainder(double, double) noexcept;
+
+}  // namespace detail
 
 RADIX_SIMD_UNARY(abs);
 RADIX_SIMD_UNARY(trunc);

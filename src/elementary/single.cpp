@@ -35,51 +35,108 @@ inline float checked(double v, double radius, Fn retry) noexcept {
     return static_cast<float>(retry());
 }
 
-// The 1024-cell grid bounds |t| by 0.000339. The cubic remainder
-// is below 6e-16. Use the whole biased table word for reconstruction.
-template<bool Two>
-inline double exponential(double x) noexcept {
-    const double code = fma_step(x, Two ? 1024. : 1024. * inv_ln2, rounding_bias);
-    const double n = code - rounding_bias;
-    const auto bits = std::bit_cast<std::uint64_t>(code);
-    const auto head = grid::powers[bits & 1023].biased;
-    const double h = std::bit_cast<double>(head + (bits << 42));
-    const double t = Two ? (x - n / 1024.) * ln2 : fma_step(-grid::step, n, x);
-    const double p = fma_step(t * t, fma_step(1./6, t, .5), t);
-    return fma_step(p, h, h);
-}
-
-// Interleave rounded cell values and reciprocals, keeping both in one
-// cache line. Positive binary32 inputs are normal after widening.
-struct LogCell { double inverse, value; };
-constexpr auto logs = [] {
-    std::array<LogCell, 1024> t{};
-    for (int i = 0; i < 1024; ++i)
-        t[i] = {grid::inverse[i], grid::natural[i] + backend::grid::tails[i]};
-    return t;
+// Keep only the biased heads. A binary32 result needs neither the
+// second word nor the degree-four correction used by the double kernel.
+alignas(64) constexpr auto powers = [] {
+    std::array<std::uint64_t, 1024> out{};
+    for (unsigned i = 0; i < out.size(); ++i) out[i] = grid::powers[i].biased;
+    return out;
 }();
 
-inline double log_positive(double x) noexcept {
-    const auto word = std::bit_cast<std::uint64_t>(x);
-    const auto& cell = logs[(word >> 42) & 1023];
-    const auto m = std::bit_cast<double>((word & 0xfffffffffffffULL) | 0x3ff0000000000000ULL);
-    const double r = fma_step(m, cell.inverse, -1.);
-    const double base = fma_step(static_cast<int>(word >> 52) - 1023, ln2, cell.value);
-    const double z = r * r;
-    const double t = fma_step(-.25, z, fma_step(1./3, r, -.5));
-    return fma_step(z, t, r) + base;
+constexpr double float_exp_guard = 0x1p-38;
+constexpr double float_log_guard = 0x1p-39;
+constexpr double float_power_guard = float_exp_guard + 128 * float_log_guard;
+// Relative error times 2^53 bounds the distance in binary64 spacings.
+// Include slack for converting a bound on the scaled head to one on v.
+constexpr unsigned exp_margin = 1u << 16;
+constexpr unsigned pow_margin = 1u << 22;
+static_assert(float_exp_guard * 0x1.01p53 < exp_margin);
+static_assert(float_power_guard * 0x1.01p53 < pow_margin);
+
+// Replace the cubic term by its best linear approximation on [-R,R].
+// t^3 - 3R^2*t/4 has peak magnitude R^3/4.
+constexpr double float_exp_radius = 0x1.64840e1719f80p-12;
+constexpr double linear = 1. + float_exp_radius * float_exp_radius / 8;
+
+enum class Exponent { natural, binary, minus_one, power };
+
+template<Exponent Kind, class Fn>
+inline float exponential(double x, Fn retry) noexcept {
+    constexpr bool two = Kind == Exponent::binary || Kind == Exponent::power;
+    // At this exponent an increment of one in the low bits denotes
+    // 1/1024. Adding and subtracting the bias leaves n/1024 directly.
+    constexpr double bias = two ? rounding_bias * 0x1p-10 : rounding_bias;
+    const double code = two ? x + bias : fma_step(x, 1024. * inv_ln2, bias);
+    const auto bits = std::bit_cast<std::uint64_t>(code);
+    const double h = std::bit_cast<double>(powers[bits & 1023] + (bits << 42));
+    const double n = code - bias;
+    const double t = two ? x - n : fma_step(-grid::step, n, x);
+    constexpr double slope = two ? ln2 : 1.;
+    const double p = t * fma_step(.5 * slope * slope, t, linear * slope);
+    if constexpr (Kind == Exponent::minus_one) {
+        // Subtracting one can round at a much coarser spacing than h.
+        return checked(fma_step(h, p, h) - 1., (1. + h) * float_exp_guard, retry);
+    }
+    // All candidate outputs are normal in binary32. The discarded
+    // 29 bits put the midpoint at 2^28. Allow 2^16 binary64 spacings
+    // for the relative error, or 2^22 for propagated pow errors.
+    const double v = fma_step(h, p, h);
+    constexpr unsigned half = 1u << 28;
+    constexpr unsigned margin = Kind == Exponent::power ? pow_margin : exp_margin;
+    const unsigned low = static_cast<unsigned>(std::bit_cast<std::uint64_t>(v)) & (2 * half - 1);
+    if (low - half + margin > 2 * margin) return static_cast<float>(v);
+    return static_cast<float>(retry());
 }
 
-template<Functions::Unary Functions::*Member>
+// Use base-2 coordinates for log2 and pow so that the exponent is
+// added exactly as an integer. The same cells also serve ln and log10.
+struct LogCell { double inverse, value; };
+template<bool Binary>
+alignas(64) constexpr auto logs = [] {
+    std::array<LogCell, 1024> out{};
+    for (unsigned i = 0; i < out.size(); ++i)
+        out[i] = {grid::inverse[i], Binary ? grid::binary[i] + grid::binary_low[i]
+                                            : grid::natural[i] + backend::grid::tails[i]};
+    return out;
+}();
+
+template<bool Binary>
+inline double log_positive(double x) noexcept {
+    const auto word = std::bit_cast<std::uint64_t>(x);
+    const auto& cell = logs<Binary>[(word >> 42) & 1023];
+    const auto m = std::bit_cast<double>((word & 0xfffffffffffffULL) | 0x3ff0000000000000ULL);
+    const double r = fma_step(m, cell.inverse, -1.);
+    const double k = static_cast<int>(word >> 52) - 1023;
+    const double base = Binary ? k + cell.value : fma_step(k, ln2, cell.value);
+    constexpr double scale = Binary ? inv_ln2 : 1.;
+    const double t = fma_step(scale/3, r, -.5*scale);
+    return fma_step(r, fma_step(t, r, scale), base);
+}
+
+template<Functions::Unary Functions::*Member, bool Binary = false>
 inline float logarithm(float x, double arg, double factor) noexcept {
     const auto retry = [=] { return (functions().*Member)(x); };
     constexpr auto inf = 0x7ff0000000000000ULL;
     if (std::bit_cast<std::uint64_t>(arg) - 1 >= inf - 1) return static_cast<float>(retry());
-    return checked(log_positive(arg) * factor, 0x1p-40, retry);
+    return checked(log_positive<Binary>(arg) * factor, float_log_guard, retry);
 }
 
-constexpr double float_rotation_guard = 0x1p-43;
-constexpr double float_tangent_guard = 0x1p-42;
+constexpr double float_rotation_guard = 0x1p-39;
+constexpr double float_tangent_guard = 0x1p-38;
+constexpr double angle_radius = 0x1.9652bd3c36113p-9;  // 0.0031
+
+// Approximate t^4 by (5/6) R^2 t^2. The maximum absolute residual
+// is at most 25 R^4/144. Fold it into the existing quadratic term.
+struct Rotation { double s, c, c2, c3; };
+alignas(64) constexpr auto rotations = [] {
+    std::array<Rotation, 512> values{};
+    constexpr double second = -.5 + (5./144) * angle_radius * angle_radius;
+    for (unsigned i = 0; i < values.size(); ++i) {
+        const auto [s, c] = tables::rotations[i];
+        values[i] = {s.hi, c.hi, second * s.hi, -c.hi/6};
+    }
+    return values;
+}();
 
 template<bool Cos, bool Tan>
 float rotate(float x) noexcept {
@@ -89,24 +146,21 @@ float rotate(float x) noexcept {
     const double code = fma_step(a, 0x1.45f306dc9c883p+7, rounding_bias);
     const double n = code - rounding_bias;
     const auto phase = std::bit_cast<std::uint64_t>(code) + (Cos ? 256 : 0);
-    const auto& cell = tables::rotations[phase & 511];
-    // At most 20 bits in n. The high pi/512 product is exact.
-    const double t = fma_step(n, -0x1.0b4611a626331p-42, a - n * 0x1.921fb544p-8);
+    const auto& cell = rotations[phase & 511];
+    const double t = fma_step(n, -0x1.921fb54442d18p-8, a);
     const double z = t * t;
-    const double s = cell.sine.hi, c = cell.cosine.hi;
+    const double s = cell.s, c = cell.c;
     if constexpr (Tan) {
         // Divide both rotation components by cos(t). The same small
         // tangent supplies numerator and denominator, including at poles.
         const double r = fma_step(t * z, fma_step(z, 2./15, 1./3), t);
         const double p = fma_step(c, r, s), q = fma_step(-s, r, c);
         if (std::abs(q) < 0x1p-20) return static_cast<float>(retry());
-        const double inv = 1. / q;
-        const double v = toggle_sign(p * inv, x, 0);
-        return checked(v, (1. + std::abs(v)) * (float_tangent_guard * std::abs(inv)), retry);
+        const double v = toggle_sign(p / q, x, 0);
+        const double scale = 1. + std::abs(v);
+        return checked(v, scale * (float_tangent_guard * scale), retry);
     }
-    // Degree four in t, with |t| <= pi/1024. The omitted fifth
-    // order term is below 2.3e-15 even for a unit slope.
-    const double tail = fma_step(t * (-1./6), c, s * fma_step(z, 1./24, -.5));
+    const double tail = fma_step(t, cell.c3, cell.c2);
     const double p = fma_step(z, tail, fma_step(c, t, s));
     return checked(toggle_sign(p, Cos ? 0. : x, phase >> 9), float_rotation_guard, retry);
 }
@@ -136,28 +190,35 @@ inline float inverse(float x) noexcept {
 }
 }  // namespace
 
-float exp2(float x) noexcept {
-    if (!(std::abs(x) <= 126)) return static_cast<float>(functions().exp2(x));
-    const double v = exponential<true>(x);
-    return checked(v, v * 0x1p-43, [=] { return functions().exp2(x); });
-}
-float expm1(float x) noexcept {
-    if (!(std::abs(x) <= 87)) return static_cast<float>(functions().expm1(x));
-    const double v = exponential<false>(x);
-    return checked(v - 1., (1. + v) * 0x1p-43, [=] { return functions().expm1(x); });
+float exp(float x) noexcept {
+    const auto retry = [=] { return functions().exp(x); };
+    if (!(std::abs(x) <= 87)) return static_cast<float>(retry());
+    return exponential<Exponent::natural>(x, retry);
 }
 
-float log2(float x) noexcept { return logarithm<&Functions::log2>(x, x, inv_ln2); }
+float exp2(float x) noexcept {
+    const auto retry = [=] { return functions().exp2(x); };
+    if (!(std::abs(x) <= 126)) return static_cast<float>(retry());
+    return exponential<Exponent::binary>(x, retry);
+}
+
+float expm1(float x) noexcept {
+    const auto retry = [=] { return functions().expm1(x); };
+    if (!(std::abs(x) <= 87)) return static_cast<float>(retry());
+    return exponential<Exponent::minus_one>(x, retry);
+}
+
+float log(float x) noexcept { return logarithm<&Functions::log>(x, x, 1.); }
+float log10(float x) noexcept { return logarithm<&Functions::log10>(x, x, grid::scale); }
+float log2(float x) noexcept { return logarithm<&Functions::log2, true>(x, x, 1.); }
 float log1p(float x) noexcept { return logarithm<&Functions::log1p>(x, 1. + x, 1.); }
 
 float pow(float x, float y) noexcept {
     const auto retry = [=] { return functions().pow(x, y); };
-    if (x > 0 && std::isfinite(x) && std::abs(y) <= 128) {
-        const double p = log_positive(x) * y;
-        if (std::abs(p) <= 87) {
-            const double v = exponential<false>(p);
-            return checked(v, v * ((1. + std::abs(double(y))) * 0x1p-40), retry);
-        }
+    const auto word = std::bit_cast<std::uint32_t>(x);
+    if (word - 1 < 0x7f7fffffu && std::abs(y) <= 128) {
+        const double p = log_positive<true>(x) * y;
+        if (std::abs(p) <= 126) return exponential<Exponent::power>(p, retry);
     }
     return static_cast<float>(retry());
 }

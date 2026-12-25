@@ -1,6 +1,7 @@
 #pragma once
 
 #include "kernels/scaled_exp.hpp"
+#include <array>
 #include <bit>
 #include <cstdint>
 
@@ -31,9 +32,12 @@ RADIX_KERNEL_INLINE backend::grid::Endpoints<double> scalar_exp(double x) noexce
     return grid::scaled_exp<Ops>(x, encoded, h, grid::exp_words[i+1]);
 }
 
-// For exp2 the 1/1024 reduction is exact. Here |a| <= ln(2)/2048.
-// Allow 2^-62 for replacing ln(2) by its high word, the rounded
-// product, the omitted a*relative term, and degree-four truncation.
+// Evaluate the polynomial directly in the exact dyadic remainder.
+// Folding powers of ln(2) into the coefficients removes a dependency
+// on the leading multiplication.
+inline constexpr double exp2_terms[] {
+    0x1.ebfbdff82c58fp-3, 0x1.c6b08d704a0c0p-5, 0x1.3b2ab6fba4e77p-7
+};
 template<class Ops>
 RADIX_KERNEL_INLINE backend::grid::Endpoints<double> scalar_exp2(double x) noexcept {
     namespace grid = backend::grid;
@@ -44,12 +48,45 @@ RADIX_KERNEL_INLINE backend::grid::Endpoints<double> scalar_exp2(double x) noexc
     const auto biased = std::bit_cast<std::uint64_t>(grid::exp_words[i]);
     const double h = std::bit_cast<double>(biased + (bits << grid::exp_shift));
     const double n = encoded - backend::math::rounding_bias;
-    const double a = (x - n * 0x1p-10) * (1024 * scalar::step);
-    const double z = a * a;
-    const double p = Ops::madd(z, 1./24, Ops::madd(a, 1./6, .5));
+    const double t = x - n * 0x1p-10;
+    const double a = t * (1024 * scalar::step);
+    const double z = t * t;
+    const double p = Ops::madd(z, exp2_terms[2], Ops::madd(t, exp2_terms[1], exp2_terms[0]));
     const double small = Ops::madd(z, p, grid::exp_words[i + 1]);
     return {Ops::madd(h, (a - guard) + small, h),
             Ops::madd(h, (a + guard) + small, h)};
+}
+
+// Clear twelve low bits of the biased head. In the expm1 fast range
+// the scaled head is a multiple of 2^-53 and is below 2^47, so h-1
+// is exact even for h < 1/2. Move the removed bits into the correction.
+inline constexpr double scalar_expm1_guard = 0x1p-62;
+alignas(64) inline constexpr auto minus_one_cells = [] {
+    std::array<scalar::Power, 1024> out{};
+    for (std::uint64_t i = 0; i < 1024; ++i) {
+        const auto cell = scalar::powers[i];
+        const auto bits = cell.biased + (i << 42);
+        const double full = std::bit_cast<double>(bits);
+        const double head = std::bit_cast<double>(bits & ~0xfffULL);
+        out[i] = {cell.biased & ~0xfffULL, ((full - head) + full * cell.relative) / head};
+    }
+    return out;
+}();
+
+template<class Ops>
+RADIX_KERNEL_INLINE backend::grid::Endpoints<double> scalar_expm1(double x) noexcept {
+    const double code = Ops::madd(x, backend::grid::exp_steps, backend::math::rounding_bias);
+    const double n = code - backend::math::rounding_bias;
+    const auto bits = std::bit_cast<std::uint64_t>(code);
+    const auto& cell = minus_one_cells[bits & 1023];
+    const double h = std::bit_cast<double>(cell.biased + (bits << 42));
+    const double t = Ops::madd(-n, scalar::step, x);
+    const double z = t * t;
+    const double c = Ops::madd(-n, scalar::step_low, cell.relative);
+    const double p = Ops::madd(z, 1./24, Ops::madd(t, scalar::cubic, .5));
+    const double small = Ops::madd(z, p, Ops::madd(t, c, c));
+    return {Ops::madd(h, (t - scalar_expm1_guard) + small, h - 1.),
+            Ops::madd(h, (t + scalar_expm1_guard) + small, h - 1.)};
 }
 
 // Interleave the existing high and low words at compile time. A cell
