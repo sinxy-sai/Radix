@@ -33,6 +33,14 @@ set_tests_properties(radix.linalg_avx2 PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS
 set_tests_properties(radix.linalg_parallel radix.linalg_serial radix.linalg_portable radix.linalg_avx2
     PROPERTIES LABELS "linalg;backend;concurrency" TIMEOUT 60)
 
+add_executable(test_array test_array.cpp)
+target_link_libraries(test_array PRIVATE radix::elementary radix::arithmetic Threads::Threads)
+add_test(NAME radix.array COMMAND test_array)
+add_test(NAME radix.array_serial COMMAND test_array)
+set_tests_properties(radix.array PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=4")
+set_tests_properties(radix.array_serial PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=1")
+set_tests_properties(radix.array radix.array_serial PROPERTIES LABELS "core;concurrency" TIMEOUT 60)
+
 add_executable(test_dispatch test_dispatch.cpp)
 target_link_libraries(test_dispatch PRIVATE radix::elementary radix::arithmetic Threads::Threads)
 add_test(NAME radix.dispatch COMMAND test_dispatch)

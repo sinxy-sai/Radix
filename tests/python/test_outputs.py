@@ -65,8 +65,9 @@ def test_out_shapes_and_overlap():
         el.exp(a, out=out.ravel())
     with pytest.raises(TypeError):
         el.exp(a, out=out.astype(np.float32))
-    with pytest.raises(TypeError):
-        el.exp(a, out=out[:, ::-1])
+    reversed_out = out[:, ::-1]
+    assert el.exp(a, out=reversed_out) is reversed_out
+    np.testing.assert_array_equal(reversed_out, el.exp(a))
     out.flags.writeable = False
     with pytest.raises(ValueError):
         el.exp(a, out=out)

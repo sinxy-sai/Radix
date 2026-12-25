@@ -4,7 +4,7 @@
 #include <radix/core/buffer.hpp>
 #include <radix/core/backend.hpp>
 #include "operations.hpp"
-#include "core/buffer_access.hpp"
+#include "core/memory/buffer_access.hpp"
 #include "scalar/elementwise.hpp"
 
 namespace radix::backend {

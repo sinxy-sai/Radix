@@ -1,12 +1,13 @@
 #pragma once
 
 #include <radix/core/matrix.hpp>
+#include <radix/core/execution.hpp>
 
 namespace radix::linalg {
 
 // Maximum participants per operation, including the caller. Set
 // RADIX_NUM_THREADS before the first parallel operation to override it.
-[[nodiscard]] std::size_t thread_limit() noexcept;
+using execution::thread_limit;
 
 // Best available register kernel. Small or exceptional inputs may use a fallback.
 [[nodiscard]] const char* gemm_backend() noexcept;

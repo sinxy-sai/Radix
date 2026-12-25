@@ -4,9 +4,9 @@
 #include "pairs.hpp"
 #include "panel.hpp"
 #include "fixed.hpp"
-#include "../parallel.hpp"
+#include <radix/linalg.hpp>
 #include "backend/simd/features.hpp"
-#include "core/buffer_access.hpp"
+#include "core/memory/buffer_access.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -663,7 +663,7 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
         alignas(64) Phase packed{jobs};
         alignas(64) Phase converted{peaks.size()};
         alignas(64) std::atomic<std::size_t> next_panel{};
-        parallel_for(jobs + tasks, participants, [&](std::size_t t) {
+        execution::parallel_for(jobs + tasks, participants, [&](std::size_t t) {
             if (t < jobs) {
                 // Start the strided, wider right panels first. Leave
                 // shorter contiguous row jobs to drain the packing queue.
@@ -691,7 +691,7 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
         prepare();
         if (fixed.depth)
             for (std::size_t i = 0; i < peaks.size(); ++i) convert(i);
-        if (mode == Mode::product) parallel_for(tasks, participants, compute);
+        if (mode == Mode::product) execution::parallel_for(tasks, participants, compute);
     }
     if (mode == Mode::zero) {
         for (std::size_t i = 0; i < m; ++i)

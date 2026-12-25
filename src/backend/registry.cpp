@@ -1,4 +1,5 @@
 #include "simd/features.hpp"
+#include "core/execution/context.hpp"
 
 #include <array>
 #if defined(RADIX_HAS_AVX2) && defined(_MSC_VER)
@@ -142,8 +143,10 @@ Kernel select(Op op, unsigned bits, std::size_t n, bool broadcast) noexcept {
     const auto& host = policy();
     const auto& route = (bits == 32 ? host.single : host.dual)[static_cast<unsigned>(op)];
     if (n < route.minimum || !n) return Kernel::scalar;
+    const auto cap = execution::detail::active.simd;
+    if (cap == execution::Simd::scalar) return Kernel::scalar;
     if (n <= route.short_end) return Kernel::short_fma;
-    if (route.wide_start && n >= route.wide_start && !broadcast) return Kernel::avx512;
+    if (route.wide_start && n >= route.wide_start && !broadcast && cap == execution::Simd::automatic) return Kernel::avx512;
     return route.main;
 }
 

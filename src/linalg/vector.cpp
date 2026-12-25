@@ -4,7 +4,7 @@
 #include <radix/elementary.hpp>
 #include "kernels/dispatch.hpp"
 #include "backend/simd/features.hpp"
-#include "parallel.hpp"
+#include <radix/core/execution.hpp>
 
 #include <algorithm>
 #include <array>
@@ -21,7 +21,7 @@ RADIX_COLD auto parallel_reduce(VectorView<T> x, const Fn& block) {
     using Partial = decltype(block(x, 0));
     std::array<Partial, 64> partials;
     const auto length = x.size() / chunks;
-    detail::parallel_for(chunks, chunks, [&](std::size_t i) {
+    execution::parallel_for(chunks, chunks, [&](std::size_t i) {
         const auto first = length * i;
         const auto count = i + 1 == chunks ? x.size() - first : length;
         partials[i] = block(x.subspan(first, count), first);

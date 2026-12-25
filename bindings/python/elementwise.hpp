@@ -1,8 +1,9 @@
 #pragma once
 
-#include "arrays.hpp"
+#include "strided.hpp"
 #include <algorithm>
 #include <tuple>
+#include <string>
 
 namespace binding {
 
@@ -35,15 +36,14 @@ py::object run(Unary<T> fn, py::handle input) {
     return restore(compute(fn, values(x)), x);
 }
 
-template<radix::Real T>
-py::object run(Binary<T> fn, py::handle left, py::handle right, bool normalized) {
+template<radix::Real T, class Into>
+py::object run(Binary<T> fn, Into write, py::handle left, py::handle right) {
     const auto x = py::reinterpret_borrow<Array<T>>(left);
     const auto y = py::reinterpret_borrow<Array<T>>(right);
-    // Same number of elements is insufficient, for example (m,1) and (1,m).
-    if (!normalized && (x.ndim() != y.ndim() ||
-        (x.ndim() && !std::equal(x.shape(), x.shape() + x.ndim(), y.shape()))))
-        throw radix::ShapeError("incompatible input dimensions");
-    return restore(compute(fn, values(x), values(y)), x.size() == 1 ? y : x);
+    if (equal_shape(x, y) || (x.size() == 1 && x.ndim() <= y.ndim()))
+        return restore(compute(fn, values(x), values(y)), y);
+    if (y.size() == 1 && y.ndim() <= x.ndim()) return restore(compute(fn, values(x), values(y)), x);
+    return strided<T>(write, py::none(), left, right);
 }
 
 // Python's public wrappers supply the normalizer positionally. Avoid
@@ -77,7 +77,26 @@ py::object direct_array(Binary<T> fn, PyObject* const* args) {
                          py::reinterpret_borrow<Array<T>>(args[1]));
 }
 
-template<auto F32, auto F64, bool Short>
+// Match exact NumPy scalar types only. Subclasses and mixed inputs still
+// use the public normalization rules. NumPy owns both type objects.
+template<class T>
+bool numpy_scalar(PyObject* obj) {
+    static auto* type = py::dtype::of<T>().attr("type").ptr();
+    return reinterpret_cast<PyObject*>(Py_TYPE(obj)) == type;
+}
+
+template<class T, auto Scalar, bool BinaryOp>
+PyObject* direct_scalar(PyObject* const* args) {
+    if (!numpy_scalar<T>(args[0])) return nullptr;
+    if constexpr (BinaryOp) {
+        if (!numpy_scalar<T>(args[1])) return nullptr;
+        return PyFloat_FromDouble(Scalar(static_cast<T>(as_double(args[0])), static_cast<T>(as_double(args[1]))));
+    } else {
+        return PyFloat_FromDouble(Scalar(static_cast<T>(as_double(args[0]))));
+    }
+}
+
+template<auto F32, auto F64, auto S32, auto S64, bool Short>
 void expose(py::module_ m, const char* name, py::cpp_function fallback) {
     constexpr auto dispatch = +[](PyObject* slow, PyObject* const* args, Py_ssize_t n,
                                    PyObject* keywords) -> PyObject* {
@@ -86,6 +105,8 @@ void expose(py::module_ m, const char* name, py::cpp_function fallback) {
             try {
                 if (auto v = direct_array<Short>(F64, args)) return v.release().ptr();
                 if (auto v = direct_array<Short>(F32, args)) return v.release().ptr();
+                if (auto* v = direct_scalar<double, S64, expected == 3>(args)) return v;
+                if (auto* v = direct_scalar<float, S32, expected == 3>(args)) return v;
             } catch (py::error_already_set& e) {
                 e.restore();
                 return nullptr;
@@ -105,63 +126,55 @@ void expose(py::module_ m, const char* name, py::cpp_function fallback) {
     m.add_object(name, py::reinterpret_steal<py::object>(callable));
 }
 
-template<Unary<float> f32, Unary<double> f64, bool Short = false>
-void unary(py::module_ m, const char* name, double (*scalar)(double)) {
-    expose<f32, f64, Short>(m, name, py::cpp_function([=](py::handle x, py::handle normalize) -> py::object {
-        if (scalar_input(x)) return py::float_(scalar(as_double(x)));
+template<Unary<float> f32, Unary<double> f64, auto I32, auto I64,
+         float (*S32)(float), double (*S64)(double), bool Short = false>
+void unary(py::module_ m, const char* name) {
+    m.def((std::string(name) + "_into").c_str(), [](py::handle x, py::handle out, py::handle normalize) {
+        if (ready<double>(x)) return into<double, Short>(I64, out, x);
+        if (ready<float>(x)) return into<float, Short>(I32, out, x);
+        const auto a = normalize(x);
+        return py::array_t<float, 0>::check_(a) ? into<float>(I32, out, a) : into<double>(I64, out, a);
+    });
+    expose<f32, f64, S32, S64, Short>(m, name, py::cpp_function([=](py::handle x, py::handle normalize) -> py::object {
+        if (scalar_input(x)) return py::float_(S64(as_double(x)));
         const auto a = normalize.is_none() ? py::reinterpret_borrow<py::object>(x) : normalize(x);
         if (ready<double>(a)) return run(f64, a);
         if (ready<float>(a)) return run(f32, a);
-        throw py::type_error("expected a contiguous real array");
+        if (py::array_t<float, 0>::check_(a)) return strided<float>(I32, py::none(), a);
+        return strided<double>(I64, py::none(), a);
     }, py::name(name), py::arg("x"), py::arg("normalize") = py::none()));
 }
 
-template<Binary<float> f32, Binary<double> f64, bool Short = false>
-void binary(py::module_ m, const char* name, double (*scalar)(double, double)) {
-    expose<f32, f64, Short>(m, name, py::cpp_function([=](py::handle x, py::handle y, py::handle normalize) -> py::object {
+template<Binary<float> f32, Binary<double> f64, auto I32, auto I64,
+         float (*S32)(float, float), double (*S64)(double, double), bool Short = false>
+void binary(py::module_ m, const char* name) {
+    m.def((std::string(name) + "_into").c_str(), [](py::handle x, py::handle y, py::handle out,
+                                                  py::handle normalize) {
+        if (ready<double>(x) && ready<double>(y)) return into<double, Short>(I64, out, x, y);
+        if (ready<float>(x) && ready<float>(y)) return into<float, Short>(I32, out, x, y);
+        const auto args = normalize(x, y).cast<py::tuple>();
+        if (args.size() != 2) throw py::type_error("invalid normalized inputs");
+        return py::array_t<float, 0>::check_(args[0]) ? into<float>(I32, out, args[0], args[1])
+                                                      : into<double>(I64, out, args[0], args[1]);
+    });
+    expose<f32, f64, S32, S64, Short>(m, name, py::cpp_function([=](py::handle x, py::handle y, py::handle normalize) -> py::object {
         if (scalar_input(x) && scalar_input(y))
-            return py::float_(scalar(as_double(x), as_double(y)));
+            return py::float_(S64(as_double(x), as_double(y)));
         const auto args = normalize.is_none() ? py::make_tuple(x, y) : normalize(x, y).cast<py::tuple>();
         if (args.size() != 2) throw py::type_error("invalid normalized inputs");
         if (ready<double>(args[0]) && ready<double>(args[1]))
-            return run(f64, args[0], args[1], !normalize.is_none());
+            return run(f64, I64, args[0], args[1]);
         if (ready<float>(args[0]) && ready<float>(args[1]))
-            return run(f32, args[0], args[1], !normalize.is_none());
-        throw py::type_error("expected contiguous real arrays of matching dtype");
+            return run(f32, I32, args[0], args[1]);
+        if (py::array_t<float, 0>::check_(args[0]))
+            return strided<float>(I32, py::none(), args[0], args[1]);
+        return strided<double>(I64, py::none(), args[0], args[1]);
     }, py::name(name), py::arg("x"), py::arg("y"), py::arg("normalize") = py::none()));
 }
 
-// Inputs have been normalized by _arrays.py. Validate the original output
-// object without a pybind11 conversion that could silently write to a copy.
-template<class T, class Fn, class... Inputs>
-py::object into(Fn fn, py::handle out, Inputs... inputs) {
-    if (!ready<T>(out) || !(ready<T>(inputs) && ...))
-        throw py::type_error("expected aligned contiguous arrays with matching real dtype");
-    auto result = py::reinterpret_borrow<Array<T>>(out);
-    if (!result.writeable()) throw py::value_error("output is read-only");
-    const Array<T> arrays[]{py::reinterpret_borrow<Array<T>>(inputs)...};
-    const auto* shape = &arrays[sizeof...(inputs) - 1];
-    for (const auto& a : arrays) if (a.size() != 1) shape = &a;
-    if (result.ndim() != shape->ndim() ||
-        (shape->ndim() && !std::equal(shape->shape(), shape->shape() + shape->ndim(), result.shape())))
-        throw radix::ShapeError("incorrect elementwise output dimensions");
-    std::span<T> dst(result.mutable_data(), static_cast<std::size_t>(result.size()));
-    compute(fn, values(py::reinterpret_borrow<Array<T>>(inputs))..., dst);
-    return result;
-}
-
-template<auto F32, auto F64>
-void unary_into(py::module_ m, const char* name) {
-    m.def(name, [](py::handle a, py::handle out) {
-        return ready<float>(a) ? into<float>(F32, out, a) : into<double>(F64, out, a);
-    });
-}
-
-template<auto F32, auto F64>
-void binary_into(py::module_ m, const char* name) {
-    m.def(name, [](py::handle a, py::handle b, py::handle out) {
-        return ready<float>(a) ? into<float>(F32, out, a, b) : into<double>(F64, out, a, b);
-    });
-}
+// The operation name is shared by the allocating and preallocated APIs.
+#define RADIX_BIND_KERNEL(kind, ns, name, small)                                               \
+    binding::kind<ns::name<float>, ns::name<double>, ns::name##_into<float>,                  \
+                  ns::name##_into<double>, ns::name<float>, ns::name<double>, small>(m, #name)
 
 }  // namespace binding

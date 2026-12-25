@@ -13,6 +13,17 @@ struct BufferAccess {
         return Buffer<T>(n, typename Buffer<T>::ForOverwrite{});
     }
 
+    // An opaque cookie lets foreign owners return a block without
+    // knowing the size classes or allocation policy.
+    template<Scalar T>
+    static std::size_t cookie(const Buffer<T>& buffer) noexcept {
+        return buffer.size() <= Buffer<T>::small_limit ? 0 : buffer.size() * sizeof(T);
+    }
+    static void release(void* address, std::size_t cookie) noexcept {
+        if (cookie) release_bytes(address, cookie);
+        else release_small(address);
+    }
+
     // The Python capsule takes over exactly the allocation and its
     // matching release function. No heap-allocated Buffer wrapper.
     template<Scalar T>

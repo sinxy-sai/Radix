@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev14")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev15")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
@@ -28,9 +28,18 @@ function(radix_module name)
     endif()
 endfunction()
 
-radix_module(core src/core/memory.cpp src/backend/simd/features.cpp src/backend/registry.cpp)
+find_package(Threads REQUIRED)
+radix_module(core
+    src/core/memory/aligned.cpp src/core/memory/allocator.cpp src/core/memory/pool.cpp src/core/memory/workspace.cpp
+    src/core/array/shape.cpp src/core/array/strides.cpp src/core/array/broadcast.cpp
+    src/core/array/iterator.cpp src/core/array/overlap.cpp
+    src/core/execution/executor.cpp src/core/execution/scheduler.cpp src/core/execution/thread_pool.cpp
+    src/core/numeric/conversion.cpp src/core/numeric/promotion.cpp src/core/numeric/precision.cpp
+    src/backend/simd/features.cpp src/backend/simd/topology.cpp src/backend/registry.cpp)
+target_link_libraries(radix_core PUBLIC Threads::Threads)
 if(MSVC)
-    set_source_files_properties(src/backend/simd/features.cpp PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
+    set_source_files_properties(src/backend/simd/features.cpp src/core/execution/executor.cpp
+        PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
 endif()
 include(cmake/Backends.cmake)
 radix_register_kernels(core)
@@ -58,12 +67,8 @@ else()
     target_sources(radix_elementary PRIVATE src/elementary/native.cpp src/elementary/single.cpp)
 endif()
 
-find_package(Threads REQUIRED)
-radix_module(linalg src/linalg/vector.cpp src/linalg/matrix.cpp src/linalg/parallel.cpp)
-target_link_libraries(radix_linalg PRIVATE radix::elementary radix::arithmetic Threads::Threads)
-if(MSVC)
-    set_source_files_properties(src/linalg/parallel.cpp PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
-endif()
+radix_module(linalg src/linalg/vector.cpp src/linalg/matrix.cpp)
+target_link_libraries(radix_linalg PRIVATE radix::elementary radix::arithmetic)
 radix_register_kernels(linalg)
 radix_register_fma(linalg src/linalg/kernels/avx2_fma.cpp src/linalg/kernels/gemm.cpp src/linalg/kernels/gemv.cpp)
 radix_register_avx512(linalg src/linalg/kernels/gemm512.cpp)

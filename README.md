@@ -135,7 +135,9 @@ int main() {
 | 模块 | 用途 | 接口 |
 | --- | --- | --- |
 | `linalg` | 查询线程数上限和可用的矩阵乘法内核 | `thread_limit`、`gemm_backend` |
-| `core` | 对齐数组、数值特征、常量与后端 | `zeros`、`finfo`、`constants`、`kernel_for`、`cpu_profile` |
+| [`core`](docs/core.md) | 对齐数组、形状与类型 | `empty`、`zeros`、`ones`、`full`、`broadcast_shape`、`result_type` |
+| `core` | 数值特征、硬件与执行策略 | `finfo`、`constants`、`kernel_for`、`cpu_profile`、`cpu_info`、`thread_limit`、`execution` |
+| `core` | 空闲内存 | `cached_bytes`、`clear_cache` |
 | `arithmetic` | 整数与定点数 | `BigInt`、`FixedPoint` |
 | `arithmetic` | 四则运算、乘后加与余数 | `add`、`subtract`、`multiply`、`divide`、`multiply_add`、`fmod` |
 | `arithmetic` | 绝对值与取整 | `abs`、`trunc`、`floor`、`ceil`、`round` |
@@ -146,7 +148,7 @@ int main() {
 
 角度使用弧度，`atan2(y, x)` 先传纵坐标。`round` 在半整数处向远离零的方向舍入。`fmod` 使用向零截断的商，例如 `fmod(-7, 3)` 返回 `-1.0`。
 
-基础浮点运算和初等函数支持复用输出。Python 的 `out=` 接受与结果形状和类型相同、可写、自然对齐的 C 连续 NumPy 数组，并返回同一对象。C++ 的 `*_into` 接受对应长度的 `std::span<T>`。输入与输出可以完全重合，部分重叠会报错。类型转换和多维广播仍可能需要整理输入。
+基础浮点运算和初等函数支持复用输出。Python 的 `out=` 接受与结果形状和类型相同、可写、自然对齐的 NumPy 数组，包括转置、反向和带间隔的切片，并返回同一对象。C++ 的 `*_into` 接受对应长度的 `std::span<T>`。输入与输出可以完全重合，无法证明安全的重叠会报错。类型匹配且自然对齐的多维输入可以直接广播。C++ 可用 [`map_into` 和 `transform_into`](docs/core.md) 处理带步长的视图和融合表达式。
 
 ```python
 import numpy as np
@@ -164,6 +166,8 @@ print(core.cpu_profile, core.kernel_for("log", x.dtype, x.size))
 ## 精度与性能
 
 启用自适应舍入的初等函数先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
+
+**0.5.0.dev15** 将多维数组、广播、分配器、临时工作区、执行策略和精度规则集中到 [Core](docs/core.md)。见[与 dev14、NumPy 及 C++ 标准库的对照](docs/performance-dev15.md)。
 
 **0.5.0.dev14** 统一逐元素后端分派，新增 9 个单精度小区间内核和预分配输出。见[与 dev13 及 C++ 标准库的分项对照](docs/performance-dev14.md)。
 

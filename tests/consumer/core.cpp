@@ -1,6 +1,9 @@
 #include <radix/core.hpp>
 
 int main() {
+    radix::Array<float> col({3, 1}), row({4}), out({3, 4});
+    radix::transform_into(out.view(), [](float x, float y) { return x + y + 1; }, col.view(), row.view());
+    if (out.view().at({2, 3}) != 1) return 1;
     radix::Matrix<double> m(2, 3);
     m(1, 2) = 9;
     const float values[]{1, 2, 8, 3, 4};

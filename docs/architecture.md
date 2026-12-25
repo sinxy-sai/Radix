@@ -16,7 +16,7 @@ graph LR
 
 | 目标 | 接口与实现 | 职责 |
 | --- | --- | --- |
-| `radix::core` | [core.hpp](../include/radix/core.hpp) · [src/core](../src/core) | 类型、常量、内存、缓冲区、矩阵存储与错误分类 |
+| `radix::core` | [core.hpp](../include/radix/core.hpp) · [src/core](../src/core) | [多维数组、视图与广播](core.md)、内存、精度策略、线程调度与错误分类 |
 | `radix::arithmetic` | [arithmetic.hpp](../include/radix/arithmetic.hpp) · [src/arithmetic](../src/arithmetic) | 任意精度整数、定点数、浮点四则运算、绝对值、取整、余数 |
 | `radix::elementary` | [elementary.hpp](../include/radix/elementary.hpp) · [src/elementary](../src/elementary) | 自研开方、幂、指数、对数、三角和反三角内核 |
 | `radix::linalg` | [linalg.hpp](../include/radix/linalg.hpp) · [src/linalg](../src/linalg) | 归约、二范数、矩阵乘积、SIMD、面板打包与线程调度 |
@@ -28,15 +28,15 @@ graph LR
 
 [向量内核](../src/linalg/kernels/avx2_fma.cpp)沿向量方向或输出列计算多个部分和。[矩阵乘法](../src/linalg/kernels/gemm.cpp)按临时空间预算划分输出区域，负责打包、分块、输入精度检查、舍入判断及按元素重算。[面板检查](../src/linalg/kernels/panel.hpp)确定能否直接读取左矩阵，是否需要[行列修正](../src/linalg/kernels/pairs.hpp)。[误差界](../src/linalg/kernels/guard.hpp)根据内维和有效位数决定分块方式。[寄存器微内核](../src/linalg/kernels/registers.hpp)在段内或合并时恢复舍入残差。若整个内积可精确累加且整数系数足够小，可将已打包的面板[原地转换](../src/linalg/kernels/fixed.hpp)，用独立编译的[整数点积内核](../src/linalg/kernels/fixed512.cpp)分别累加高、低位。
 
-[矩阵向量乘法和二范数](../src/linalg/kernels/inner.hpp)直接读取连续向量或带行步长的矩阵。它们与浮点矩阵内核共用[向量操作](../src/backend/simd/fp64.hpp)，分别编译为 AVX2 和 AVX-512 两个版本。大矩阵分块和向量的固定分段由[线程调度器](../src/linalg/parallel.cpp)分配，工作线程只写入自己的分段或输出块。应用依赖的系统线程库通过 `Threads::Threads` 导出。Radix 不链接 OpenBLAS 或 oneMKL。
+[矩阵向量乘法和二范数](../src/linalg/kernels/inner.hpp)直接读取连续向量或带行步长的矩阵。它们与浮点矩阵内核共用[向量操作](../src/backend/simd/fp64.hpp)，分别编译为 AVX2 和 AVX-512 两个版本。大矩阵分块和向量的固定分段由[线程调度器](../src/core/execution/thread_pool.cpp)分配，工作线程只写入自己的分段或输出块。应用依赖的系统线程库通过 `Threads::Threads` 导出。Radix 不链接 OpenBLAS 或 oneMKL。
 
-批量计算在 C++ 中遍历连续内存。后端独立于 Python。新增算法先规定标量的定义域和精度，再实现两种精度的批量入口、绑定、独立参考检查和基准用例。
+批量计算在 C++ 中遍历连续区间或有符号步长视图。后端独立于 Python。新增算法先规定标量的定义域和精度，再实现两种精度的批量入口、绑定、独立参考检查和基准用例。
 
 ### 内核归属
 
-- [公共后端](../src/backend)包含[运算标识](../include/radix/core/backend.hpp)、[内核注册表](../src/backend/registry.cpp)、[补偿原语](../src/backend/compensated.hpp)和[逐元素遍历](../src/backend/elementwise.hpp)。遍历模板负责形状检查、广播、输出分配和调用向量前缀，余下元素交给[标量循环](../src/backend/scalar/elementwise.hpp)。
+- [公共后端](../src/backend)包含[运算标识](../include/radix/core/backend.hpp)、[内核注册表](../src/backend/registry.cpp)、[补偿原语](../src/backend/compensated.hpp)和[逐元素遍历](../src/backend/elementwise.hpp)。[Core 遍历器](../src/core/array/iterator.cpp)处理多维布局，后端模板负责一维长度检查、单元素广播、输出分配和调用向量前缀，余下元素交给[标量循环](../src/backend/scalar/elementwise.hpp)。
 - [共享 SIMD 层](../src/backend/simd)提供[硬件检测](../src/backend/simd/features.cpp)和[双精度向量操作](../src/backend/simd/fp64.hpp)。各模块的 `kernels/` 保留专用算法和入口，按指令集单独编译。这样仅使用算术库的程序无需链接矩阵或初等函数内核。
-- [公开头文件](../include/radix)按模块归类。初等函数内联入口所需的[分派声明](../include/radix/elementary/dispatch.hpp)随模块安装。应用直接包含 `<radix/elementary.hpp>` 即可。仅库内部和绑定使用的[输出存储访问](../src/core/buffer_access.hpp)位于 `src/core/`。
+- [公开头文件](../include/radix)按模块归类。初等函数内联入口所需的[分派声明](../include/radix/elementary/dispatch.hpp)随模块安装。应用直接包含 `<radix/elementary.hpp>` 即可。仅库内部和绑定使用的[输出存储访问](../src/core/memory/buffer_access.hpp)位于 `src/core/memory/`。
 - [算术内核](../src/arithmetic/kernels)在循环外选择广播方向，每次处理四组向量，再处理剩余完整向量。仅链接算术库时不需要初等函数的查找表。
 - [初等函数内核](../src/elementary/kernels)保存向量代码、系数和查找表。[模块分派](../src/elementary/dispatch.cpp)管理标量表和普通 AVX2 入口，[数组入口](../src/elementary/elementwise.hpp)单独选择短数组实现。
 - [构建规则](../cmake/Backends.cmake)只在指定源文件上启用 AVX2、FMA3、AVX-512 或 VNNI。模块先检查运行时特性，再进入对应的翻译单元。构建禁用 SIMD 时不引入任何向量实现。
@@ -120,8 +120,8 @@ C++ 的 `a.divmod(b)`、`/` 和 `%` 采用向零截断的商。Python 的 `divmo
 - [types](../include/radix/core/types.hpp) 中的 `Real` 限定 IEEE 754 binary32 和 binary64。`Scalar` 还支持对应的两种复数存储。[traits](../include/radix/core/traits.hpp) 提供位宽、有效位数、边界和累加类型。[constants](../include/radix/core/constants.hpp) 从 C++20 标准库取得指定精度的 π、2π、e、ln 2、√2、无穷大和 NaN。
 - [memory](../include/radix/core/memory.hpp) 在乘法前检查元素总数与字节数，确保不超过 `PTRDIFF_MAX`。非空分配的首地址按 64 字节对齐。切片、矩阵各行和外部输入只需满足元素的自然对齐。
 - [Buffer](../include/radix/core/buffer.hpp) 固定长度，按长度构造时清零，按视图构造时复制。复制会创建独立存储，移动后源缓冲区为空。`span()` 在左值上创建可写或只读的借用视图。借用方须保证存储在使用期间有效。
-- [小块复用](../src/core/memory.cpp)只保留已经释放的 64 字节对齐存储，可容纳最多 8 个双精度或 16 个单精度实数。通常每个线程至多缓存 64 块，按后进先出顺序复用。线程第一次归还小块时登记退出清理，命中时直接读写块计数和指针，缓存满后多余的块立即释放。MinGW 使用模块内共享的 64 个原子指针槽，避开模拟线程局部存储的析构顺序问题。每个缓存最多保留 4 KiB 空闲数据区，缓存满或已关闭时直接释放。仍被持有的结果不计入空闲容量，允许跨线程移交。取得空闲块后会重新开始对象的生命周期。空数组不分配，非 MinGW 构建对 65～65,536 字节的已释放存储按上限为 2 的幂分成十档，每档保留一块，只有实际字节数完全匹配才会复用。各档合计每线程少于 128 KiB，其他大块直接归还分配器。升级时请将使用 `Buffer` 的 C++ 代码与库一起重新编译。
-- 逐元素运算使用仅限内部的 [BufferAccess](../src/core/buffer_access.hpp) 建立浮点输出，在返回前写满每一个元素，省去预先清零。公开的 `Buffer(n)` 仍会清零。
+- [小块复用](../src/core/memory/pool.cpp)只保留已经释放的 64 字节对齐存储，可容纳最多 8 个双精度或 16 个单精度实数。通常每个线程至多缓存 64 块，按后进先出顺序复用。线程第一次归还小块时登记退出清理，命中时直接读写块计数和指针，缓存满后多余的块立即释放。MinGW 使用模块内共享的 64 个原子指针槽，避开模拟线程局部存储的析构顺序问题。每个缓存最多保留 4 KiB 空闲数据区，缓存满或已关闭时直接释放。仍被持有的结果不计入空闲容量，允许跨线程移交。取得空闲块后会重新开始对象的生命周期。空数组不分配，非 MinGW 构建对 65～65,536 字节的已释放存储按上限为 2 的幂分成十档，每档保留一块，只有实际字节数完全匹配才会复用。十档合计每线程少于 128 KiB。超过 64 KiB 到 4 MiB 的空闲存储共用一个槽位，同样精确匹配字节数，更大的块直接归还分配器。可用 `core.cached_bytes()` 查询空闲字节数，`core.clear_cache()` 主动归还空闲存储。升级时请将使用 `Buffer` 的 C++ 代码与库一起重新编译。
+- 逐元素运算使用仅限内部的 [BufferAccess](../src/core/memory/buffer_access.hpp) 建立浮点输出，在返回前写满每一个元素，省去预先清零。公开的 `Buffer(n)` 仍会清零。
 - [Matrix](../include/radix/core/matrix.hpp) 在缓冲区上提供行主序二维存储和只读视图。三参数视图要求元素数恰好匹配形状，四参数视图用元素数表示行步长，允许行尾填充。移动后的源矩阵形状为 `0×0`。下标访问不检查边界。
 
 ```cpp
@@ -153,11 +153,11 @@ int main() {
 | 含 `float64`、更宽实数、布尔或整数 | `float64` |
 | 含复数、字符串或对象数组 | 抛出 `TypeError` |
 
-整数和更宽的实数转为浮点时可能损失精度。向单精度数组传递 Python 数值标量会提升到双精度，需要保持单精度时可显式传入 `np.float32`。Core 的 `zeros` 仍支持两种复数格式。
+整数和更宽的实数转为浮点时可能损失精度。向单精度数组传递 Python 数值标量会提升到双精度，需要保持单精度时可显式传入 `np.float32`。Core 的四种对齐分配接口与 C++ 的 `Array`、`ArrayView` 和 `transform_into` 也支持两种复数格式。
 
 Python 的 [BigInt](../bindings/python/numbers.cpp) 与 [FixedPoint](../bindings/python/fixed_point.cpp) 通过 CPython 数值槽调用 C++，值直接构造在 Python 对象中。
 
-已对齐的原生字节序 C 连续输入可借用原存储。形状和实数类型一致时，[逐元素绑定](../bindings/python/elementwise.hpp)直接调用对应内核，其他输入交回 Python 归一化。单元素输入在 C++ 中重复读取。一般多维广播通过 NumPy 推导形状，必要时将广播视图或非连续切片复制成连续数组。简单四则运算、取整、绝对值和开方对 64 KiB 以内的连续数组保留 GIL，较大数组、其他逐元素运算和线性代数计算期间释放 GIL，调用方应避免并发修改输入。返回值通过 capsule 持有原生存储，切片可以独立于原始 Python 对象继续使用。
+[逐元素绑定](../bindings/python/elementwise.hpp)对同形状的原生 C 连续实数数组直接调用一维内核。其余布局由[步长适配层](../bindings/python/strided.hpp)借用，交给 [Core](core.md) 推导广播形状。输入类型转换、字节序或自然对齐不符合要求时，Python 在原始形状上整理输入。简单四则运算、取整、绝对值和开方对 64 KiB 以内的连续数组保留 GIL，较大数组、其他逐元素运算和线性代数计算期间释放 GIL，调用方应避免并发修改输入。返回值通过 capsule 持有原生存储，切片可以独立于原始 Python 对象继续使用。
 
 ## 数值实现
 

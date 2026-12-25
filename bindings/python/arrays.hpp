@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/buffer_access.hpp"
+#include "core/memory/buffer_access.hpp"
 #include <pybind11/complex.h>
 #include <pybind11/numpy.h>
 
@@ -22,14 +22,18 @@ std::span<const T> values(const Array<T>& a) {
     return {a.data(), static_cast<std::size_t>(a.size())};
 }
 
-// check_ verifies that the input is a native-endian ndarray of the right
-// dtype and layout, without invoking NumPy's conversion machinery. Keep
-// natural alignment as a separate requirement, even for contiguous views.
+// Only the two built-in real types have a direct kernel. Compare the
+// NumPy type number before asking for a full descriptor equivalence test.
+// A non-native byte order or unaligned nonempty view must be normalized.
 template<radix::Real T>
 bool ready(py::handle x) {
-    if (!Array<T>::check_(x)) return false;
-    const auto a = py::reinterpret_borrow<Array<T>>(x);
-    return !a.size() || radix::memory::is_aligned(a.data(), alignof(T));
+    if (!py::array::check_(x)) return false;
+    const auto a = py::reinterpret_borrow<py::array>(x);
+    if (!(a.flags() & py::array::c_style)) return false;
+    const auto dtype = a.dtype();
+    if (dtype.num() != py::detail::npy_format_descriptor<T>::value) return false;
+    if (dtype.byteorder() != '=' && !Array<T>::check_(x)) return false;
+    return radix::memory::is_aligned(a.data(), alignof(T)) || !a.size();
 }
 
 template<class Fn, class... Args>
@@ -44,23 +48,23 @@ auto compute(Fn fn, Args... args) {
 template<bool Small>
 void dispose(PyObject* owner) noexcept {
     void* p = PyCapsule_GetPointer(owner, nullptr);
-    if constexpr (Small) radix::memory::detail::release_small(p);
-    else radix::memory::detail::release_bytes(
-        p, reinterpret_cast<std::uintptr_t>(PyCapsule_GetContext(owner)));
+    const auto cookie = Small ? 0 : reinterpret_cast<std::uintptr_t>(PyCapsule_GetContext(owner));
+    radix::memory::detail::BufferAccess::release(p, cookie);
 }
 
 template<radix::Scalar T>
-py::array array_result(radix::Buffer<T> data, int ndim, const py::ssize_t* shape) {
+py::array array_result(radix::Buffer<T> data, int ndim, const py::ssize_t* shape,
+                       const py::ssize_t* strides = nullptr) {
     auto* ptr = data.data();
     py::object owner;
     if (ptr) {
-        const auto bytes = data.size() * sizeof(T);
-        const bool small = bytes <= radix::memory::alignment;
+        const auto cookie = radix::memory::detail::BufferAccess::cookie(data);
+        const bool small = cookie == 0;
         owner = py::reinterpret_steal<py::object>(
             PyCapsule_New(ptr, nullptr, small ? dispose<true> : dispose<false>));
         if (!owner) throw py::error_already_set();
         radix::memory::detail::BufferAccess::detach(data);
-        if (!small && PyCapsule_SetContext(owner.ptr(), reinterpret_cast<void*>(bytes)) != 0)
+        if (!small && PyCapsule_SetContext(owner.ptr(), reinterpret_cast<void*>(cookie)) != 0)
             throw py::error_already_set();
     }
     // Use the NumPy entry points already resolved by pybind11. A null
@@ -68,7 +72,7 @@ py::array array_result(radix::Buffer<T> data, int ndim, const py::ssize_t* shape
     // temporary shape/stride vectors per result.
     const auto& api = py::detail::npy_api::get();
     auto out = py::reinterpret_steal<py::array>(api.PyArray_NewFromDescr_(
-        api.PyArray_Type_, py::dtype::of<T>().release().ptr(), ndim, shape, nullptr,
+        api.PyArray_Type_, py::dtype::of<T>().release().ptr(), ndim, shape, strides,
         ptr, py::detail::npy_api::NPY_ARRAY_WRITEABLE_, nullptr));
     if (!out || (owner && api.PyArray_SetBaseObject_(out.ptr(), owner.release().ptr()) < 0))
         throw py::error_already_set();

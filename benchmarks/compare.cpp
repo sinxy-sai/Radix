@@ -1,6 +1,8 @@
 // Native, paired measurements. Python only supplies the MPFR test inputs.
 #include <radix/radix.hpp>
-#if __has_include("core/buffer_access.hpp")
+#if __has_include("core/memory/buffer_access.hpp")
+#include "core/memory/buffer_access.hpp"
+#elif __has_include("core/buffer_access.hpp")
 #include "core/buffer_access.hpp"
 #endif
 
@@ -52,7 +54,7 @@ bool fma_enabled() {
 
 template<class T>
 Buffer<T> overwrite(std::size_t n) {
-#if __has_include("core/buffer_access.hpp")
+#if __has_include("core/memory/buffer_access.hpp") || __has_include("core/buffer_access.hpp")
     return radix::memory::detail::BufferAccess::output<T>(n);
 #else
     // When compiling against older installed SDKs only the owning

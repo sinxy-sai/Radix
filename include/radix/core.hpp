@@ -1,10 +1,20 @@
 #pragma once
 
+#include <radix/core/allocator.hpp>
+#include <radix/core/array.hpp>
 #include <radix/core/backend.hpp>
+#include <radix/core/broadcast.hpp>
 #include <radix/core/buffer.hpp>
 #include <radix/core/constants.hpp>
 #include <radix/core/error.hpp>
+#include <radix/core/execution.hpp>
+#include <radix/core/iterator.hpp>
 #include <radix/core/matrix.hpp>
 #include <radix/core/memory.hpp>
+#include <radix/core/precision.hpp>
+#include <radix/core/shape.hpp>
+#include <radix/core/strides.hpp>
 #include <radix/core/traits.hpp>
 #include <radix/core/types.hpp>
+#include <radix/core/view.hpp>
+#include <radix/core/workspace.hpp>

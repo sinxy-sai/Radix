@@ -20,6 +20,13 @@ enum class Kernel { scalar, avx2, avx2_fma, short_fma, avx512 };
 
 inline constexpr std::size_t short_limit = 32;
 
+struct CpuInfo {
+    unsigned logical_threads;
+    std::size_t l1_data_bytes, l2_bytes, l3_bytes;  // zero when unknown
+    bool avx2, fma, avx512, vnni;  // enabled capabilities
+};
+[[nodiscard]] const CpuInfo& cpu_info() noexcept;
+
 // Highest enabled array backend. Unsupported operations still run scalar code.
 [[nodiscard]] const char* name() noexcept;
 

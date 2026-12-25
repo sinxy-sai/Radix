@@ -125,7 +125,7 @@ a₀b₀ + a₁b₁ = (a₀ − b₁)(b₀ − a₁) + a₀a₁ + b₀b₁
 
 ## 线程设置
 
-[调度器](../src/linalg/parallel.cpp)默认使用至多 8 个参与线程，包含调用者。可在进程首次使用调度器之前设置 `RADIX_NUM_THREADS`。正整数上限为 32，零和无效值使用默认设置。C++ 用 `radix::linalg::thread_limit()` 查询，Python 用 `radix.linalg.thread_limit()` 查询。返回值表示上限，实际参与线程数取决于任务量和可用工作线程。
+[调度器](../src/core/execution/thread_pool.cpp)默认使用至多 8 个参与线程，包含调用者。可在进程首次使用调度器之前设置 `RADIX_NUM_THREADS`。正整数上限为 32，零和无效值使用默认设置。C++ 用 `radix::linalg::thread_limit()` 查询，Python 用 `radix.linalg.thread_limit()` 查询。返回值表示上限，实际参与线程数取决于任务量和可用工作线程。
 
 ```powershell
 $env:RADIX_NUM_THREADS = "1"

@@ -1,10 +1,7 @@
-#include "parallel.hpp"
+#include <radix/core/execution.hpp>
 
 #include <atomic>
-#include <charconv>
-#include <cstdlib>
 #include <exception>
-#include <string_view>
 #include <thread>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -18,22 +15,7 @@
 #include <vector>
 #endif
 
-namespace radix::linalg {
-
-std::size_t thread_limit() noexcept {
-    static const std::size_t limit = [] {
-        constexpr std::size_t cap = 32;
-        if (const char* raw = std::getenv("RADIX_NUM_THREADS")) {
-            std::string_view text(raw);
-            std::size_t n{};
-            const auto end = text.data() + text.size();
-            const auto parsed = std::from_chars(text.data(), end, n);
-            if (parsed.ec == std::errc{} && parsed.ptr == end && n) return std::min(n, cap);
-        }
-        return std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8);
-    }();
-    return limit;
-}
+namespace radix::execution {
 
 namespace detail {
 namespace {
@@ -119,4 +101,4 @@ void run_team(std::size_t tasks, std::size_t threads, const void* context, Task 
 }
 
 }  // namespace detail
-}  // namespace radix::linalg
+}  // namespace radix::execution

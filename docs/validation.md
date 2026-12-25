@@ -93,6 +93,12 @@ python -m accuracy.rounding --native build/native/benchmarks/Release/radix_compa
 
 [预分配输出测试](../tests/python/test_outputs.py)覆盖所有逐元素接口、输出对象身份、形状、广播和重叠。`accuracy.check` 的 `multiply_add` 参考值使用目标 IEEE 格式逐步舍入乘法和加法。跨版本 `--eval` 二进制协议仍只传递一元和二元运算。
 
+## 多维 Core 与跨版本对照
+
+[原生测试](../tests/cpp/test_array.cpp)覆盖标量、空维度、带符号步长、地址范围溢出、别名、分配器、工作区、复数表达式、异常传播和嵌套调度。[Python 测试](../tests/python/test_core_arrays.py)覆盖全部逐元素运算的广播、转置、反向输入、带间隔输出与并发调用。
+
+[`benchmarks.core_compare`](../benchmarks/core_compare.py) 要求基线目录内含独立的 `radix/` 包及其编译扩展。候选版本取当前环境安装包。工作进程交替运行，同一时刻只计时一个实现，计时前比较形状、结果与跨版本摘要。执行参数、适用范围与对照数据见 [dev15 报告](performance-dev15.md)。
+
 ## 与标准库对比
 
 `radix_compare --loops` 测静态可知函数名的标量循环，`--reuse` 测预分配数组，两者都与写入已有缓冲区的 C++ 标准库循环配对。`--small32` 专测 9 个单精度小区间。`--costs` 单独输出每次调用的纳秒数，包含分配释放、清零分配、查询分派、拥有或复用输出，以及两趟和一趟乘加。分配时间包括线程缓存命中，分派时间包括查询调用和计时循环开销。各部分耗时不可直接相加。

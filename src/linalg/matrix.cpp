@@ -2,8 +2,8 @@
 #include <radix/core/backend.hpp>
 #include "kernels/dispatch.hpp"
 #include "backend/simd/features.hpp"
-#include "core/buffer_access.hpp"
-#include "parallel.hpp"
+#include "core/memory/buffer_access.hpp"
+#include <radix/core/execution.hpp>
 
 #include <algorithm>
 #include <array>
@@ -66,7 +66,7 @@ Buffer<T> matvec(MatrixView<T> a, VectorView<T> x) {
             constexpr std::size_t batch = 16;
             const auto blocks = (a.rows() + batch - 1) / batch;
             const auto useful = a.rows() * a.cols() / (std::same_as<T, float> ? 131072 : 65536);
-            detail::parallel_for(blocks, useful, [&](std::size_t task) {
+            execution::parallel_for(blocks, useful, [&](std::size_t task) {
                 kernel(a, x, result.data(), task * batch, std::min(a.rows(), (task + 1) * batch), peak);
             });
             return result;
@@ -76,7 +76,7 @@ Buffer<T> matvec(MatrixView<T> a, VectorView<T> x) {
     constexpr std::size_t block = 8;
     const auto tasks = (a.rows() + block - 1) / block;
     const auto grain = std::max<std::size_t>(1, 32768 / a.cols());
-    detail::parallel_for(tasks, a.rows() / grain, [&](std::size_t task) {
+    execution::parallel_for(tasks, a.rows() / grain, [&](std::size_t task) {
         const auto last = std::min(a.rows(), (task + 1) * block);
         for (auto i = task * block; i < last; ++i)
             result[i] = dot(a.row(i), x);
@@ -102,7 +102,7 @@ Matrix<T> matmul(MatrixView<T> a, MatrixView<T> b) {
 #endif
     // Each tile owns all k contributions to its output cells. Scheduling
     // never changes the sum order or requires an atomic matrix update.
-    detail::parallel_for(row_tiles * col_tiles, a.rows() * b.cols() / grain, [&](std::size_t t) {
+    execution::parallel_for(row_tiles * col_tiles, a.rows() * b.cols() / grain, [&](std::size_t t) {
         const auto row = (t / col_tiles) * height, col = (t % col_tiles) * width;
         const auto rows = std::min(height, a.rows() - row);
         const auto cols = std::min(width, b.cols() - col);

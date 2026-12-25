@@ -1,17 +1,10 @@
+#include <radix/core/allocator.hpp>
 #include <radix/core/memory.hpp>
 
 #include <atomic>
-#include <limits>
 #include <new>
 
 namespace radix::memory {
-
-std::size_t checked_product(std::size_t a, std::size_t b) {
-    constexpr auto limit = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
-    if (b && a > limit / b)
-        throw SizeOverflowError("size exceeds the addressable range");
-    return a * b;
-}
 
 namespace detail {
 
@@ -61,18 +54,18 @@ struct SpareBlocks {
 constinit thread_local SpareBlocks spares{inactive, {}};
 constinit thread_local bool retired = false;
 
-// At most one inactive allocation per size class, with exact byte
-// matching. The ten classes together retain less than 128 KiB per
-// thread. No live allocation or computed value is ever cached.
+// Ten small classes retain less than 128 KiB per thread. One additional
+// slot serves all larger requests through 4 MiB. Only an exact byte count
+// can hit, irrespective of dtype. Live allocations never enter this cache.
 struct SpareArray {
     void* address;
     std::size_t bytes;
 };
-constexpr std::size_t array_limit = 65536;
-constinit thread_local SpareArray arrays[10]{};
+constexpr std::size_t array_limit = 4 * 1024 * 1024;
+constinit thread_local SpareArray arrays[11]{};
 
 SpareArray& spare(std::size_t bytes) noexcept {
-    return arrays[std::bit_width(bytes - 1) - 7];
+    return arrays[bytes > 65536 ? 10 : std::bit_width(bytes - 1) - 7];
 }
 
 struct Drain {
@@ -82,8 +75,10 @@ struct Drain {
         spares.count = inactive;
         if (count < inactive)
             while (count) AlignedDelete{}(spares.blocks[--count]);
-        for (auto& array : arrays)
+        for (auto& array : arrays) {
             if (array.address) AlignedDelete{}(array.address);
+            array = {};
+        }
     }
 };
 
@@ -169,9 +164,40 @@ void release_bytes(void* p, std::size_t bytes) noexcept {
     AlignedDelete{}(p);
 }
 
-void AlignedDelete::operator()(void* p) const noexcept {
-    ::operator delete(p, std::align_val_t{alignment});
+}  // namespace detail
+
+std::size_t cached_bytes() noexcept {
+    using namespace detail;
+    std::size_t bytes = 0;
+#if defined(__MINGW32__)
+    for (auto& slot : spares) {
+        auto* p = slot.load(std::memory_order_relaxed);
+        if (p && p != &slot) bytes += alignment;
+    }
+#else
+    if (spares.count < inactive) bytes += spares.count * alignment;
+    for (const auto& entry : arrays)
+        if (entry.address) bytes += entry.bytes;
+#endif
+    return bytes;
 }
 
-}  // namespace detail
+void clear_cache() noexcept {
+    using namespace detail;
+#if defined(__MINGW32__)
+    for (auto& slot : spares) {
+        auto* p = slot.load(std::memory_order_relaxed);
+        if (p && p != &slot && slot.compare_exchange_strong(p, nullptr, std::memory_order_acquire))
+            AlignedDelete{}(p);
+    }
+#else
+    if (spares.count < inactive)
+        while (spares.count) AlignedDelete{}(spares.blocks[--spares.count]);
+    for (auto& entry : arrays) {
+        if (entry.address) AlignedDelete{}(entry.address);
+        entry = {};
+    }
+#endif
+}
+
 }  // namespace radix::memory

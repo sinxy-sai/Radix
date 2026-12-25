@@ -3,8 +3,6 @@
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from .core import ShapeError
-
 RealArray = NDArray[np.float32] | NDArray[np.float64]
 
 
@@ -25,46 +23,26 @@ def _buffer(a: np.ndarray, dtype: type) -> np.ndarray:
     return np.require(a, dtype=dtype, requirements=["C", "A"])
 
 
+def _borrow(a: np.ndarray, dtype: type) -> RealArray:
+    """Keep transposes, negative steps and repeated axes as views."""
+    if a.dtype == dtype and a.flags.aligned:
+        return a
+    return np.require(a, dtype=dtype, requirements=["A"])
+
+
 def unary(x: ArrayLike) -> RealArray:
-    """Normalize only inputs that cannot be borrowed by the binding."""
     a = _read(x)
-    return _buffer(a, np.float32 if _single(a) else np.float64)
+    return _borrow(a, np.float32 if _single(a) else np.float64)
 
 
 def binary(x: ArrayLike, y: ArrayLike) -> tuple[RealArray, RealArray]:
-    """Preserve scalar broadcasting without materializing a repeated array."""
+    """Promote each original input once. Core handles shape and broadcasting."""
     a, b = _read(x), _read(y)
     dtype = np.float32 if _single(a) and _single(b) else np.float64
-    shape = a.shape
-    if a.shape != b.shape:
-        try:
-            shape = np.broadcast_shapes(a.shape, b.shape)
-        except ValueError as exc:
-            raise ShapeError(str(exc)) from exc
-        # A single element broadcasts in C++ without expanding its storage.
-        if a.size != 1 and a.shape != shape:
-            a = np.broadcast_to(a, shape)
-        if b.size != 1 and b.shape != shape:
-            b = np.broadcast_to(b, shape)
-        # The non-singleton carries the output shape. With two
-        # singletons the native entry uses the right operand's shape.
-        if a.size == b.size == 1:
-            b = b.reshape(shape)
-    return _buffer(a, dtype), _buffer(b, dtype)
+    return _borrow(a, dtype), _borrow(b, dtype)
 
 
-def ternary(x: ArrayLike, y: ArrayLike, z: ArrayLike) -> tuple[tuple[RealArray, ...], tuple[int, ...]]:
-    """Normalize three inputs, passing singleton broadcasts as one value."""
-    args = (_read(x), _read(y), _read(z))
-    dtype = np.float32 if all(_single(a) for a in args) else np.float64
-    if args[0].shape == args[1].shape == args[2].shape:
-        shape = args[0].shape
-    else:
-        try:
-            shape = np.broadcast_shapes(*(a.shape for a in args))
-        except ValueError as exc:
-            raise ShapeError(str(exc)) from exc
-        args = tuple(a if a.size == 1 else np.broadcast_to(a, shape) for a in args)
-        if all(a.size == 1 for a in args):
-            args = (*args[:2], args[2].reshape(shape))
-    return tuple(_buffer(a, dtype) for a in args), shape
+def ternary(x: ArrayLike, y: ArrayLike, z: ArrayLike) -> tuple[RealArray, RealArray, RealArray]:
+    a, b, c = _read(x), _read(y), _read(z)
+    dtype = np.float32 if _single(a) and _single(b) and _single(c) else np.float64
+    return _borrow(a, dtype), _borrow(b, dtype), _borrow(c, dtype)
