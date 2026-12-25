@@ -8,20 +8,19 @@ namespace {
 
 // One row, two vectors. For binary64 the large common bias keeps both
 // successive high parts in the same binade. Their subtraction is exact.
-template<bool Compensate, bool Paired = false, bool Initial = false>
+template<bool Compensate, bool Paired = false, bool Grid = false>
 struct Row {
     V h0, h1, l0, l1;
 
     RADIX_KERNEL_INLINE void begin(const Block& p, std::size_t offset) noexcept {
         if constexpr (Compensate) {
-            h0 = (Initial || p.first) ? splat(p.bias) : read(p.high + offset);
-            h1 = (Initial || p.first) ? splat(p.bias) : read(p.high + offset + lanes);
-            // Start an independent low sum for each ordinary depth block.
-            // Paired panels carry their shared correction across blocks.
+            // Only paired panels carry the shared correction across blocks.
+            h0 = Paired ? read(p.high + offset) : splat(p.bias);
+            h1 = Paired ? read(p.high + offset + lanes) : splat(p.bias);
             l0 = Paired ? read(p.low + offset) : splat(0.);
             l1 = Paired ? read(p.low + offset + lanes) : splat(0.);
         } else {
-            h0 = h1 = splat(0.);
+            h0 = h1 = l0 = l1 = splat(0.);
         }
     }
 
@@ -47,7 +46,27 @@ struct Row {
         h1 = t1;
     }
 
+    RADIX_KERNEL_INLINE void merge(const Block& p, std::size_t offset, V h, V l) const noexcept {
+        // The global high part stays in a single binade. Subtracting
+        // either bias and recovering the high increment are exact.
+        const V block = Compensate ? minus(h, splat(p.bias)) : h;
+        const V old = p.first ? splat(p.merge_bias) : read(p.high + offset);
+        const V value = plus(old, block);
+        const V error = minus(block, minus(value, old));
+        V correction = Compensate ? plus(l, error) : error;
+        if (!p.first) correction = plus(read(p.low + offset), correction);
+        write(p.high + offset, value);
+        write(p.low + offset, correction);
+    }
+
     RADIX_KERNEL_INLINE void end(const Block& p, std::size_t offset) const noexcept {
+        if constexpr (Grid || (Compensate && !Paired)) {
+            if (p.merge_bias != 0.) {
+                merge(p, offset, h0, l0);
+                merge(p, offset + lanes, h1, l1);
+                return;
+            }
+        }
         if constexpr (!Compensate) {
             if (!p.first) {
                 write(p.high + offset, plus(read(p.high + offset), h0));
@@ -58,13 +77,6 @@ struct Row {
         write(p.high + offset, h0);
         write(p.high + offset + lanes, h1);
         if constexpr (Compensate) {
-            if constexpr (!Paired && !Initial) {
-                if (!p.first) {
-                    write(p.low + offset, plus(read(p.low + offset), l0));
-                    write(p.low + offset + lanes, plus(read(p.low + offset + lanes), l1));
-                    return;
-                }
-            }
             write(p.low + offset, l0);
             write(p.low + offset + lanes, l1);
         }
@@ -112,12 +124,12 @@ void paired_kernel(const Block& p) noexcept {
     }
 }
 
-// The first even binary64 block needs neither a previous low part
-// nor a scalar tail. Specialize it so both steps stay in registers.
-template<bool Compensate, bool InitialPairs = false>
+// Independent even binary64 blocks need no scalar tail.
+template<bool Compensate, bool Unroll = false, bool Grid = false>
 void panel_kernel(const Block& p) noexcept {
-    static_assert(!InitialPairs || (Compensate && lanes == 8));
-    using Acc = Row<Compensate, false, InitialPairs>;
+    static_assert(!Unroll || (Compensate && lanes == 8));
+    static_assert(!Grid || !Compensate);
+    using Acc = Row<Compensate, false, Grid>;
     constexpr int rows = Compensate ? lanes / 2 : lanes;
     for (std::size_t j = 0; j < panel_cols; j += 2 * lanes) {
         for (std::size_t i = 0; i < p.rows; i += rows) {
@@ -156,10 +168,10 @@ void panel_kernel(const Block& p) noexcept {
                     r7.step(splat(a[k + 7 * stride]), b0, b1);
                 }
             };
-            constexpr auto advance = InitialPairs ? 2u : 1u;
+            constexpr auto advance = Unroll ? 2u : 1u;
             for (std::size_t k = 0; k != p.depth; k += advance) {
                 step(k);
-                if constexpr (InitialPairs) step(k + 1);
+                if constexpr (Unroll) step(k + 1);
             }
             r0.end(p, offset);
             r1.end(p, offset + nc);

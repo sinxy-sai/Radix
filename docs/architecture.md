@@ -26,7 +26,9 @@ graph LR
 
 [线性代数](linalg.md) 使用独立的[补偿累加器](../src/linalg/reduction.hpp)，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
 
-[向量内核](../src/linalg/kernels/avx2_fma.cpp)沿向量方向或输出列计算多个部分和。[矩阵乘法](../src/linalg/kernels/gemm.cpp)按临时空间预算划分输出区域，负责打包、分块、输入精度检查、舍入判断及按元素重算。[面板检查](../src/linalg/kernels/panel.hpp)确定[行列修正](../src/linalg/kernels/pairs.hpp)能否省略。如能证明所有乘积可精确累加且整数系数足够小，可将已打包的面板[原地转换](../src/linalg/kernels/fixed.hpp)，交给独立编译的[整数点积内核](../src/linalg/kernels/fixed512.cpp)。[矩阵乘法寄存器微内核](../src/linalg/kernels/registers.hpp)使用打包后的双精度数据。[矩阵向量乘法和二范数](../src/linalg/kernels/inner.hpp)直接读取连续向量或带行步长的矩阵。两类内核共用[向量操作](../src/linalg/kernels/vector_ops.hpp)，分别编译为 AVX2 和 AVX-512 两个版本。大矩阵分块和向量的固定分段由[线程调度器](../src/linalg/parallel.cpp)分配，工作线程只写入自己的分段或输出块。应用依赖的系统线程库通过 `Threads::Threads` 导出。Radix 不链接 OpenBLAS 或 oneMKL。
+[向量内核](../src/linalg/kernels/avx2_fma.cpp)沿向量方向或输出列计算多个部分和。[矩阵乘法](../src/linalg/kernels/gemm.cpp)按临时空间预算划分输出区域，负责打包、分块、输入精度检查、舍入判断及按元素重算。[面板检查](../src/linalg/kernels/panel.hpp)确定能否直接读取左矩阵，是否需要[行列修正](../src/linalg/kernels/pairs.hpp)。[误差界](../src/linalg/kernels/guard.hpp)根据内维和有效位数决定分块方式。[寄存器微内核](../src/linalg/kernels/registers.hpp)在段内或合并时恢复舍入残差。若整个内积可精确累加且整数系数足够小，可将已打包的面板[原地转换](../src/linalg/kernels/fixed.hpp)，用独立编译的[整数点积内核](../src/linalg/kernels/fixed512.cpp)分别累加高、低位。
+
+[矩阵向量乘法和二范数](../src/linalg/kernels/inner.hpp)直接读取连续向量或带行步长的矩阵。它们与浮点矩阵内核共用[向量操作](../src/linalg/kernels/vector_ops.hpp)，分别编译为 AVX2 和 AVX-512 两个版本。大矩阵分块和向量的固定分段由[线程调度器](../src/linalg/parallel.cpp)分配，工作线程只写入自己的分段或输出块。应用依赖的系统线程库通过 `Threads::Threads` 导出。Radix 不链接 OpenBLAS 或 oneMKL。
 
 批量计算在 C++ 中遍历连续内存。后端独立于 Python。新增算法先规定标量的定义域和精度，再实现两种精度的批量入口、绑定、独立参考检查和基准用例。
 

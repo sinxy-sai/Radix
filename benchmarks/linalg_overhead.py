@@ -25,26 +25,31 @@ def worker():
                       radix.linalg.thread_limit()]), flush=True)
     for line in sys.stdin:
         request = json.loads(line)
-        if request:
+        if isinstance(request, list):
             op, bits, n, seed = request
-            rng = np.random.default_rng(seed)
+            rng = np.random.default_rng(seed + n if op == "depth" else seed)
             dtype = np.float32 if bits == 32 else np.float64
-            matrix = op in ("matvec", "matmul")
-            a = rng.uniform(-1, 1, (n, n) if matrix else n).astype(dtype)
-            b = rng.uniform(-1, 1, (n, n) if op == "matmul" else n).astype(dtype)
+            if op == "depth":
+                a, b = rng.standard_normal((128, n)), rng.standard_normal((n, 128))
+                op = "matmul"
+            else:
+                matrix = op in ("matvec", "matmul")
+                a = rng.uniform(-1, 1, (n, n) if matrix else n).astype(dtype)
+                b = rng.uniform(-1, 1, (n, n) if op == "matmul" else n).astype(dtype)
             data = (a,) if op in ("sum", "norm") else (a, b)
             fn = getattr(radix.linalg, op)
             result = np.asarray(fn(*data))
             answer = [result.shape, result.dtype.str, result.tobytes().hex()]
         else:
+            count = request or 2048
             begin = perf_counter_ns()
-            for _ in range(2048):
+            for _ in range(count):
                 fn(*data)
-            answer = (perf_counter_ns() - begin) / 2048
+            answer = (perf_counter_ns() - begin) / count
         print(json.dumps(answer), flush=True)
 
 
-def start(stack, executable):
+def start(stack, executable, threads=1):
     script = str(Path(__file__).resolve())
     if executable.is_dir():
         import numpy as np
@@ -55,7 +60,7 @@ def start(stack, executable):
         cmd = [str(executable.resolve()), "-B"]
     proc = stack.enter_context(subprocess.Popen(
         [*cmd, script, "--worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-        env={**os.environ, "RADIX_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}))
+        env={**os.environ, "RADIX_NUM_THREADS": str(threads), "OPENBLAS_NUM_THREADS": str(threads)}))
     stack.callback(proc.stdin.close)
     return proc, json.loads(proc.stdout.readline())
 

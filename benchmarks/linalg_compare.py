@@ -1,6 +1,7 @@
 """Compare two installed Radix builds, Python APIs and direct CBLAS on the same inputs."""
 
 import argparse
+from contextlib import ExitStack
 import ctypes as ct
 import json
 import os
@@ -24,9 +25,9 @@ def library(path):
     return module
 
 
-def bridge(path):
+def bridge(path, depth=False):
     module = library(path)
-    fn = module.time_linalg
+    fn = module.time_depth if depth else module.time_linalg
     fn.argtypes = [ct.c_int] * 3 + [ct.c_void_p] * 3 + [ct.c_int, ct.c_void_p, ct.c_int]
     fn.restype = ct.c_double
     return fn
@@ -70,7 +71,8 @@ def python_time(fn, inputs):
 
 
 def native_time(driver, op, n, a, b, out, symbol=None, abi=0):
-    args = (8 * a.itemsize, OPS.index(op), n, a.ctypes.data, b.ctypes.data, out.ctypes.data)
+    kind = a.shape[0] if op == "depth" else OPS.index(op)
+    args = (8 * a.itemsize, kind, n, a.ctypes.data, b.ctypes.data, out.ctypes.data)
 
     def measure(count):
         result = driver(*args, count, symbol, abi)
@@ -81,6 +83,9 @@ def native_time(driver, op, n, a, b, out, symbol=None, abi=0):
 
 
 def inputs(np, op, n, dtype, seed, distribution="uniform"):
+    if op == "depth":
+        rng = np.random.default_rng(seed + n)
+        return rng.standard_normal((128, n)), rng.standard_normal((n, 128)), np.empty((128, 128))
     rng = np.random.default_rng(seed + n + OPS.index(op))
 
     def generate(shape):
@@ -109,11 +114,16 @@ def inputs(np, op, n, dtype, seed, distribution="uniform"):
         for x in (a, b):
             np.rint(x * 4096, out=x)
             x *= 2.**-12
+    elif distribution in ("split", "blocks"):
+        p, q = (15, 15) if distribution == "split" else (22, 23)
+        for x, precision in ((a, p), (b, q)):
+            np.trunc(x * (2.**precision), out=x)
+            x *= 2.**-precision
     shape = (n, n) if op == "matmul" else (n,) if matrix else ()
     return a, b, np.empty(shape, dtype)
 
 
-def compare(args):
+def compare(args, stack):
     # These must precede the first NumPy/Radix import in a fresh process.
     for variable in ("RADIX_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
         os.environ[variable] = str(args.threads)
@@ -124,11 +134,11 @@ def compare(args):
 
     if radix.linalg.thread_limit() != args.threads:
         raise ValueError("Radix thread setting was not applied")
-    previous, current = bridge(args.baseline), bridge(args.current)
+    previous, current = bridge(args.baseline, args.depth), bridge(args.current, args.depth)
     targets, info = configure_blas(args)
     numpy_ops = dict(sum=np.sum, dot=np.dot, norm=np.linalg.norm, matvec=np.matmul, matmul=np.matmul)
     report = dict(radix=radix.__version__, numpy=np.__version__, backend=radix.core.backend,
-                  baseline="dev7", candidate="dev8", gemm=radix.linalg.gemm_backend(),
+                  baseline="dev8", candidate="dev9", gemm=radix.linalg.gemm_backend(),
                   fma=radix.core.fma_enabled, platform=platform.platform(), threads=args.threads,
                   seed=args.seed, repeats=args.repeats, batch_ms=args.batch_ms, blas=info,
                   inputs=args.distribution, results=[])
@@ -160,6 +170,14 @@ def compare(args):
         sizes += [(op, n) for op in OPS[3:] for n in (4, 8, 16, 32)]
     if args.gemm:
         sizes = [("matmul", n) for n in args.gemm]
+    if args.depth:
+        sizes = [("depth", k) for k in args.depth]
+        if args.previous_python:
+            from benchmarks.linalg_overhead import ask, start
+            old, before = start(stack, args.previous_python, args.threads)
+            if before != ["0.5.0.dev8", np.__version__, report["gemm"], args.threads]:
+                raise ValueError(before)
+            report["previous_python"] = before[0]
     if args.quick:
         sizes = [(op, 4096 if op in OPS[:3] else 64) for op in OPS]
     for dtype, prefix in [(np.float32, "s"), (np.float64, "d")]:
@@ -167,14 +185,19 @@ def compare(args):
             continue
         for op, n in sizes:
             a, b, out = inputs(np, op, n, dtype, args.seed, args.distribution)
+            method = "matmul" if op == "depth" else op
             data = (a,) if op in ("sum", "norm") else (a, b)
-            runners = dict(dev7=native_time(previous, op, n, a, b, out),
-                           dev8=native_time(current, op, n, a, b, out),
-                           python=python_time(getattr(radix.linalg, op), data),
-                           numpy=python_time(numpy_ops[op], data))
-            if op in BLAS:
+            runners = dict(dev8=native_time(previous, op, n, a, b, out),
+                           dev9=native_time(current, op, n, a, b, out),
+                           python=python_time(getattr(radix.linalg, method), data),
+                           numpy=python_time(numpy_ops[method], data))
+            if op == "depth" and args.previous_python:
+                shape, fmt, raw = ask(old, [op, 64, n, args.seed])
+                prior = np.frombuffer(bytes.fromhex(raw), dtype=fmt).reshape(shape)
+                runners["dev8_python"] = lambda count: ask(old, count) if count else prior
+            if method in BLAS:
                 for name, (lib, pattern, abi) in targets.items():
-                    symbol = getattr(lib, pattern.format(prefix + BLAS[op]))
+                    symbol = getattr(lib, pattern.format(prefix + BLAS[method]))
                     runners[name] = native_time(current, op, n, a, b, out, symbol, abi)
 
             # Untimed full-output check. BLAS and NumPy use different precision policies.
@@ -186,8 +209,11 @@ def compare(args):
                     raise ArithmeticError((name, op, n, v.shape))
                 diff = float(np.max(np.abs(v.astype(float) - reference.astype(float))))
                 deviations[name] = diff
-                if name in (report["candidate"], "python"):
-                    np.testing.assert_array_max_ulp(v, reference, maxulp=int(op == "norm"))
+                if name in (report["candidate"], "python", "dev8_python"):
+                    if op == "norm":
+                        np.testing.assert_array_max_ulp(v, reference, maxulp=1)
+                    elif v.tobytes() != reference.tobytes():
+                        raise ArithmeticError((name, op, n, diff))
                 elif diff > (1e-4 if prefix == "s" else 1e-11) * max(1., float(np.max(np.abs(reference)))):
                     raise ArithmeticError((name, op, n, diff))
 
@@ -199,16 +225,16 @@ def compare(args):
                     count *= 2
                 counts[name] = count
             names = list(runners)
-            observe = op == "matmul" and n >= 256
-            counts_cpu = {name: [] for name in names} if observe and cycles else {}
+            observe = method == "matmul" and n >= 256
+            counts_cpu = {name: [] for name in names if name != "dev8_python"} if observe and cycles else {}
             start_ns, start_cpu = perf_counter_ns(), process_time_ns()
             for _ in range(args.repeats):
                 order.shuffle(names)
                 for name in names:
-                    if counts_cpu:
+                    if name in counts_cpu:
                         before = cycles()
                     samples[name].append(runners[name](counts[name]))
-                    if counts_cpu:
+                    if name in counts_cpu:
                         counts_cpu[name].append((cycles() - before) / counts[name])
             cpu_ns = process_time_ns() - start_cpu
             wall_ns = perf_counter_ns() - start_ns
@@ -234,6 +260,8 @@ def main():
     mode.add_argument("--short", action="store_true", help="short vectors and small matrices")
     mode.add_argument("--large", action="store_true", help="large GEMV and 1024 by 1024 GEMM")
     mode.add_argument("--gemm", nargs="+", type=int, help="square matrix orders for a GEMM-only run")
+    mode.add_argument("--depth", nargs="+", type=int, help="normal FP64 (128,k) @ (k,128), one or more k")
+    parser.add_argument("--previous-python", type=Path, help="unpacked dev8 wheel for --depth")
     parser.add_argument("--fp64", action="store_true", help="only measure binary64")
     distribution = parser.add_mutually_exclusive_group()
     parser.set_defaults(distribution="uniform")
@@ -253,15 +281,25 @@ def main():
                               help="perturb one entry in the last row of the left --gemm input")
     distribution.add_argument("--asymmetric", dest="distribution", action="store_const", const="asymmetric",
                               help="use multiples of 2^-10 and 2^-29 for the two --gemm inputs")
+    distribution.add_argument("--split", dest="distribution", action="store_const", const="split",
+                              help="signed 15-bit magnitudes on both sides")
+    distribution.add_argument("--blocks", dest="distribution", action="store_const", const="blocks",
+                              help="22-bit by 23-bit grid for compensated block merges")
     args = parser.parse_args()
     if args.distribution != "uniform" and not args.gemm:
         parser.error("non-default input distributions require --gemm")
-    if args.gemm and (min(args.gemm) < 1 or len(set(args.gemm)) != len(args.gemm)):
-        parser.error("matrix orders must be positive and distinct")
+    if args.previous_python and not args.depth:
+        parser.error("--previous-python requires --depth")
+    dims = args.gemm or args.depth
+    if dims and (min(dims) < 1 or len(set(dims)) != len(dims)):
+        parser.error("dimensions must be positive and distinct")
+    if args.depth:
+        args.fp64, args.distribution = True, "normal"
     if not 1 <= args.threads <= 32 or args.repeats < 1 or args.batch_ms <= 0:
         parser.error("invalid threads, repeats or batch duration")
     args.json.parent.mkdir(exist_ok=True, parents=True)
-    compare(args)
+    with ExitStack() as stack:
+        compare(args, stack)
 
 
 if __name__ == "__main__":

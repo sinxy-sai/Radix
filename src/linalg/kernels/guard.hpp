@@ -12,22 +12,42 @@ inline constexpr std::size_t single_depth = 128;
 
 struct Guard {
     double bias{}, bound{};
+    std::size_t depth{kc};
+    double local_bias{};
 
-    // The product is bounded by 2^headroom. At most k rounded
-    // residuals of magnitude <= uB enter the low sum. Rounding them and
-    // summing their prefixes costs <= (1+u)^k * k(k+3)/2 * u^2 B.
-    // A paired result also includes two shared corrections and the row
+    // A paired result includes two shared corrections and the row
     // reduction: at most 1.5k residuals, each crossing fewer than 2k roundings.
-    static Guard normalized(std::size_t count, bool paired, int headroom = 0) noexcept {
+    static Guard paired(std::size_t count) noexcept {
         const double k = static_cast<double>(count);
-        const double base = std::scalbn(1., static_cast<int>(std::bit_width(count - 1)) +
-                                           (paired ? 3 : 2) + headroom);
-        // For long products a low part only sees its own depth block
-        // plus one rounding for each subsequent block merge.
-        const double depth = static_cast<double>(std::min(kc, count));
-        const double merges = static_cast<double>((count - 1) / kc);
-        const double cost = paired ? 3.1 * k * k : k * (0.51 * (depth + 3.) + 1.01 * merges);
-        return {1.5 * base, base * (cost * 0x1p-106)};
+        const double base = std::scalbn(8., static_cast<int>(std::bit_width(count - 1)));
+        return {1.5 * base, base * (3.1 * k * k * 0x1p-106)};
+    }
+
+    // B >= 4*k*P. Shorten the local chain when the global bound
+    // grows. A segment uses its own smaller bias S. Its residuals
+    // are <= u*S, and its final FastTwoSum contributes <= u*B.
+    static Guard blocked(std::size_t count, int headroom) noexcept {
+        const auto exponent = static_cast<int>(std::bit_width(count - 1));
+        const double base = std::scalbn(4., exponent + headroom);
+        const std::size_t limit = count > 4096 ? 256 : count > kc && headroom >= 3 ? 512 : kc;
+        const auto d = std::min(count, limit);
+        const double k = static_cast<double>(count);
+        const double s = std::scalbn(4., static_cast<int>(std::bit_width(d - 1)) + headroom);
+        const double blocks = static_cast<double>((count + d - 1) / d);
+        // The local prefix sum costs at most (1+u)^d*d(d+3)/2
+        // in units of u^2*S. Each residual passes through at most
+        // two further additions per merge. k <= 16384 throughout.
+        const double local = 0.51 * (static_cast<double>(d) + 3.) * k * s;
+        const double merge = 2.1 * blocks * (k * s + blocks * base);
+        return {1.5 * base, (local + merge) * 0x1p-106, d, 1.5 * s};
+    }
+
+    // When the full dot is too wide, a shorter prefix can still be
+    // exact on the common grid. Only its merge needs compensation.
+    static Guard grid_blocks(std::size_t count, int bits) noexcept {
+        const auto d = std::size_t{1} << (53 - bits);
+        const double base = std::scalbn(4., static_cast<int>(std::bit_width(count - 1)));
+        return {1.5 * base, 0., d, 0.};
     }
 
     template<Real T>
@@ -37,7 +57,7 @@ struct Guard {
             // Widened products are exact. A panel of depth d loses at
             // most (1+u)^d * d(d+1)/2 * u*P from its successive prefixes.
             // Allow one further rounding per panel merge and one for
-            // each interval endpoint (k <= 8192, u = 2^-53).
+            // each interval endpoint (k <= 16384, u = 2^-53).
             const double d = static_cast<double>(std::min(count, single_depth));
             const double panels = double((count - 1) / single_depth);
             return {0., product * (k * (0.51 * d + 1.6 + 1.01 * panels) * 0x1p-53)};

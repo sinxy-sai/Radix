@@ -31,6 +31,21 @@ struct PanelGrid {
 
 namespace panel {
 
+// Borrowed rows cannot be scaled or padded in place. Require every
+// element to fit the signed 52-bit grid before using shared factors.
+inline bool unit_grid(const double* a, std::size_t k) noexcept {
+    const auto one = _mm256_set1_pd(1.);
+    auto valid = _mm256_set1_epi64x(-1);
+    for (std::size_t j = 0; j < k; j += 4) {
+        const auto x = _mm256_andnot_pd(_mm256_set1_pd(-0.), _mm256_loadu_pd(a + j));
+        const auto y = _mm256_sub_pd(_mm256_add_pd(one, x), one);
+        const auto ok = _mm256_and_pd(_mm256_cmp_pd(x, one, _CMP_LT_OQ),
+                                     _mm256_cmp_pd(x, y, _CMP_EQ_OQ));
+        valid = _mm256_and_si256(valid, _mm256_castpd_si256(ok));
+    }
+    return _mm256_movemask_pd(_mm256_castsi256_pd(valid)) == 15;
+}
+
 // For a coarse grid, the fraction of 1+|x| is exactly |x|*2^52
 // interpreted as an integer. OR preserves the least occupied bit across
 // the whole panel. A one-sided panel may use one more bit: check the
@@ -122,7 +137,7 @@ inline bool columns(double* b, std::size_t k, double* scales) noexcept {
 // pass after the peak increases. Never accept a grid from just a sample.
 inline bool irregular(const double* p, bool left) noexcept {
     const auto sign = _mm256_set1_pd(-0.);
-    const auto x = left ? _mm256_load_pd(p)
+    const auto x = left ? _mm256_loadu_pd(p)
                         : _mm256_set_pd(p[3 * panel_cols], p[2 * panel_cols], p[panel_cols], p[0]);
     const auto mag = _mm256_andnot_pd(sign, x);
     alignas(32) double values[4];
@@ -144,7 +159,8 @@ inline bool prepare(double* data, double* scales, std::size_t k, std::size_t str
     const auto peak = std::max(-lo, hi);
     if (peak > 0x1p450) return false;
     const unsigned sign = (lo == 0 ? PanelGrid::positive : 0) | (hi == 0 ? PanelGrid::negative : 0);
-    if (peak >= 0.5 && peak < 16. && irregular(data, left)) {
+    if (peak >= 0.5 && peak < 16. &&
+        (irregular(data, left) || irregular(data + (left ? 4 : 4 * panel_cols), left))) {
         grid.bits = PanelGrid::full;
         grid.mask = 0;
         grid.headroom = std::ilogb(peak) + 1;

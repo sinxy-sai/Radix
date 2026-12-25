@@ -34,7 +34,7 @@ double measure(int iterations, Fn call) {
 }
 
 template<class T>
-double run_radix(int op, std::size_t n, const T* a, const T* b, T* out, int count) {
+double run_radix(int op, std::size_t n, const T* a, const T* b, T* out, int count, std::size_t k) {
     namespace la = radix::linalg;
     using V = radix::VectorView<T>;
     using M = radix::MatrixView<T>;
@@ -48,7 +48,7 @@ double run_radix(int op, std::size_t n, const T* a, const T* b, T* out, int coun
             return v[0];
         });
         case matmul: return measure(count, [&] {
-            const auto m = la::matmul(M(V(a, n*n), n, n), M(V(b, n*n), n, n));
+            const auto m = la::matmul(M(V(a, n*k), n, k), M(V(b, k*n), k, n));
             if (!count) std::copy_n(m.data(), n*n, out);
             return m(0, 0);
         });
@@ -57,7 +57,7 @@ double run_radix(int op, std::size_t n, const T* a, const T* b, T* out, int coun
 }
 
 template<class T, class I>
-double run_blas(int op, I n, const T* a, const T* b, T* out, int count, Symbol symbol) {
+double run_blas(int op, I n, const T* a, const T* b, T* out, int count, Symbol symbol, I k) {
     constexpr int row_major = 101, no_transpose = 111;
     using Dot = T (*)(I, const T*, I, const T*, I);
     using Norm = T (*)(I, const T*, I);
@@ -75,8 +75,8 @@ double run_blas(int op, I n, const T* a, const T* b, T* out, int count, Symbol s
             return *out;
         });
         case matmul: return measure(count, [&] {
-            reinterpret_cast<Gemm>(symbol)(row_major, no_transpose, no_transpose, n, n, n, 1,
-                                           a, n, b, n, 0, out, n);
+            reinterpret_cast<Gemm>(symbol)(row_major, no_transpose, no_transpose, n, n, k, 1,
+                                           a, k, b, n, 0, out, n);
             return *out;
         });
         default: return -1; // BLAS asum is not a signed sum.
@@ -84,12 +84,12 @@ double run_blas(int op, I n, const T* a, const T* b, T* out, int count, Symbol s
 }
 
 template<class T>
-double run(int op, int n, const void* x, const void* y, void* z, int count, Symbol fn, int bits) {
+double run(int op, int n, const void* x, const void* y, void* z, int count, Symbol fn, int bits, int k) {
     const auto a = static_cast<const T*>(x), b = static_cast<const T*>(y);
     auto out = static_cast<T*>(z);
-    if (!fn) return run_radix<T>(op, n, a, b, out, count);
-    if (bits == 64) return run_blas<T, std::int64_t>(op, n, a, b, out, count, fn);
-    return run_blas<T, std::int32_t>(op, n, a, b, out, count, fn);
+    if (!fn) return run_radix<T>(op, n, a, b, out, count, k);
+    if (bits == 64) return run_blas<T, std::int64_t>(op, n, a, b, out, count, fn, k);
+    return run_blas<T, std::int32_t>(op, n, a, b, out, count, fn, k);
 }
 
 }  // namespace
@@ -97,8 +97,18 @@ double run(int op, int n, const void* x, const void* y, void* z, int count, Symb
 EXPORT double time_linalg(int bits, int op, int n, const void* a, const void* b, void* out,
                           int count, Symbol fn, int integer_bits) noexcept {
     try {
-        if (bits == 32) return run<float>(op, n, a, b, out, count, fn, integer_bits);
-        return run<double>(op, n, a, b, out, count, fn, integer_bits);
+        if (bits == 32) return run<float>(op, n, a, b, out, count, fn, integer_bits, n);
+        return run<double>(op, n, a, b, out, count, fn, integer_bits, n);
+    } catch (...) {
+        return -1;
+    }
+}
+
+EXPORT double time_depth(int bits, int n, int k, const void* a, const void* b, void* out,
+                         int count, Symbol fn, int integer_bits) noexcept {
+    try {
+        if (bits == 32) return run<float>(matmul, n, a, b, out, count, fn, integer_bits, k);
+        return run<double>(matmul, n, a, b, out, count, fn, integer_bits, k);
     } catch (...) {
         return -1;
     }

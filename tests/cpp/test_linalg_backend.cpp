@@ -117,6 +117,31 @@ void paired_panels() {
     for (auto& job : jobs) job.get();
 }
 
+void borrowed_rows() {
+    constexpr std::size_t m = 104, n = 257, k = 512;
+    const auto sentinel = std::numeric_limits<double>::quiet_NaN();
+    std::vector<double> x(m * (k + 3) + 1, sentinel), y(k * (n + 2), sentinel);
+    const radix::MatrixView<double> a({x.data() + 1, x.size() - 1}, m, k, k + 3);
+    const radix::MatrixView<double> b(y, k, n, n + 2);
+    for (const bool grid : {true, false}) {
+        const auto value = [grid](std::size_t index) {
+            const int t = static_cast<int>(index % 31) - 15;
+            return grid ? t / 32. + 0x1p-52 : t / 13.;
+        };
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t t = 0; t < k; ++t) x[1 + i * (k + 3) + t] = value(i * 7 + t * 13);
+        for (std::size_t t = 0; t < k; ++t)
+            for (std::size_t j = 0; j < n; ++j) y[t * (n + 2) + j] = value(t * 17 + j * 3);
+        const auto c = la::matmul(a, b);
+        for (std::size_t j : {0, 31, 32, 256}) {
+            std::array<double, k> col;
+            for (std::size_t t = 0; t < k; ++t) col[t] = b(t, j);
+            for (std::size_t i : {0, 7, 31, 103})
+                check(c(i, j) == la::dot<double>(a.row(i), col), "unaligned strided row");
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "serial") check(la::thread_limit() == 1, "thread limit");
     if (argc > 1 && std::string_view(argv[1]) == "avx2")
@@ -126,4 +151,5 @@ int main(int argc, char** argv) {
     matrices<float>();
     matrices<double>();
     paired_panels();
+    borrowed_rows();
 }

@@ -14,11 +14,14 @@ struct Block {
     std::size_t stride, rows, depth;
     double bias;
     bool first;
+    double merge_bias{};  // nonzero for independently accumulated chunks
+    double digit_scale{}; // weight of the upper VNNI digit
 };
 
 using Kernel = void (*)(const Block&) noexcept;
 #ifdef RADIX_HAS_AVX512
 void single512(const Block& block) noexcept;
+void grid512(const Block& block) noexcept;
 void double512(const Block& block) noexcept;
 void paired512(const Block& block) noexcept;
 #endif

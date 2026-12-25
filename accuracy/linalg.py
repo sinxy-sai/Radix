@@ -107,8 +107,12 @@ def verify(samples, seed, backend=False):
                 for k, kind in [(128, "signed"), (513, "positive"), (1025, "signed"),
                                 (1025, "reject"), (8192, "signed"), (513, "scaled"),
                                 (1024, "asymmetric"), (2049, "mixed"), (4097, "normal"),
-                                (129, "fixed"), (512, "fixed"), (1025, "fixed"), (1024, "normal")]:
-                    a = rng.uniform(0 if kind == "positive" else -1, 1, (99, k))
+                                (129, "fixed"), (512, "fixed"), (1025, "fixed"), (1024, "normal"),
+                                (257, "split-left"), (513, "split-right"), (513, "blocks"),
+                                (1025, "blocks"), (2049, "normal"), (8193, "normal"),
+                                (16384, "normal"), (16385, "normal")]:
+                    height = 104 if kind == "normal" else 99
+                    a = rng.uniform(0 if kind == "positive" else -1, 1, (height, k))
                     b = rng.uniform(0 if kind == "positive" else -1, 1, (k, 113))
                     if kind == "reject":
                         b[-2, -1] = 2.**-60
@@ -121,6 +125,13 @@ def verify(samples, seed, backend=False):
                             b[-1, 16] = -2.**-62
                         a = np.ldexp(a, rng.integers(-449, 451, (99, 1)))
                         b = np.ldexp(b, rng.integers(-449, 451, (1, 113)))
+                    elif kind in ("split-left", "split-right", "blocks"):
+                        p, q = {"split-left": (30, 12), "split-right": (10, 29),
+                                "blocks": (24, 25)}[kind]
+                        for x, width in ((a, p), (b, q)):
+                            x[:] = np.trunc(x * 2.**width) * 2.**-width
+                        a[0] = 2.**-p - 1
+                        b[:, 0] = 1 - 2.**-q
                     elif kind == "fixed":
                         # Maximal signed coefficients force short integer
                         # blocks and repeated merges across an odd tail.
@@ -136,7 +147,7 @@ def verify(samples, seed, backend=False):
                     c = linalg.matmul(a, b)
                     cols = [0, 15, 16, 63, 64, 112]
                     columns = [vector(b[:, j]) for j in cols]
-                    for i in (0, 31, 32, 98):
+                    for i in (0, 31, 32, height - 1):
                         row = vector(a[i])
                         for j, col in zip(cols, columns, strict=True):
                             check("matmul", c[i, j], dot(row, col))

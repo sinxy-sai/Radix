@@ -22,7 +22,7 @@ struct PairFactors {
     }
 
     static PairFactors make(double* data, std::size_t size, std::size_t k) noexcept {
-        return {data, data + size, data + 2 * size, Guard::normalized(k, true)};
+        return {data, data + size, data + 2 * size, Guard::paired(k)};
     }
 
     static void accumulate(__m256d& h, __m256d& l, __m256d x, __m256d y) noexcept {
@@ -38,7 +38,7 @@ struct PairFactors {
         auto h = bias, l = _mm256_setzero_pd();
         std::size_t t = 0;
         for (; t + 8 <= k; t += 8) {
-            const auto x = _mm256_load_pd(a + t), y = _mm256_load_pd(a + t + 4);
+            const auto x = _mm256_loadu_pd(a + t), y = _mm256_loadu_pd(a + t + 4);
             accumulate(h, l, _mm256_unpacklo_pd(x, y), _mm256_unpackhi_pd(x, y));
         }
         for (; t + 1 < k; t += 2)

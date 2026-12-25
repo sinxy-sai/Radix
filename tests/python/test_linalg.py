@@ -464,7 +464,9 @@ def test_scaled_panel_replay_and_reuse():
 @pytest.mark.parametrize("k,p,q", [
     (128, 15, 12), (129, 12, 15), (255, 12, 12), (256, 8, 9),
     (257, 15, 11), (513, 11, 13), (1025, 14, 13),
-    (257, 16, 10), (513, 14, 14),
+    (257, 16, 10), (513, 14, 14), (257, 15, 15), (513, 20, 11),
+    (511, 29, 10), (512, 10, 29), (513, 30, 12), (513, 12, 30),
+    (257, 31, 10), (513, 13, 29), (257, 16, 16),
 ])
 def test_fixed_panel_limits(k, p, q):
     # Include worst-case signed partial sums, odd depth and both sides
@@ -489,6 +491,94 @@ def test_fixed_panel_limits(k, p, q):
     out = la.matmul(a, b)
     np.testing.assert_array_equal(out[10:], expected[10:])
     assert out[9, 16] == la.dot(a[9], b[:, 16])
+
+
+@pytest.mark.parametrize("k,p,q", [(129, 23, 23), (257, 22, 23), (513, 24, 25),
+                                   (1025, 25, 24), (2049, 20, 27)])
+def test_exact_chunk_merges(k, p, q):
+    rng = np.random.default_rng(k + p)
+    x = rng.integers(1 - 2**p, 2**p, (99, k))
+    y = rng.integers(1 - 2**q, 2**q, (k, 113))
+    x[0], x[1], y[:, 0] = 2**p - 1, 1 - 2**p, 2**q - 1
+    # Exact cancellation across blocks plus a last-unit perturbation.
+    x[-1] = 0
+    x[-1, [0, k - 2]] = [2**p - 1, 1 - 2**p]
+    x[-2] = x[-1]
+    x[-2, -1] = 1
+    u = rng.integers(-449, 451, (99, 1))
+    v = rng.integers(-449, 451, (1, 113))
+    a = np.ldexp(x.astype(float), u - p)
+    b = np.ldexp(y.astype(float), v - q)
+    # In these cases all integer prefixes fit in int64, but the dot
+    # products need up to 60 bits before the one final rounding.
+    expected = np.ldexp((x @ y).astype(float), u + v - p - q)
+    result = la.matmul(a, b)
+    assert result.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize("k", [511, 512, 513, 1025, 2049, 8193, 16384, 16385])
+def test_adaptive_residual_and_midpoint(k):
+    # An exact midpoint between even and odd significands, a subnormal
+    # nudge across it, and exact cancellation across the last boundary.
+    a = np.zeros((9, k))
+    b = np.ones((k, 19))
+    a[:, 0], a[:, k // 2], a[:, -1] = 1., 2.**-53, math.ulp(0.)
+    b[-1, ::2] = 0
+    a[-1, k // 2], a[-1, -1] = 0., -1.
+    c = la.matmul(a, b)
+    np.testing.assert_array_equal(c[:-1, ::2], 1.)
+    np.testing.assert_array_equal(c[:-1, 1::2], math.nextafter(1., 2.))
+    assert not c[-1, 1::2].any() and not np.signbit(c[-1, 1::2]).any()
+
+
+def test_general_rows_late_exception_and_reuse():
+    rng = np.random.default_rng(717)
+    a = rng.standard_normal((104, 513))
+    b = rng.standard_normal((513, 273))
+    regular = la.matmul(a, b)
+    for i in (0, 7, 32, 103):
+        for j in (0, 15, 16, 31, 32, 255, 272):
+            assert regular[i, j] == la.dot(a[i], b[:, j])
+    # Both initial samples stay ordinary. A late NaN and very wide
+    # exponents must be seen by the complete input scan.
+    last = a[-1, -1]
+    for value in (math.nan, 2.**400):
+        a[-1, -1] = value
+        c = la.matmul(a, b)
+        np.testing.assert_array_equal(c[:-1], regular[:-1])
+        if math.isnan(value):
+            assert np.isnan(c[-1]).all()
+        else:
+            assert c[-1, -1] == la.dot(a[-1], b[:, -1])
+    a[-1, -1] = last
+    assert la.matmul(a, b).tobytes() == regular.tobytes()
+
+
+@pytest.mark.parametrize("bits", [25, 35, 36, 37])
+def test_paired_exact_low_part(bits):
+    rng = np.random.default_rng(203 + bits)
+    x = rng.integers(1 - 2**bits, 2**bits, (97, 257))
+    y = rng.integers(1 - 2**bits, 2**bits, (257, 99))
+    x[0], y[:, 0] = 2**bits - 1, 1 - 2**bits
+    c = la.matmul(np.ldexp(x.astype(float), -bits), np.ldexp(y.astype(float), -bits))
+    for i in (0, 7, 32, 96):
+        for j in (0, 15, 16, 98):
+            total = sum(int(u) * int(v) for u, v in zip(x[i], y[:, j], strict=True))
+            assert c[i, j] == math.ldexp(float(total), -2 * bits)
+
+
+def test_read_only_left_grid_and_rejection():
+    rng = np.random.default_rng(612)
+    a = rng.uniform(-1, 1, (104, 512))
+    b = rng.uniform(-1, 1, (512, 273))
+    for value in (a[-1, -1], 2.**-60, 1.):
+        a[-1, -1] = value
+        before = a.tobytes()
+        c = la.matmul(a, b)
+        assert a.tobytes() == before
+        for i in (0, 31, 32, 103):
+            for j in (0, 15, 16, 255, 272):
+                assert c[i, j] == la.dot(a[i], b[:, j])
 
 
 @pytest.mark.parametrize("k", [255, 256, 257, 511, 512, 513])
