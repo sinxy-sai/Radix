@@ -2,10 +2,14 @@
 
 ## 依赖关系
 
-C++ 和 Python 共享四个原生模块。`radix::radix` 汇总公共目标，Python 绑定只处理输入、输出和异常映射。下图的箭头表示链接依赖。
+C++ 和 Python 共享五个原生模块。`radix::radix` 汇总公共目标。Python 负责输入整理和表达式记录，C++ 负责类型规则、调度与计算。下图的箭头表示链接依赖。
 
 ```mermaid
 graph LR
+    T[tensor] --> L
+    T --> E
+    T --> A
+    T --> C
     L[linalg] --> E[elementary]
     L --> A[arithmetic]
     E --> A
@@ -20,9 +24,12 @@ graph LR
 | `radix::arithmetic` | [arithmetic.hpp](../include/radix/arithmetic.hpp) · [src/arithmetic](../src/arithmetic) | 任意精度整数、定点数、浮点四则运算、绝对值、取整、余数 |
 | `radix::elementary` | [elementary.hpp](../include/radix/elementary.hpp) · [src/elementary](../src/elementary) | 自研开方、幂、指数、对数、三角和反三角内核 |
 | `radix::linalg` | [linalg.hpp](../include/radix/linalg.hpp) · [src/linalg](../src/linalg) | 归约、二范数、矩阵乘积、SIMD、面板打包与线程调度 |
+| `radix::tensor` | [tensor.hpp](../include/radix/tensor.hpp) · [src/tensor](../src/tensor) · [gpu.hpp](../include/radix/gpu.hpp) | 逐块表达式执行、补偿归约、复数内积与 [OpenCL](../src/backend/opencl) |
 | `radix::radix` | [radix.hpp](../include/radix/radix.hpp) | 聚合公共接口及链接依赖 |
 
-三个运算模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[逐元素遍历后端](../src/backend/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
+四个运算模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[逐元素遍历后端](../src/backend/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
+
+Core 提供[表达式模板](../include/radix/core/expression.hpp)和[按轴遍历计划](../src/core/array/reduction.cpp)，独立链接 Core 可使用自定义 `fold_into`。依赖已有数学内核的计算放在 `tensor` 层，避免 Core 反向依赖上层运算。[Python 图转换](../python/radix/_expression.py)以对象身份复用公共节点，在类型变化处保留舍入边界。CPU 按缓存分块执行，GPU 根据经验证的指令和数值形状生成 OpenCL C，使用每设备独立的队列与内核缓存。接口和限制见 [Core](core.md)。
 
 [线性代数](linalg.md) 使用独立的[补偿累加器](../src/linalg/reduction.hpp)，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
 
@@ -117,7 +124,7 @@ C++ 的 `a.divmod(b)`、`/` 和 `%` 采用向零截断的商。Python 的 `divmo
 
 ## Core 与存储
 
-- [types](../include/radix/core/types.hpp) 中的 `Real` 限定 IEEE 754 binary32 和 binary64。`Scalar` 还支持对应的两种复数存储。[traits](../include/radix/core/traits.hpp) 提供位宽、有效位数、边界和累加类型。[constants](../include/radix/core/constants.hpp) 从 C++20 标准库取得指定精度的 π、2π、e、ln 2、√2、无穷大和 NaN。
+- [types](../include/radix/core/types.hpp) 中的 `Real` 限定 IEEE 754 binary32 和 binary64。`Scalar` 还支持对应的两种复数存储。`Storage` 扩展到 8、16、32、64 位有符号和无符号整数。[traits](../include/radix/core/traits.hpp) 提供位宽、有效位数、边界和累加类型。[constants](../include/radix/core/constants.hpp) 从 C++20 标准库取得指定精度的 π、2π、e、ln 2、√2、无穷大和 NaN。
 - [memory](../include/radix/core/memory.hpp) 在乘法前检查元素总数与字节数，确保不超过 `PTRDIFF_MAX`。非空分配的首地址按 64 字节对齐。切片、矩阵各行和外部输入只需满足元素的自然对齐。
 - [Buffer](../include/radix/core/buffer.hpp) 固定长度，按长度构造时清零，按视图构造时复制。复制会创建独立存储，移动后源缓冲区为空。`span()` 在左值上创建可写或只读的借用视图。借用方须保证存储在使用期间有效。
 - [小块复用](../src/core/memory/pool.cpp)只保留已经释放的 64 字节对齐存储，可容纳最多 8 个双精度或 16 个单精度实数。通常每个线程至多缓存 64 块，按后进先出顺序复用。线程第一次归还小块时登记退出清理，命中时直接读写块计数和指针，缓存满后多余的块立即释放。MinGW 使用模块内共享的 64 个原子指针槽，避开模拟线程局部存储的析构顺序问题。每个缓存最多保留 4 KiB 空闲数据区，缓存满或已关闭时直接释放。仍被持有的结果不计入空闲容量，允许跨线程移交。取得空闲块后会重新开始对象的生命周期。空数组不分配，非 MinGW 构建对 65～65,536 字节的已释放存储按上限为 2 的幂分成十档，每档保留一块，只有实际字节数完全匹配才会复用。十档合计每线程少于 128 KiB。超过 64 KiB 到 4 MiB 的空闲存储共用一个槽位，同样精确匹配字节数，更大的块直接归还分配器。可用 `core.cached_bytes()` 查询空闲字节数，`core.clear_cache()` 主动归还空闲存储。升级时请将使用 `Buffer` 的 C++ 代码与库一起重新编译。
@@ -151,9 +158,9 @@ int main() {
 | --- | --- |
 | 所有输入为 `float16` 或 `float32` | `float32` |
 | 含 `float64`、更宽实数、布尔或整数 | `float64` |
-| 含复数、字符串或对象数组 | 抛出 `TypeError` |
+| 实数接口收到复数、字符串或对象数组 | 抛出 `TypeError` |
 
-整数和更宽的实数转为浮点时可能损失精度。向单精度数组传递 Python 数值标量会提升到双精度，需要保持单精度时可显式传入 `np.float32`。Core 的四种对齐分配接口与 C++ 的 `Array`、`ArrayView` 和 `transform_into` 也支持两种复数格式。
+整数和更宽的实数转为浮点时可能损失精度。向单精度数组传递 Python 数值标量会提升到双精度，需要保持单精度时可显式传入 `np.float32`。Core 的四种对齐分配接口与 C++ 的 `Array`、`ArrayView` 和 `transform_into` 也支持两种复数格式。复数的运算入口是 `radix.complex` 与 Core 表达式。
 
 Python 的 [BigInt](../bindings/python/numbers.cpp) 与 [FixedPoint](../bindings/python/fixed_point.cpp) 通过 CPython 数值槽调用 C++，值直接构造在 Python 对象中。
 
@@ -165,7 +172,7 @@ Python 的 [BigInt](../bindings/python/numbers.cpp) 与 [FixedPoint](../bindings
 
 ### 基础算术
 
-[四则运算](../include/radix/arithmetic.hpp)使用原生浮点指令。标量 `trunc`、`floor`、`ceil` 在 AVX2 后端用指定方向的[硬件舍入](../src/arithmetic/kernels/avx2.cpp)。`round` 先加上符号与输入相同、绝对值为 0.5 的前一个正浮点数的偏移，再向零截断。在最近舍入、中点取偶的环境下，恰好半整数会远离零，略低于半整数的绝对值仍向下取整。[通用实现](../src/arithmetic/arithmetic.cpp)直接处理指数和有效数。
+[四则运算](../include/radix/arithmetic.hpp)使用原生浮点指令。标量 `trunc`、`floor`、`ceil` 在 AVX2 后端用指定方向的[硬件舍入](../src/arithmetic/kernels/avx2.cpp)。在 MSVC x64 下，[标量分派](../include/radix/arithmetic/dispatch.hpp)在运行时确认 AVX2 可用后，直接在调用处发出 SSE4.1 舍入指令，省去每个数的一次额外调用。其他编译器继续使用独立编译的内核。`round` 先加上符号与输入相同、绝对值为 0.5 的前一个正浮点数的偏移，再向零截断。在最近舍入、中点取偶的环境下，恰好半整数会远离零，略低于半整数的绝对值仍向下取整。[通用实现](../src/arithmetic/arithmetic.cpp)直接处理指数和有效数。
 
 [标量取余](../src/arithmetic/kernels/remainder.cpp)先筛掉特殊值及指数相差过大的输入。令 a = |x|、b = |y|，用 FMA 一次求出 a − floor(a/b)·b。a ≥ b 时两输入都是 b 末位间距的整数倍，非负且小于 b 的余数可精确表示。若商向上舍入跨过整数，余数会越界，转用整数有效数分段左移取余。结果恢复 x 的符号，包括负零。两种硬件路径都在初次调用时检查后端能力。
 
@@ -247,7 +254,7 @@ FMA 路径在 |x| < 2²⁰ 时直接消减 π/512。普通路径在 4096 ≤ |x|
 
 ## 安装验证
 
-[原生测试](../tests/cpp) 分别链接四个模块。[外部示例](../examples/cpp) 从已安装的 CMake 配置查找库。在仓库根目录完成 README 的安装步骤后，可在 PowerShell 中验证。
+[原生测试](../tests/cpp) 分别链接五个模块。[外部示例](../examples/cpp) 从已安装的 CMake 配置查找库。在仓库根目录完成 README 的安装步骤后，可在 PowerShell 中验证。
 
 ```powershell
 $prefix = (Resolve-Path build/native/install).Path

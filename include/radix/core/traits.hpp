@@ -11,6 +11,7 @@ namespace radix {
 template<Real T>
 struct NumericTraits {
     using accumulator_type = double;
+    static constexpr bool compensated = true;
     static constexpr int bits = sizeof(T) * CHAR_BIT;
     static constexpr int digits = std::numeric_limits<T>::digits;
     static constexpr T epsilon = std::numeric_limits<T>::epsilon();

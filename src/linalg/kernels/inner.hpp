@@ -101,7 +101,7 @@ struct DotRow : Shifted {
     }
 
     T finish(const T* row, VectorView<T> x, std::size_t end, Guard guard) const {
-        const double h = horizontal(minus(high, splat(guard.bias)));
+        const double h = horizontal(std::same_as<T, float> ? high : minus(high, splat(guard.bias)));
         const double l = horizontal(low);
         // For float, low accumulates the magnitudes of exact products.
         // Include horizontal folds and the rounding of the magnitude sum.
@@ -118,6 +118,33 @@ void rows(MatrixView<T> a, VectorView<T> x, T* out, std::size_t begin, std::size
     const auto stride = a.row_stride();
     auto i = begin;
 #ifdef RADIX_SIMD_512
+    if constexpr (std::same_as<T, float>) {
+        // AVX-512 provides enough registers for eight independent rows
+        // and their magnitude sums. Widen each x packet just once.
+        for (; i + 8 <= end; i += 8) {
+            const auto* p = a.row(i).data();
+            DotRow<T> r0(0.), r1(0.), r2(0.), r3(0.), r4(0.), r5(0.), r6(0.), r7(0.);
+            for (std::size_t k = 0; k < count; k += lanes) {
+                const V y = unaligned(x.data()+k);
+                r0.update(unaligned(p+k), y);
+                r1.update(unaligned(p+stride+k), y);
+                r2.update(unaligned(p+2*stride+k), y);
+                r3.update(unaligned(p+3*stride+k), y);
+                r4.update(unaligned(p+4*stride+k), y);
+                r5.update(unaligned(p+5*stride+k), y);
+                r6.update(unaligned(p+6*stride+k), y);
+                r7.update(unaligned(p+7*stride+k), y);
+            }
+            out[i] = r0.finish(p, x, count, {});
+            out[i+1] = r1.finish(p+stride, x, count, {});
+            out[i+2] = r2.finish(p+2*stride, x, count, {});
+            out[i+3] = r3.finish(p+3*stride, x, count, {});
+            out[i+4] = r4.finish(p+4*stride, x, count, {});
+            out[i+5] = r5.finish(p+5*stride, x, count, {});
+            out[i+6] = r6.finish(p+6*stride, x, count, {});
+            out[i+7] = r7.finish(p+7*stride, x, count, {});
+        }
+    }
     if constexpr (std::same_as<T, double>) {
         // Check a speculative bound while reading each row. If the
         // estimate fails, redo this group and subsequent groups with

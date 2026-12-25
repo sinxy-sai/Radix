@@ -12,7 +12,7 @@
 namespace radix {
 
 // A non-owning view. The owner must outlive all slices and permutations.
-template<class T> requires Scalar<std::remove_const_t<T>>
+template<class T> requires Storage<std::remove_const_t<T>>
 class ArrayView {
 public:
     using value_type = std::remove_const_t<T>;

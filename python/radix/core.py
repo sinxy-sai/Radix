@@ -10,7 +10,7 @@ from typing import NamedTuple, SupportsIndex
 import numpy as np
 from numpy.typing import DTypeLike
 
-from ._core import core as _native
+from ._core import core as _native, linalg as _linalg
 
 ShapeError = _native.ShapeError
 SizeOverflowError = _native.SizeOverflowError
@@ -184,6 +184,9 @@ class CpuInfo(NamedTuple):
     fma: bool
     avx512: bool
     vnni: bool
+    physical_cores: int
+    numa_nodes: int
+    shared_l3_groups: int
 
 
 def cpu_info() -> CpuInfo:
@@ -206,21 +209,168 @@ def thread_limit() -> int:
 
 
 @contextmanager
-def execution(*, threads: int | None = None, grain: int | None = None, simd: str | None = None):
+def execution(*, threads: int | None = None, grain: int | None = None, simd: str | None = None,
+              device: str | None = None):
     """Scope elementwise SIMD width and worker policy for multidimensional traversal.
 
     threads=0 uses the process limit. The thread cap also applies to linear
     algebra. A contiguous single block stays serial.
-    Scalar math and linear algebra keep their own ISA policy.
+    Scalar math and linear algebra keep their own ISA policy. Device selection
+    applies to Core expression evaluation and reduction, not legacy CPU kernels.
     """
     previous = _native.context()
     count = previous[0] if threads is None else operator.index(threads)
     minimum = previous[1] if grain is None else operator.index(grain)
     cap = previous[2] if simd is None else ("auto", "avx2", "scalar").index(simd)
-    if count < 0 or minimum <= 0:
+    if count < 0 or (grain is not None and minimum <= 0):
         raise ValueError("threads must be nonnegative and grain must be positive")
-    _native.set_context(count, minimum, cap)
+    _native.set_context(count, minimum, cap, _device(device))
     try:
         yield
     finally:
         _native.set_context(*previous)
+
+
+class Precision(NamedTuple):
+    compute: np.dtype
+    accumulator: np.dtype
+    digits: int
+    needs_product_residual: bool
+
+
+def precision(dtype):
+    """Calculation format, component precision and product residual policy."""
+    return Precision(*_native.precision(np.dtype(dtype)))
+
+
+def can_cast(src, dst):
+    """Whether every finite source value can be represented without rounding."""
+    a, b = np.dtype(src), np.dtype(dst)
+    if (a.kind in "fc" and a.itemsize > (8 if a.kind == "f" else 16)) or (
+            b.kind in "fc" and b.itemsize > (8 if b.kind == "f" else 16)):
+        raise TypeError("extended precision storage is unsupported")
+    return _native.can_cast(a, b)
+
+
+def astype(x, dtype, *, casting="safe", copy=True):
+    """Convert numeric arrays. Narrowing requires explicit authorization."""
+    a, dst = np.asarray(x), np.dtype(dtype)
+    safe = can_cast(a.dtype, dst)
+    if casting not in ("safe", "same_kind", "unsafe"):
+        raise ValueError("invalid casting rule")
+    if casting == "safe" and not safe:
+        raise TypeError(f"lossy conversion from {a.dtype} to {dst}")
+    if a.dtype == dst and not copy:
+        return a
+    if (a.dtype != dst and {a.dtype, dst} == {np.dtype("f4"), np.dtype("f8")}
+            and a.flags.c_contiguous and a.flags.aligned):
+        out = empty(a.shape, dst)
+        _native.convert(a, out)
+        return out
+    return a.astype(dst, casting="unsafe" if safe else casting, copy=copy)
+
+
+class Schedule(NamedTuple):
+    workers: int
+    grain: int
+    tile: int
+
+
+def schedule(elements, *, tasks=None, bytes_per_element=16, work="streaming"):
+    """Query CPU work partitioning in the current execution scope."""
+    kind = ("streaming", "arithmetic", "reduction").index(work)
+    return Schedule(*_native.schedule(elements, elements if tasks is None else tasks, bytes_per_element, kind))
+
+
+def _device(name):
+    if name is None:
+        return _native.context()[3]
+    if name == "cpu":
+        return -1
+    if name == "gpu":
+        name = "gpu:0"
+    if isinstance(name, str) and name.startswith("gpu:") and name[4:].isdigit():
+        index = int(name[4:])
+        if index < len(_native.devices()):
+            return index
+    raise ValueError(f"unknown or unavailable device {name}")
+
+
+def _validate_out(out, shape, dtype):
+    if not isinstance(out, np.ndarray) or out.dtype != dtype or not out.flags.aligned:
+        raise TypeError("expected a naturally aligned output of the computation type")
+    if out.shape != shape:
+        raise ShapeError("incorrect output dimensions")
+    if not out.flags.writeable:
+        raise ValueError("read-only output")
+    if out.size and not out.flags.c_contiguous:
+        width = out.itemsize
+        for step, n in sorted((abs(s), n) for s, n in zip(out.strides, out.shape) if n > 1):
+            if step < width:
+                raise ShapeError("output elements overlap")
+            width += (n - 1) * step
+
+
+def _write(result, out):
+    if out is None:
+        return result
+    _validate_out(out, result.shape, result.dtype)
+    np.copyto(out, result, casting="no")
+    return out
+
+
+def _reduce(x, operation, axis, keepdims, out, device):
+    from . import gpu
+    axes = None if axis is None else tuple(map(operator.index, axis)) if isinstance(axis, tuple) else (operator.index(axis),)
+    if isinstance(x, Expression):
+        x = _evaluate(x, None, device, keep_on_device=True)
+    target = _device(device)
+    if isinstance(x, gpu.Array) or target >= 0:
+        if operation != 0 or device == "cpu":
+            raise ValueError("device reduction supports sum; download explicitly for other reductions")
+        a = gpu.asarray(x, device=None if target < 0 else target)
+        value = _native.gpu_sum(a._handle, axes, keepdims)
+    else:
+        a = np.asarray(x)
+        dtype = _result_type((a.dtype,))
+        if a.dtype != dtype or not a.flags.aligned:
+            a = np.require(a, dtype=dtype, requirements=["A"])
+        # A single contiguous real sum is already a complete vector
+        # reduction. Keep the native vector scheduler and scalar output.
+        if (operation == 0 and axes is None and not keepdims and out is None
+                and a.flags.c_contiguous and dtype.kind == "f"):
+            return dtype.type(_linalg.sum(a.ravel()))
+        value = _native.reduce(a, operation, axes, keepdims)
+    if out is None and not value.ndim:
+        return value[()]
+    return _write(value, out)
+
+
+def sum(x, axis=None, *, keepdims=False, out=None, device=None):
+    return _reduce(x, 0, axis, keepdims, out, device)
+
+
+def mean(x, axis=None, *, keepdims=False, out=None):
+    return _reduce(x, 1, axis, keepdims, out, None)
+
+
+def prod(x, axis=None, *, keepdims=False, out=None):
+    return _reduce(x, 2, axis, keepdims, out, None)
+
+
+def min(x, axis=None, *, keepdims=False, out=None):
+    return _reduce(x, 3, axis, keepdims, out, None)
+
+
+def max(x, axis=None, *, keepdims=False, out=None):
+    return _reduce(x, 4, axis, keepdims, out, None)
+
+
+def norm(x, axis=None, *, keepdims=False, out=None):
+    return _reduce(x, 5, axis, keepdims, out, None)
+
+
+from ._expression import Expression, _evaluate, evaluate, fuse, lazy
+
+__all__ += ["Precision", "precision", "can_cast", "astype", "Schedule", "schedule", "Expression",
+            "lazy", "evaluate", "fuse", "sum", "mean", "prod", "min", "max", "norm"]

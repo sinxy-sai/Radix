@@ -66,19 +66,28 @@ template<Real T>
 void map_blocks(const IterationPlan& plan, execution::Context ctx, T* output, const T* const* inputs,
                 std::size_t count, BlockKernel<T> kernel, const void* fn) {
     if (!plan.blocks()) return;
-    constexpr std::size_t tile = 4096 / sizeof(T);
+    // General views also pay for gathering, scattering or broadcasting.
+    // Budget at least a pair of two-float transfers per element, even for
+    // narrow FP32 inputs. A cheap contiguous call bypasses this adapter.
+    const auto traffic = std::max<std::size_t>(16, (count+1)*sizeof(T));
+    const auto schedule = ctx.schedule(plan.width() * plan.blocks(), plan.blocks(), traffic);
+    const auto tile = schedule.tile;
+    ctx.grain = schedule.grain;
+    ctx.threads = schedule.workers;
     const auto dst_step = plan.step(count);
     bool constant = true, pack = dst_step != 1;
+    bool reverse = dst_step == 1;
     for (std::size_t k = 0; k < count; ++k) {
         constant &= plan.step(k) == 0;
+        reverse &= plan.step(k) == -1 || plan.step(k) == 0;
         pack |= plan.step(k) != 1 && plan.step(k) != 0;
     }
-    if (constant) pack = false;
+    if (constant) pack = reverse = false;
     const auto chunk = pack ? std::min(tile, plan.width()) : plan.width();
     plan.visit(ctx, [&](std::size_t begin, std::size_t end) {
-        // At most four 4 KiB tiles per participant, independent of tensor size.
+        // Reserve half of L1 across all streams, independent of tensor size.
         memory::Workspace scratch;
-        auto storage = pack ? scratch.get<T>((count + 1) * chunk) : std::span<T>{};
+        auto storage = pack ? scratch.get<T>((reverse ? 1 : count + 1) * chunk) : std::span<T>{};
         for (auto block = begin; block < end; ++block) {
             const T* base[3]{};
             for (std::size_t k = 0; k < count; ++k) base[k] = inputs[k] + plan.offset(k, block);
@@ -98,6 +107,16 @@ void map_blocks(const IterationPlan& plan, execution::Context ctx, T* output, co
             for (std::size_t j = 0; j < plan.width(); j += chunk) {
                 const auto n = std::min(chunk, plan.width() - j);
                 VectorView<T> src[3];
+                if (reverse) {
+                    // All nonconstant inputs share the reversed direction.
+                    // Read them in physical order and reverse only the result.
+                    for (std::size_t k = 0; k < count; ++k)
+                        src[k] = plan.step(k) ? VectorView<T>{base[k] - (j + n - 1), n}
+                                             : VectorView<T>{base[k], 1};
+                    kernel(fn, src, storage.first(n));
+                    std::reverse_copy(storage.data(), storage.data() + n, dst + j);
+                    continue;
+                }
                 for (std::size_t k = 0; k < count; ++k) {
                     const auto step = plan.step(k);
                     const auto* ptr = base[k] + static_cast<std::ptrdiff_t>(j) * step;

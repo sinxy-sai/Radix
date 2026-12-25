@@ -1,0 +1,33 @@
+operation,backend,component_bits,results,mismatched_components
+sum_axis1,CPU-1,32,513,0
+sum_axis1,CPU-8,32,513,0
+sum_axis1,NVIDIA GeForce RTX 4050 Laptop GPU,32,513,0
+sum_axis1,gfx1103,32,513,0
+sum_axis1,NumPy,32,513,407
+sum_axis0,CPU-1,32,513,0
+sum_axis0,CPU-8,32,513,0
+sum_axis0,NVIDIA GeForce RTX 4050 Laptop GPU,32,513,0
+sum_axis0,gfx1103,32,513,0
+sum_axis0,NumPy,32,513,460
+matvec,CPU,32,129,0
+matvec,NumPy,32,129,52
+complex_dot,CPU,32,64,0
+complex_dot,NumPy,32,64,69
+complex_vdot,CPU,32,64,0
+complex_vdot,NumPy,32,64,61
+sum_axis1,CPU-1,64,513,0
+sum_axis1,CPU-8,64,513,0
+sum_axis1,NVIDIA GeForce RTX 4050 Laptop GPU,64,513,0
+sum_axis1,gfx1103,64,513,0
+sum_axis1,NumPy,64,513,367
+sum_axis0,CPU-1,64,513,0
+sum_axis0,CPU-8,64,513,0
+sum_axis0,NVIDIA GeForce RTX 4050 Laptop GPU,64,513,0
+sum_axis0,gfx1103,64,513,0
+sum_axis0,NumPy,64,513,373
+matvec,CPU,64,129,0
+matvec,NumPy,64,129,36
+complex_dot,CPU,64,64,0
+complex_dot,NumPy,64,64,37
+complex_vdot,CPU,64,64,0
+complex_vdot,NumPy,64,64,36

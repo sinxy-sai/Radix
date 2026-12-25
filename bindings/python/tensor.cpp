@@ -1,0 +1,155 @@
+#include <radix/gpu.hpp>
+#include "dtypes.hpp"
+#include "strided.hpp"
+#include <pybind11/stl.h>
+
+namespace {
+
+using namespace radix;
+
+using Steps = std::vector<std::tuple<std::string, std::size_t, std::size_t>>;
+
+tensor::Program program(std::size_t inputs, const Steps& steps) {
+    static constexpr std::string_view names[]{"add","subtract","multiply","divide","negate",
+                                              "sqrt","exp","log","sin","cos","conj"};
+    std::vector<tensor::Instruction> code;
+    for (const auto& [name, i, j] : steps) {
+        const auto p = std::find(std::begin(names), std::end(names), name);
+        if (p == std::end(names)) throw py::value_error("unknown expression operation");
+        code.push_back({static_cast<tensor::Operation>(p - names), i, j});
+    }
+    return tensor::Program(inputs, std::move(code));
+}
+
+template<class T, class Compute>
+py::object output(const Shape& shape, const Compute& compute) {
+    const auto n = element_count(shape);
+    auto data = [&] {
+        if constexpr (Real<T>) return memory::detail::BufferAccess::output<T>(n);
+        else return Buffer<T>(n);
+    }();
+    {
+        py::gil_scoped_release release;
+        compute(ArrayView<T>(data.span(), shape));
+    }
+    const std::vector<py::ssize_t> dims(shape.begin(), shape.end());
+    return binding::array_result(std::move(data), static_cast<int>(dims.size()), dims.data());
+}
+
+void bind_gpu(py::module_ m) {
+    using DeviceArray = gpu::Array;
+    py::class_<DeviceArray>(m, "DeviceArray")
+        .def_property_readonly("device", &DeviceArray::device)
+        .def_property_readonly("shape", [](const DeviceArray& a) { return py::tuple(py::cast(a.shape())); })
+        .def_property_readonly("dtype", [](const DeviceArray& a) { return binding::dtype(a.dtype()); })
+        .def_property_readonly("nbytes", &DeviceArray::bytes)
+        .def("numpy", [](const DeviceArray& a) {
+            auto shape = a.shape();
+            py::array out(binding::dtype(a.dtype()), std::vector<py::ssize_t>(shape.begin(), shape.end()));
+            auto data = static_cast<std::byte*>(out.mutable_data());
+            {
+                py::gil_scoped_release release;
+                a.download({data, a.bytes()});
+            }
+            return out;
+        });
+    m.def("devices", [] {
+        py::list result;
+        for (auto& d : gpu::devices()) result.append(py::make_tuple(d.name,d.vendor,d.bytes,d.compute_units,
+                                                                     d.fp64,d.accurate_divide));
+        return result;
+    });
+    m.def("upload", [](int device, py::array x) {
+        if (!binding::ready<float>(x) && !binding::ready<double>(x))
+            throw py::type_error("GPU upload requires contiguous FP32 or FP64 input");
+        Shape shape;
+        for (py::ssize_t i=0; i<x.ndim(); ++i) shape.push_back(x.shape(i));
+        const auto bytes = std::span(static_cast<const std::byte*>(x.data()), static_cast<std::size_t>(x.nbytes()));
+        const auto type = binding::code(x.dtype());
+        py::gil_scoped_release release;
+        DeviceArray result(device, type, std::move(shape));
+        result.upload(bytes);
+        return result;
+    });
+    m.def("synchronize", &gpu::synchronize, py::call_guard<py::gil_scoped_release>());
+    m.def("gpu_eval", [](const std::vector<DeviceArray>& data, const Steps& steps) {
+        auto p = program(data.size(), steps);
+        py::gil_scoped_release release;
+        return gpu::evaluate(p, data);
+    });
+    m.def("gpu_sum", [](const DeviceArray& a, const std::optional<Axes>& axes, bool keepdims) {
+        ReductionPlan plan({a.shape(), contiguous_strides(a.shape())}, axes, keepdims);
+        auto fn = [&](auto dst) { gpu::sum(a, axes, keepdims,
+                                           std::as_writable_bytes(std::span{dst.data(),dst.size()})); };
+        return a.dtype() == DType::float32 ? output<float>(plan.shape(), fn) : output<double>(plan.shape(), fn);
+    });
+}
+
+}  // namespace
+
+void bind_tensor(py::module_ m) {
+    using namespace radix;
+    bind_gpu(m);
+    m.def("evaluate", [](py::tuple args, const Steps& steps, py::handle out) {
+        const auto p = program(args.size(), steps);
+        return binding::visit_type(args[0], [&]<class T>() -> py::object {
+            std::vector<ArrayView<const T>> inputs;
+            Shape shape;
+            for (auto a : args) {
+                inputs.push_back(binding::borrow<const T>(a));
+                shape = broadcast_shape(shape, inputs.back().shape());
+            }
+            auto compute = [&](ArrayView<T> dst) { tensor::evaluate<T>(p, inputs, dst); };
+            if (out.is_none()) return output<T>(shape, compute);
+            auto dst = binding::borrow<T>(out);
+            {
+                py::gil_scoped_release release;
+                compute(dst);
+            }
+            return py::reinterpret_borrow<py::object>(out);
+        });
+    });
+    m.def("reduce", [](py::handle x, int operation, const std::optional<Axes>& axes, bool keepdims) {
+        return binding::visit_type(x, [&]<class T>() {
+            auto input = binding::borrow<const T>(x);
+            ReductionPlan plan(input.layout(), axes, keepdims);
+            return output<T>(plan.shape(), [&](ArrayView<T> dst) {
+                reduce_into<T>(dst, input, static_cast<Reduction>(operation), plan);
+            });
+        });
+    });
+    m.def("complex_dot", [](py::handle x, py::handle y, bool conjugate) {
+        auto run = [&]<class T>() {
+            using C = Complex<T>;
+            if (!binding::Array<C>::check_(x) || !binding::Array<C>::check_(y))
+                throw py::type_error("expected contiguous complex vectors");
+            const auto a = py::reinterpret_borrow<binding::Array<C>>(x);
+            const auto b = py::reinterpret_borrow<binding::Array<C>>(y);
+            if (a.ndim()!=1 || b.ndim()!=1) throw ShapeError("expected two vectors");
+            return py::cast(binding::compute(tensor::dot<T>, binding::values(a), binding::values(b), conjugate));
+        };
+        return binding::Array<Complex<float>>::check_(x) ? run.template operator()<float>()
+                                                         : run.template operator()<double>();
+    });
+    m.def("complex_matmul", [](py::handle x, py::handle y) {
+        auto run = [&]<class T>() {
+            using C = Complex<T>;
+            auto a = binding::borrow<const C>(x);
+            auto b = binding::borrow<const C>(y);
+            if (a.rank()!=2 || b.rank()!=2 || a.shape()[1]!=b.shape()[0]) throw ShapeError("matrix shape mismatch");
+            return output<C>({a.shape()[0], b.shape()[1]}, [&](auto dst) { tensor::matmul<T>(a,b,dst); });
+        };
+        return py::array_t<Complex<float>,0>::check_(x) ? run.template operator()<float>()
+                                                         : run.template operator()<double>();
+    });
+    m.def("complex_component", [](py::handle x, bool phase) {
+        auto run = [&]<class T>() {
+            auto input = binding::borrow<const Complex<T>>(x);
+            return output<T>(input.shape(), [&](auto dst) {
+                transform_into(dst, [&](Complex<T> a) { return phase ? std::arg(a) : std::abs(a); }, input);
+            });
+        };
+        return py::array_t<Complex<float>,0>::check_(x) ? run.template operator()<float>()
+                                                         : run.template operator()<double>();
+    });
+}

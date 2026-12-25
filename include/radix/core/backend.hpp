@@ -24,6 +24,7 @@ struct CpuInfo {
     unsigned logical_threads;
     std::size_t l1_data_bytes, l2_bytes, l3_bytes;  // zero when unknown
     bool avx2, fma, avx512, vnni;  // enabled capabilities
+    unsigned physical_cores{}, numa_nodes{}, shared_l3_groups{}; // 0 if unavailable
 };
 [[nodiscard]] const CpuInfo& cpu_info() noexcept;
 

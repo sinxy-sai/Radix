@@ -43,7 +43,8 @@ RADIX_COLD T exact(std::size_t count, const Terms& terms) {
 // residuals lost when updating the correction to detect uncertain rounding.
 template<Real T>
 class Accumulator {
-    double hi_{}, lo_{}, lost_{};
+    using Wide = typename NumericTraits<T>::accumulator_type;
+    Wide hi_{}, lo_{}, lost_{};
     bool retry_{}, bounded_{};
 
     void correct(double residual) noexcept {

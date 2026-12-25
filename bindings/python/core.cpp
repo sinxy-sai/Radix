@@ -1,5 +1,6 @@
 #include <radix/core.hpp>
 #include "arrays.hpp"
+#include "dtypes.hpp"
 #include <pybind11/stl.h>
 
 namespace {
@@ -50,18 +51,19 @@ void bind_core(py::module_ m) {
     m.def("cpu_info", [] {
         const auto& hw = backend::cpu_info();
         return py::make_tuple(hw.logical_threads, hw.l1_data_bytes, hw.l2_bytes, hw.l3_bytes,
-                              hw.avx2, hw.fma, hw.avx512, hw.vnni);
+                              hw.avx2, hw.fma, hw.avx512, hw.vnni,
+                              hw.physical_cores, hw.numa_nodes, hw.shared_l3_groups);
     });
     m.def("thread_limit", &execution::thread_limit);
     m.def("clear_cache", &memory::clear_cache);
     m.def("cached_bytes", &memory::cached_bytes);
     m.def("context", [] {
         auto ctx = execution::current_context();
-        return py::make_tuple(ctx.threads, ctx.grain, static_cast<int>(ctx.simd));
+        return py::make_tuple(ctx.threads, ctx.grain, static_cast<int>(ctx.simd), ctx.device);
     });
-    m.def("set_context", [](std::size_t threads, std::size_t grain, int simd) {
-        if (!grain || simd < 0 || simd > 2) throw py::value_error("invalid execution context");
-        execution::set_context({threads, grain, static_cast<execution::Simd>(simd)});
+    m.def("set_context", [](std::size_t threads, std::size_t grain, int simd, int device) {
+        if (simd < 0 || simd > 2 || device < -1) throw py::value_error("invalid execution context");
+        execution::set_context({threads, grain, static_cast<execution::Simd>(simd), device});
     });
     m.def("broadcast_shape", [](const std::vector<Shape>& shapes) {
         Shape result;
@@ -70,21 +72,36 @@ void bind_core(py::module_ m) {
     });
     m.def("result_type", [](const std::vector<py::dtype>& types) {
         std::vector<DType> codes;
-        for (const auto& t : types) {
-            switch (t.kind()) {
-                case 'b': codes.push_back(DType::boolean); break;
-                case 'i': case 'u': codes.push_back(DType::integer); break;
-                case 'f': codes.push_back(t.itemsize() <= 4 ? DType::float32 : DType::float64); break;
-                case 'c': codes.push_back(t.itemsize() <= 8 ? DType::complex64 : DType::complex128); break;
-                default: throw py::type_error("unsupported numeric dtype");
-            }
-        }
-        switch (promote(codes)) {
-            case DType::float32: return py::dtype::of<float>();
-            case DType::float64: return py::dtype::of<double>();
-            case DType::complex64: return py::dtype::of<Complex<float>>();
-            default: return py::dtype::of<Complex<double>>();
-        }
+        for (const auto& t : types) codes.push_back(binding::code(t));
+        return binding::dtype(promote(codes));
+    });
+    m.def("precision", [](py::dtype dt) {
+        const auto type = binding::code(dt);
+        const auto p = precision(type);
+        return py::make_tuple(binding::dtype(computation_type(type, type)), binding::dtype(p.accumulator),
+                              p.digits, p.needs_product_residual);
+    });
+    m.def("can_cast", [](py::dtype src, py::dtype dst) {
+        return can_cast(binding::code(src), binding::code(dst));
+    });
+    m.def("convert", [](py::handle src, py::handle dst) {
+        auto run = [&]<class X, class Y>() {
+            auto a = py::reinterpret_borrow<binding::Array<X>>(src);
+            auto b = py::reinterpret_borrow<binding::Array<Y>>(dst);
+            if (!b.writeable()) throw py::value_error("read-only conversion output");
+            auto in = binding::values(a);
+            std::span<Y> out(b.mutable_data(), static_cast<std::size_t>(b.size()));
+            py::gil_scoped_release release;
+            convert(in, out);
+        };
+        if (binding::ready<float>(src) && binding::ready<double>(dst)) run.template operator()<float,double>();
+        else if (binding::ready<double>(src) && binding::ready<float>(dst)) run.template operator()<double,float>();
+        else throw py::type_error("conversion needs contiguous FP32 and FP64 arrays");
+    });
+    m.def("schedule", [](std::size_t n, std::size_t tasks, std::size_t bytes, unsigned work) {
+        if (work > 2 || !bytes) throw py::value_error("invalid scheduling request");
+        const auto plan = execution::current_context().schedule(n, tasks, bytes, static_cast<execution::Work>(work));
+        return py::make_tuple(plan.workers, plan.grain, plan.tile);
     });
     m.def("empty_f32", &empty_array<float>);
     m.def("empty_f64", &empty_array<double>);

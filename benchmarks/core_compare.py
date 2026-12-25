@@ -71,7 +71,7 @@ def array_cases(radix, np, layouts, old):
                 fn = getattr(radix.arithmetic, name, None) or getattr(radix.elementary, name)
                 args = (x,) if name in UNARY else (x, y) if name in BINARY else (x, y, z)
                 invoke = partial(fn, *args, **({"out": dst} if reuse else {}))
-                if layout == "strided_out" and old:
+                if layout == "strided_out" and old and not hasattr(radix.core, "execution"):
                     invoke = None
                 if name == "multiply_add":
                     # Use two ufuncs: round the product, then add. Reuse the
@@ -112,6 +112,9 @@ def supplemental_cases(radix, np, layouts):
 def cases(radix, np, layouts, old):
     yield from array_cases(radix, np, layouts, old)
     yield from supplemental_cases(radix, np, layouts)
+    if "tensor" in layouts:
+        from .tensor_compare import tensor_cases
+        yield from tensor_cases(radix, np)
     if "core" in layouts:
         for dtype in (np.float32, np.float64, np.complex64, np.complex128):
             for n in (16, 4096, 262144):
@@ -166,7 +169,10 @@ def verify(np, key, invoke, other):
     expected = np.asarray(other())
     if result.shape != expected.shape:
         raise ValueError((key, result.shape, expected.shape))
-    if layout in ("core", "linalg"):
+    if layout in ("tensor", "complex"):
+        tol = 5e-6 if bits == (64 if layout == "complex" else 32) else 1e-13
+        np.testing.assert_allclose(result, expected, rtol=tol, atol=tol)
+    elif layout in ("core", "linalg"):
         np.testing.assert_allclose(result, expected, rtol=4e-6 if bits == 32 else 5e-14, atol=0)
     else:
         if layout != "scalar" and result.dtype != expected.dtype:
@@ -194,7 +200,19 @@ def worker(args):
     temps = sum(x.nbytes for x, y in zip(_arrays.binary(a, b), (a, b)) if not np.shares_memory(x, y))
     send(dict(radix=radix.__version__, numpy=np.__version__, python=sys.version.split()[0],
               backend=radix.core.backend, threads=radix.linalg.thread_limit(), input_copy_bytes=temps))
+    rerun = None
+    if args.retest:
+        rerun = set()
+        for path in args.retest:
+            for row in json.loads(path.read_text(encoding="utf-8"))["results"]:
+                times = row["median_ns"]
+                if "baseline" in times and times["candidate"] > times["baseline"] * 1.1:
+                    rerun.add(tuple(row[k] for k in ("layout", "op", "bits", "n")))
     for key, fn, ref in cases(radix, np, args.layouts, old):
+        if args.ops and key[1] not in args.ops:
+            continue
+        if rerun is not None and key not in rerun:
+            continue
         if sys.stdin.readline().strip() != "prepare":
             raise RuntimeError("worker protocol error")
         try:
@@ -288,7 +306,10 @@ def main():
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--rounds", type=int, default=9)
     parser.add_argument("--milliseconds", type=float, default=1)
-    parser.add_argument("--layouts", nargs="+", choices=(*LAYOUTS, "metadata", "retained"), default=LAYOUTS)
+    parser.add_argument("--layouts", nargs="+", choices=(*LAYOUTS, "metadata", "retained", "tensor"), default=LAYOUTS)
+    parser.add_argument("--ops", nargs="+", help="limit a run to the specified operations")
+    parser.add_argument("--retest", nargs="+", type=Path,
+                        help="rerun cases over 10 percent slower than baseline in these JSON reports")
     parser.add_argument("--worker", choices=["baseline", "candidate"], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if min(args.threads, args.rounds, args.milliseconds) <= 0:

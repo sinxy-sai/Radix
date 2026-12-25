@@ -1,9 +1,9 @@
 """Real vector reductions and matrix products without broadcasting."""
 
-import numpy as np
 from numpy.typing import ArrayLike
 
-from ._arrays import RealArray, _buffer, _read, _single
+from ._arrays import RealArray, _buffer, _read
+from .core import _result_type
 from ._core import linalg as _native
 
 __all__ = ["sum", "dot", "norm", "matvec", "matmul", "thread_limit", "gemm_backend"]
@@ -21,12 +21,12 @@ def thread_limit() -> int:
 
 def _vector(x: ArrayLike) -> tuple[RealArray]:
     a = _read(x)
-    return (_buffer(a, np.float32 if _single(a) else np.float64),)
+    return (_buffer(a, _result_type((a.dtype,))),)
 
 
 def _pair(x: ArrayLike, y: ArrayLike) -> tuple[RealArray, RealArray]:
     a, b = _read(x), _read(y)
-    dtype = np.float32 if _single(a) and _single(b) else np.float64
+    dtype = _result_type((a.dtype, b.dtype))
     return _buffer(a, dtype), _buffer(b, dtype)
 
 

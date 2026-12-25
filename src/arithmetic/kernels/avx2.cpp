@@ -1,4 +1,5 @@
 #include "dispatch.hpp"
+#include <radix/core/backend.hpp>
 
 #include <immintrin.h>
 
@@ -9,13 +10,7 @@ T native_integral(T x) noexcept {
     constexpr int mode = _MM_FROUND_NO_EXC |
         (Kernel == Direction::floor ? _MM_FROUND_TO_NEG_INF :
          Kernel == Direction::ceil ? _MM_FROUND_TO_POS_INF : _MM_FROUND_TO_ZERO);
-    if constexpr (Kernel == Direction::round) {
-        // The predecessor of 1/2 is small enough that the largest input
-        // below a tie stays below the next integer. At an exact tie the
-        // sum rounds to the integer, including 1/2 + prev(1/2) -> 1.
-        constexpr T bias = std::same_as<T, float> ? T(0x1.fffffep-2f) : T(0x1.fffffffffffffp-2);
-        x += backend::avx2::signed_magnitude(bias, x);
-    }
+    if constexpr (Kernel == Direction::round) x += round_bias(x);
     if constexpr (std::same_as<T, float>)
         return _mm_cvtss_f32(_mm_round_ss(_mm_setzero_ps(), _mm_set_ss(x), mode));
     else
@@ -140,6 +135,52 @@ template<Real T>
 std::size_t multiply_add_prefix(VectorView<T> x, VectorView<T> y, VectorView<T> z, std::span<T> out) noexcept {
     constexpr unsigned lanes = 32 / sizeof(T);
     const auto end = out.size() / lanes * lanes;
+    // A row broadcast has one constant multiplier. Load it once per
+    // row and keep the scale and addend streams contiguous.
+    if (end && z.size() == out.size() && ((x.size() == 1) != (y.size() == 1))) {
+        const auto scalar = x.size() == 1 ? x[0] : y[0];
+        const T* data = x.size() == 1 ? y.data() : x.data();
+        if constexpr (std::same_as<T, float>) {
+            const auto scale = _mm256_set1_ps(scalar);
+            for (std::size_t i = 0; i < end; i += lanes) {
+                const auto p = _mm256_mul_ps(scale, _mm256_loadu_ps(data+i));
+                _mm256_storeu_ps(out.data()+i, _mm256_add_ps(p, _mm256_loadu_ps(z.data()+i)));
+            }
+        } else {
+            const auto scale = _mm256_set1_pd(scalar);
+            for (std::size_t i = 0; i < end; i += lanes) {
+                const auto p = _mm256_mul_pd(scale, _mm256_loadu_pd(data+i));
+                _mm256_storeu_pd(out.data()+i, _mm256_add_pd(p, _mm256_loadu_pd(z.data()+i)));
+            }
+        }
+        return end;
+    }
+    // Unroll while the four streams fit in private cache. For larger
+    // streams retain the compact loop to limit outstanding stores.
+    const auto l2 = backend::cpu_info().l2_bytes;
+    const auto limit = (l2 ? l2 : 524288) / (4*sizeof(T));
+    if (end <= limit && x.size() == out.size() && y.size() == out.size() && z.size() == out.size()) {
+        // Keep all three stride decisions outside the hot loop. Multiply
+        // and add remain separate instructions with independent rounding.
+        auto block = [&](std::size_t i) {
+            if constexpr (std::same_as<T, float>) {
+                const auto p = _mm256_mul_ps(_mm256_loadu_ps(x.data()+i), _mm256_loadu_ps(y.data()+i));
+                _mm256_storeu_ps(out.data()+i, _mm256_add_ps(p, _mm256_loadu_ps(z.data()+i)));
+            } else {
+                const auto p = _mm256_mul_pd(_mm256_loadu_pd(x.data()+i), _mm256_loadu_pd(y.data()+i));
+                _mm256_storeu_pd(out.data()+i, _mm256_add_pd(p, _mm256_loadu_pd(z.data()+i)));
+            }
+        };
+        std::size_t i = 0;
+        for (; i + 4*lanes <= end; i += 4*lanes) {
+            block(i);
+            block(i+lanes);
+            block(i+2*lanes);
+            block(i+3*lanes);
+        }
+        for (; i < end; i += lanes) block(i);
+        return end;
+    }
     for (std::size_t i = 0; i < end; i += lanes) {
         if constexpr (std::same_as<T, float>) {
             const auto load = [i](VectorView<T> a) {

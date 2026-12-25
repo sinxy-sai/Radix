@@ -1,18 +1,21 @@
 #include <radix/core/precision.hpp>
-#include <stdexcept>
 
 namespace radix {
+namespace {
+template<Real T>
+constexpr Precision policy(DType storage) {
+    using Traits = NumericTraits<T>;
+    using Acc = typename Traits::accumulator_type;
+    return {storage, storage >= DType::complex64 ? dtype_of<Complex<Acc>> : dtype_of<Acc>,
+            Traits::digits, Traits::needs_product_residual};
+}
+}
 
 Precision precision(DType dtype) {
-    using F = NumericTraits<float>;
-    using D = NumericTraits<double>;
-    if (dtype == DType::float32 || dtype == DType::complex64)
-        return {dtype, dtype == DType::float32 ? DType::float64 : DType::complex128,
-                F::digits, F::needs_product_residual};
-    if (dtype == DType::float64 || dtype == DType::complex128)
-        return {dtype, dtype == DType::float64 ? DType::float64 : DType::complex128,
-                D::digits, D::needs_product_residual};
-    throw std::invalid_argument("precision requires a supported storage type");
+    switch (computation_type(dtype, dtype)) {
+        case DType::float32: case DType::complex64: return policy<float>(dtype);
+        default: return policy<double>(dtype);
+    }
 }
 
 }  // namespace radix

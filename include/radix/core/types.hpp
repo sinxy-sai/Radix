@@ -23,7 +23,12 @@ using Complex = std::complex<T>;
 template<class T>
 concept Scalar = Real<T> || std::same_as<T, Complex<float>> || std::same_as<T, Complex<double>>;
 
-template<Scalar T>
+// Integer storage is permitted for views and typed conversions. Mathematical
+// kernels promote integer operands before performing arithmetic.
+template<class T>
+concept Storage = Scalar<T> || (std::integral<T> && !std::same_as<T, bool> && sizeof(T) <= 8);
+
+template<Storage T>
 using VectorView = std::span<const T>;
 
 }  // namespace radix

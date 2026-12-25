@@ -112,7 +112,7 @@ void map_into(const ArrayView<T>& out, Fn fn, const ArrayView<U>&... inputs) {
 
 // Fuse a user expression without allocating intermediate arrays. The
 // callable must be safe for concurrent calls when multiple workers are used.
-template<Scalar T, class Fn, class... U>
+template<Storage T, class Fn, class... U>
 void transform_into(execution::Context ctx, const ArrayView<T>& out, const Fn& fn, const ArrayView<U>&... inputs) {
     const auto plan = detail::plan_for(out, inputs...);
     constexpr std::size_t count = sizeof...(U);
@@ -131,7 +131,7 @@ void transform_into(execution::Context ctx, const ArrayView<T>& out, const Fn& f
     });
 }
 
-template<Scalar T, class Fn, class... U>
+template<Storage T, class Fn, class... U>
 void transform_into(const ArrayView<T>& out, const Fn& fn, const ArrayView<U>&... inputs) {
     transform_into(execution::current_context(), out, fn, inputs...);
 }

@@ -8,6 +8,8 @@
 #include <radix/core/constants.hpp>
 #include <radix/core/error.hpp>
 #include <radix/core/execution.hpp>
+#include <radix/core/expression.hpp>
+#include <radix/core/reduction.hpp>
 #include <radix/core/iterator.hpp>
 #include <radix/core/matrix.hpp>
 #include <radix/core/memory.hpp>

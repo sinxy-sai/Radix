@@ -1,0 +1,55 @@
+#include "check.hpp"
+#include <radix/radix.hpp>
+#include <numeric>
+
+using namespace radix;
+
+static_assert(std::same_as<promote_t<int, float>, double>);
+static_assert(std::same_as<promote_t<float, Complex<float>>, Complex<float>>);
+static_assert(std::same_as<promote_t<Complex<float>, double>, Complex<double>>);
+
+int main() {
+    check(can_cast(DType::uint16, DType::float32) && !can_cast(DType::int64, DType::float64),
+          "exact representability");
+    Array<int> a({2, 1});
+    Array<float> b({3});
+    std::iota(a.span().begin(), a.span().end(), 2);
+    std::iota(b.span().begin(), b.span().end(), 4.f);
+    auto expr = 1. + a * b.view().slice(0, 2, 3, -1);
+    b.span()[0] = 7;
+    Array<double> dst({2, 6});
+    expr.eval_into(dst.view().slice(1, 0, 3, 2));
+    check(dst.view().at({0, 0}) == 13 && dst.view().at({1, 4}) == 22, "borrowed expression");
+    Array<double> result = (expr - 1) / 2;
+    check(result.view().at({1, 0}) == 9, "nested scalar expression");
+    expect_error<ShapeError>([&] {
+        (result + 1.).eval_into(result.view().slice(1, 2, 3, -1));
+    }, "unsafe alias");
+    Array<double> m({2, 3, 4});
+    std::iota(m.span().begin(), m.span().end(), 1.);
+    const auto reversed = m.view().slice(2, 3, 4, -1);
+    auto sums = reduce(reversed, Reduction::sum, Axes{0,-1}, true);
+    check(sums.shape() == Shape{1,3,1} && sums.span()[0] == 68 && sums.span()[2] == 132, "axis order");
+    Array<double> sumsq({2, 3});
+    fold_into(sumsq.view(), reversed, Axes{-1}, false, 0., [](double s, double x) { return s + x*x; });
+    check(sumsq.span()[0] == 30 && sumsq.span()[1] == 174, "custom fold");
+    expect_error<ShapeError>([&] { (void)reduce(reversed, Reduction::sum, Axes{1,-2}); }, "duplicate");
+    Array<double> z({8, 3});
+    for (std::size_t i = 0; i < 8; ++i) {
+        z.view().at({i,0}) = 1.e100;
+        z.view().at({i,1}) = 1.;
+        z.view().at({i,2}) = -1.e100;
+    }
+    execution::ScopedContext scope({4,1});
+    auto rows = reduce(z.view(), Reduction::sum, Axes{1});
+    auto whole = reduce(z.view(), Reduction::sum);
+    check(rows.span()[5] == 1, "cancellation");
+    check(whole.span()[0] == 8, "global sum");
+    const Complex<double> c[]{{1,2},{3,4}};
+    check(tensor::dot<double>(c,c,true) == Complex<double>{30,0}, "conjugated dot");
+    const auto s = execution::current_context().schedule(65536, 3, 16);
+    check(s.workers >= 1 && s.workers <= 3 && s.grain == 1 && s.tile >= 16, "hardware limits");
+    expect_error<std::invalid_argument>([] {
+        tensor::Program bad(1, {{tensor::Operation::multiply, 0, 1}});
+    }, "invalid register");
+}

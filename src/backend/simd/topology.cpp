@@ -2,6 +2,14 @@
 
 #include <algorithm>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <memory>
+#endif
 #if defined(RADIX_HAS_AVX2) && defined(_MSC_VER)
 #include <intrin.h>
 #elif defined(RADIX_HAS_AVX2)
@@ -26,8 +34,25 @@ Registers query(unsigned leaf, unsigned index = 0) noexcept {
 #endif
 
 CpuInfo detect() noexcept {
-    CpuInfo info{std::thread::hardware_concurrency(), 0, 0, 0,
+    CpuInfo info{std::max(1u, std::thread::hardware_concurrency()), 0, 0, 0,
                  avx2_enabled(), fma_enabled(), avx512_enabled(), vnni_enabled()};
+#ifdef _WIN32
+    DWORD record_bytes = 0;
+    GetLogicalProcessorInformation(nullptr, &record_bytes);
+    if (record_bytes) {
+        using Record = SYSTEM_LOGICAL_PROCESSOR_INFORMATION;
+        const auto count = record_bytes / sizeof(Record);
+        std::unique_ptr<Record[]> entries(new (std::nothrow) Record[count]);
+        if (entries && GetLogicalProcessorInformation(entries.get(), &record_bytes)) {
+            for (std::size_t i = 0; i < record_bytes / sizeof(Record); ++i) {
+                const auto& r = entries[i];
+                info.physical_cores += r.Relationship == RelationProcessorCore;
+                info.numa_nodes += r.Relationship == RelationNumaNode;
+                info.shared_l3_groups += r.Relationship == RelationCache && r.Cache.Level == 3;
+            }
+        }
+    }
+#endif
 #ifdef RADIX_HAS_AVX2
     // CPUID deterministic cache parameters for the current logical CPU.
     const auto root = query(0);

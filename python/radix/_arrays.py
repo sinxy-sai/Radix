@@ -3,6 +3,8 @@
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .core import _result_type
+
 RealArray = NDArray[np.float32] | NDArray[np.float64]
 
 
@@ -13,17 +15,13 @@ def _read(x: ArrayLike) -> np.ndarray:
     return a
 
 
-def _single(a: np.ndarray) -> bool:
-    return a.dtype.kind == "f" and a.dtype.itemsize <= 4
-
-
-def _buffer(a: np.ndarray, dtype: type) -> np.ndarray:
+def _buffer(a: np.ndarray, dtype: np.dtype) -> np.ndarray:
     if a.dtype == dtype and a.flags.c_contiguous and a.flags.aligned:
         return a
     return np.require(a, dtype=dtype, requirements=["C", "A"])
 
 
-def _borrow(a: np.ndarray, dtype: type) -> RealArray:
+def _borrow(a: np.ndarray, dtype: np.dtype) -> RealArray:
     """Keep transposes, negative steps and repeated axes as views."""
     if a.dtype == dtype and a.flags.aligned:
         return a
@@ -32,17 +30,17 @@ def _borrow(a: np.ndarray, dtype: type) -> RealArray:
 
 def unary(x: ArrayLike) -> RealArray:
     a = _read(x)
-    return _borrow(a, np.float32 if _single(a) else np.float64)
+    return _borrow(a, _result_type((a.dtype,)))
 
 
 def binary(x: ArrayLike, y: ArrayLike) -> tuple[RealArray, RealArray]:
     """Promote each original input once. Core handles shape and broadcasting."""
     a, b = _read(x), _read(y)
-    dtype = np.float32 if _single(a) and _single(b) else np.float64
+    dtype = _result_type((a.dtype, b.dtype))
     return _borrow(a, dtype), _borrow(b, dtype)
 
 
 def ternary(x: ArrayLike, y: ArrayLike, z: ArrayLike) -> tuple[RealArray, RealArray, RealArray]:
     a, b, c = _read(x), _read(y), _read(z)
-    dtype = np.float32 if _single(a) and _single(b) and _single(c) else np.float64
+    dtype = _result_type((a.dtype, b.dtype, c.dtype))
     return _borrow(a, dtype), _borrow(b, dtype), _borrow(c, dtype)

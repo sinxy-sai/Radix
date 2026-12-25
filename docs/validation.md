@@ -36,7 +36,7 @@ python accuracy/check.py --seed 2026 --samples 4096 --json build/reports/accurac
 python accuracy/check.py --stress --seed 728 --samples 32000 --json build/reports/stress.json
 ```
 
-- [C++ 测试](../tests/cpp) 独立链接 Core、基础算术、初等函数和线性代数。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
+- [C++ 测试](../tests/cpp) 独立链接 Core、基础算术、初等函数、线性代数和张量计算模块。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
 - [并行与向量测试](../tests/cpp/test_linalg_backend.cpp)分别在 1 线程、4 线程、禁用 AVX-512 和禁用 SIMD 的进程中执行，检查跨段相消、极小乘积、非对齐行与填充、末块重算、配对内积、跨阶段同步和并发调用。线性代数专项和完整验证均启用 `--backend`，其中 504 个双精度矩阵样本专门检查配对、局部网格拒绝、逐行逐列缩放、非对称位数、带符号整数拆分、短段精确累加和长内维残差合并。单独复测可用 `python -m accuracy.linalg --backend --samples 1024`。性能见 [dev9 的 GEMM 实测](gemm-dev9.md)和[整库性能汇总](performance-dev12.md)。
 - [线性代数参考检查](../accuracy/linalg.py) 用 4,608 位 MPFR 累加随机宽指数、相消及矩阵样本，求和和各类内积要求 0 ULP，二范数允许 1 ULP。精确零按正零处理，非零负数下溢时检查符号。原生和 Python 基准分别测量 4,096 元素向量与 64 阶方阵，矩阵基准的 `n` 表示阶数。
 - [自适应舍入测试](../tests/cpp/test_adaptive.cpp) 直接调用多字浮点区间和整数区间，强制覆盖多轮加精，检查 `atan2` 极小比值、幂的精确中点、指数的上下溢和对数的相消。另用 [BigInt 独立核对多字浮点运算](../tests/cpp/test_multiword.cpp)，覆盖 512 组随机有效数、相消、对齐丢位、倒数、次正规中点及溢出判定。
@@ -195,3 +195,30 @@ python -m benchmarks.regression build/reports/paired --out build/reports/paired-
 ```
 
 `vs_before` 是候选版本除以基线的逐轮耗时比中位数，`vs_std` 使用同轮的标准库时间作分母。数值小于 1 表示候选更快。`vs_min` 使用每轮最快一批，`std_control` 反映相同标准库循环的波动。汇总对各函数等权使用几何平均。耗时受机器状态影响，先复测异常项并检查对照，再判断是否回退。
+
+## dev16 表达式、归约和 GPU
+
+[原生测试](../tests/cpp/test_tensor.cpp)验证 C++ 表达式、视图寿命约束、轴规范化、自定义折叠和复数内积。[Python 测试](../tests/python/test_tensor.py)检查 14 种格式的两两提升、类型转换、分步舍入、空维度、带步长的输出和线程一致性。[设备测试](../tests/python/test_gpu.py)按本机可用的 OpenCL GPU 和精度参数化。未发现设备时跳过设备计算，仍检查非法设备选择。
+
+在已安装当前候选包的环境中运行以下命令。基线目录应含 dev15 的独立包与扩展。GPU 测量在计时前编译内核、校验结果，计时区间包含显式同步或主机读取。详见 [dev16 报告](performance-dev16.md)。
+
+```sh
+python -m pytest -q tests/python/test_tensor.py tests/python/test_gpu.py
+python -m benchmarks.core_compare --baseline build/dev16/baseline --layouts tensor --rounds 11 --milliseconds 1.5 --threads 8 --json build/tensor-8.json
+python -m benchmarks.tensor_compare --rounds 21 --csv build/gpu.csv
+python -m accuracy.tensor --csv build/accuracy-tensor.csv
+```
+
+`accuracy.tensor` 用 MPFR 的 4352 位中间精度计算实部和虚部的乘积和，最后按目标 IEEE 754 格式舍入。设备只运行支持的按轴求和项目。要复测先前慢于基线超过 10% 的组合，请沿用原来的 `--threads`、`--layouts` 和 `--baseline`，增加 `--retest build/tensor-8.json` 并指定新的 `--json` 输出文件。需要只测某个操作时还可附加 `--ops multiply_add`。
+
+### 独立检查标量循环
+
+[inline_probe.cpp](../benchmarks/inline_probe.cpp) 分离了 `abs` 和 `subtract` 三个直接循环。用同一个 MSVC x64 开发者 PowerShell，在两个安装目录各编译一次，移除 `dumpbin` 添加的文件名后比较指令。该步骤独立于计时，不能替代端到端测试。
+
+```powershell
+foreach ($version in "dev15", "dev16") {
+    cl.exe /nologo /std:c++20 /c /O2 /fp:precise /EHsc /MD "/Ibuild/$version/sdk/include" "/Fobuild/$version.obj" benchmarks/inline_probe.cpp
+    dumpbin.exe /nologo /disasm "build/$version.obj" | Select-Object -Skip 2 | Set-Content -Encoding utf8 "build/$version.disasm"
+}
+Compare-Object (Get-Content build/dev15.disasm) (Get-Content build/dev16.disasm) -SyncWindow 0
+```

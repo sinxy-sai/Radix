@@ -8,7 +8,7 @@
 namespace radix {
 
 // Owning C-order array. Copying an Array makes an independent allocation.
-template<Scalar T>
+template<Storage T>
 class Array {
 public:
     explicit Array(Shape shape, std::pmr::memory_resource& resource = memory::resource())

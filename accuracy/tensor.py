@@ -1,0 +1,109 @@
+"""Check tensor sums, real matrix-vector and complex products against MPFR."""
+
+import argparse
+import csv
+from pathlib import Path
+
+import gmpy2 as g
+import numpy as np
+
+from radix import core, gpu, linalg
+from radix import complex as cx
+
+
+def rounded(value, bits):
+    with g.context(g.ieee(bits)):
+        return float(+value)
+
+
+def row_sum(row, bits):
+    return rounded(g.fsum([g.mpfr(float(x)) for x in row]), bits)
+
+
+def exact_dot(x, y, bits, conjugate=False):
+    real, imag = [], []
+    for a, b in zip(x, y):
+        u, v, w, z = (g.mpfr(float(t)) for t in (a.real, a.imag, b.real, b.imag))
+        if conjugate:
+            v = -v
+        real.extend((u*w, -v*z))
+        imag.extend((u*z, v*w))
+    return complex(rounded(g.fsum(real), bits), rounded(g.fsum(imag), bits))
+
+
+def check(name, backend, bits, result, reference):
+    a, b = np.asarray(result), np.asarray(reference)
+    if a.shape != b.shape:
+        raise AssertionError((name, a.shape, b.shape))
+
+    def errors(x, y):
+        return np.count_nonzero((x != y) | (np.signbit(x) != np.signbit(y)))
+
+    count = errors(a.real, b.real)
+    if np.iscomplexobj(b):
+        count += errors(a.imag, b.imag)
+    if count and backend != "NumPy":
+        raise ArithmeticError((name, backend, bits, count))
+    return name, backend, bits, b.size, count
+
+
+def rows(dtype, devices):
+    bits = np.finfo(dtype).bits
+    rng = np.random.default_rng(1605)
+    limit = 55 if bits == 32 else 480
+
+    def random(shape):
+        return np.ldexp(rng.uniform(-1, 1, shape), rng.integers(-limit, limit, shape)).astype(dtype)
+
+    # Separate equal and opposite terms by a small, nonzero remainder.
+    a = random((513, 128))
+    r = rng.normal(size=(len(a), 1)).astype(dtype)
+    x = np.concatenate([a, r, -a[:, ::-1]], axis=1)
+    x[::2] = random(x[::2].shape)
+    small = np.finfo(dtype).smallest_subnormal
+    x[1::16, 128] = small
+    x[3::16, 128] = -small
+    expected = np.array([row_sum(row, bits) for row in x], dtype)
+    for axis, data in ((1, x), (0, x.T.copy())):
+        name = f"sum_axis{axis}"
+        for threads in (1, 8):
+            with core.execution(threads=threads):
+                yield check(name, f"CPU-{threads}", bits, core.sum(data, axis), expected)
+        for d in devices:
+            yield check(name, d.name, bits, gpu.asarray(data, device=d.index).sum(axis), expected)
+        yield check(name, "NumPy", bits, np.sum(data, axis=axis), expected)
+
+    mat = random((129, 385))
+    vector = random(385)
+    expected = np.array([rounded(g.fsum([g.mpfr(float(a))*float(b) for a, b in zip(row, vector)]), bits)
+                         for row in mat], dtype)
+    yield check("matvec", "CPU", bits, linalg.matvec(mat, vector), expected)
+    yield check("matvec", "NumPy", bits, mat @ vector, expected)
+
+    shape = (64, 257)
+    u = random(shape) + 1j*random(shape)
+    v = random(shape) + 1j*random(shape)
+    for name in ("dot", "vdot"):
+        expected = [exact_dot(x, y, bits, name == "vdot") for x, y in zip(u, v)]
+        for backend, library in (("CPU", cx), ("NumPy", np)):
+            op = getattr(library, name)
+            yield check("complex_" + name, backend, bits, [op(x, y) for x, y in zip(u, v)], expected)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--csv", required=True, type=Path)
+    args = parser.parse_args()
+    devices = [d for d in gpu.devices() if d.fp64]
+    # Enough bits to contain the whole binary64 product range plus carries.
+    with g.context(precision=4352), args.csv.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file, lineterminator="\n")
+        writer.writerow(["operation", "backend", "component_bits", "results", "mismatched_components"])
+        for dtype in (np.float32, np.float64):
+            for row in rows(dtype, devices):
+                print(row, flush=True)
+                writer.writerow(row)
+
+
+if __name__ == "__main__":
+    main()

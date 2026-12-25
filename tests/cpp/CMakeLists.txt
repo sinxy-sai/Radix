@@ -1,9 +1,11 @@
-foreach(module IN ITEMS core arithmetic elementary linalg)
+foreach(module IN ITEMS core arithmetic elementary linalg tensor)
     add_executable(test_${module} test_${module}.cpp)
     target_link_libraries(test_${module} PRIVATE radix::${module})
     add_test(NAME radix.${module} COMMAND test_${module})
     set_tests_properties(radix.${module} PROPERTIES LABELS "${module}")
 endforeach()
+add_test(NAME radix.tensor_serial COMMAND test_tensor)
+set_tests_properties(radix.tensor_serial PROPERTIES ENVIRONMENT "RADIX_NUM_THREADS=1" LABELS "tensor")
 target_include_directories(test_elementary PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
 add_executable(test_adaptive test_adaptive.cpp)
