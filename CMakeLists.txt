@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev10")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev11")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
@@ -46,16 +46,16 @@ radix_register_kernels(arithmetic src/arithmetic/kernels/avx2.cpp)
 radix_register_fma(arithmetic src/arithmetic/kernels/remainder.cpp)
 radix_register_avx512(arithmetic src/arithmetic/kernels/avx512.cpp)
 
-radix_module(elementary src/elementary/single.cpp src/elementary/sqrt.cpp src/elementary/exponential.cpp
+radix_module(elementary src/elementary/sqrt.cpp src/elementary/exponential.cpp
     src/elementary/trigonometry.cpp src/elementary/dispatch.cpp src/elementary/reduction.cpp src/elementary/adaptive.cpp
     src/elementary/wide.cpp)
 target_link_libraries(radix_elementary PRIVATE radix::arithmetic)
 radix_register_kernels(elementary src/elementary/kernels/avx2.cpp)
 radix_register_avx512(elementary src/elementary/kernels/float512.cpp)
 if(radix_fma_flags)
-    radix_register_fma(elementary src/elementary/kernels/avx2_fma.cpp src/elementary/native.cpp)
+    radix_register_fma(elementary src/elementary/kernels/avx2_fma.cpp src/elementary/native.cpp src/elementary/single.cpp)
 else()
-    target_sources(radix_elementary PRIVATE src/elementary/native.cpp)
+    target_sources(radix_elementary PRIVATE src/elementary/native.cpp src/elementary/single.cpp)
 endif()
 
 find_package(Threads REQUIRED)

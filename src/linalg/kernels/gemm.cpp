@@ -165,6 +165,20 @@ void finish(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result, std::size_t row
             out[j] = std::bit_cast<std::uint32_t>(lo) == std::bit_cast<std::uint32_t>(hi) ? lo : replay(j);
         }
     } else {
+#ifdef RADIX_HAS_AVX512
+        if constexpr (!Scaled) {
+            static_assert(nc <= 64);
+            if (width % 8 == 0 && backend::avx512_enabled()) {
+                auto bits = finish512(h, l, out, width, guard.bias, guard.bound);
+                while (bits) {
+                    const auto j = std::countr_zero(bits);
+                    out[j] = replay(j);
+                    bits &= bits - 1;
+                }
+                return;
+            }
+        }
+#endif
         const auto sign = _mm256_set1_pd(-0.);
         const auto bias = _mm256_set1_pd(guard.bias), bound = _mm256_set1_pd(guard.bound);
         std::size_t j = 0;
@@ -335,7 +349,24 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
     const auto padded_m = round_up(m, 8), padded_n = round_up(n, panel_cols);
     const auto stride = borrow ? a.row_stride() : round_up(k, 8) + 8;
     const auto row_blocks = (m + 7) / 8, panels = padded_n / panel_cols;
-    scratch.peaks.resize(row_blocks + panels);
+    bool wide = false;
+#ifdef RADIX_HAS_AVX512
+    wide = borrow && n == padded_n && backend::avx512_enabled();
+#endif
+    const bool general = wide && source == LeftMode::general;
+    const bool unit = wide && source == LeftMode::unit;
+    // Reading two adjacent full panels together amortizes the strided
+    // row walk. Keep the two numerical classifications independent.
+    const auto paired_jobs = !unit && k >= 512 && (n >= 128 || thread_limit() == 1)
+        ? n / (2 * panel_cols) : 0;
+    const auto bundle = panels - paired_jobs;
+    // Long, narrow products have too few B panels to occupy the team.
+    // Give each stripe an independent reduction slot. Only general
+    // products can use this layout, since they need no per-panel grid.
+    const std::size_t stripes = general && bundle < thread_limit() && k >= 2048
+        ? std::min<std::size_t>(8, k / 1024) : 1;
+    const auto right_jobs = bundle * stripes;
+    scratch.peaks.resize(row_blocks + (general ? right_jobs : panels));
     auto& peaks = scratch.peaks;
     auto* left = scratch.data.data();
     auto* right = borrow ? left : left + padded_m * stride;
@@ -375,18 +406,36 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
         }
         peaks[index] = range;
     };
-    // Reading two adjacent full panels together amortizes the strided
-    // row walk. Keep the two numerical classifications independent.
-    const auto paired_jobs = k >= 512 && (n >= 128 || thread_limit() == 1) ? n / (2 * panel_cols) : 0;
-    const auto right_jobs = panels - paired_jobs;
     const auto jobs = row_blocks + right_jobs;
     const auto pack = [&](std::size_t ticket) noexcept {
         Peak peak;
         if (ticket < right_jobs) {
-            const bool two = ticket < paired_jobs;
-            const auto panel_index = two ? 2 * ticket : ticket + paired_jobs;
+            const auto job = stripes == 1 ? ticket : ticket % bundle;
+            const bool two = job < paired_jobs;
+            const auto panel_index = two ? 2 * job : job + paired_jobs;
             const auto start = panel_index * panel_cols;
             auto* p = right + start * k;
+#ifdef RADIX_HAS_AVX512
+            if constexpr (std::same_as<T, double>) {
+                if (general) {
+                    const auto stripe = stripes == 1 ? 0 : ticket / bundle;
+                    const auto first = k * stripe / stripes;
+                    const auto last = k * (stripe + 1) / stripes;
+                    const double bound = pack512(p + first * panel_cols, b.row(first).data() + first_col + start,
+                                                 b.row_stride(), k, last - first, two);
+                    peaks[row_blocks + ticket] = {0., bound};
+                    return;
+                }
+                if (unit) {
+                    const auto j = padded_m + start;
+                    const bool ok = unit512(p, b.row(0).data() + first_col + start, b.row_stride(), k,
+                                            pairs.high + j, pairs.low + j, pairs.guard.bias);
+                    peaks[row_blocks + ticket] = {0., ok ? 1. : std::numeric_limits<double>::infinity(),
+                                                  {52, PanelGrid::mixed}};
+                    return;
+                }
+            }
+#endif
             if (two) {
                 Peak next;
                 for (std::size_t t = 0; t < k; ++t, p += panel_cols) {
@@ -671,8 +720,11 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     const auto partition = [&](std::size_t height, std::size_t width, LeftMode source) {
         try {
             const auto lhs = source == LeftMode::pack ? round_up(height, 8) * stride : 0;
-            scratch.reserve(lhs + round_up(width, panel_cols) * k,
-                            (height + 7) / 8 + (width + panel_cols - 1) / panel_cols);
+            const auto panels = round_up(width, panel_cols) / panel_cols;
+            // At most eight independent peak slots per B panel when
+            // splitting long general products across the team.
+            const auto slots = source == LeftMode::general && k >= 2048 ? 8 * panels : panels;
+            scratch.reserve(lhs + round_up(width, panel_cols) * k, (height + 7) / 8 + slots);
             if constexpr (std::same_as<T, double>) {
                 const auto count = 3 * (round_up(height, 8) + round_up(width, panel_cols));
                 if (source != LeftMode::general && PairFactors::eligible(height, width, k) &&
@@ -693,14 +745,15 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     if constexpr (std::same_as<T, double>) {
         // Without row padding or scaling, all the workspace can go to
         // B. A short probe only decides which full check to try first.
-        if (m % 8 == 0 && m >= 96 && n >= 96 && k >= 512) {
+        if (m % 8 == 0 && m >= 96 && n >= 96 && k >= 256) {
             const auto extent = capacity / k / nc * nc;
             LeftMode source = LeftMode::pack;
             const auto* first = a.row(0).data();
             if ((panel::irregular(first, true) || panel::irregular(a.row(1).data(), true)) &&
                 (panel::irregular(b.row(0).data(), true) || panel::irregular(b.row(1).data(), true))) {
                 source = LeftMode::general;
-            } else if (k % 4 == 0 && panel::unit_grid(first, 8) && !on_grid(first, 1, 8, 0, 0.5, 49)) {
+            } else if (k % 4 == 0 && panel::unit_grid(first, 8) &&
+                       panel::unit_grid(b.row(0).data(), 8) && !on_grid(first, 1, 8, 0, 0.5, 49)) {
                 source = LeftMode::unit;
             }
             if (source != LeftMode::pack && partition(std::min(m, extent), std::min(n, extent), source))

@@ -1,4 +1,5 @@
 #include "number_object.hpp"
+#include "arithmetic/integer_division.hpp"
 #include <radix/arithmetic.hpp>
 
 namespace py = pybind11;
@@ -51,6 +52,8 @@ PyObject* integer_new(PyTypeObject* cls, PyObject* args, PyObject* kwargs) {
 template<class Fn>
 PyObject* with_integers(PyObject* a, PyObject* b, Fn fn) {
     return checked([&]() -> PyObject* {
+        if (Py_IS_TYPE(a, &Integer::type) && Py_IS_TYPE(b, &Integer::type))
+            return fn(Integer::get(a), Integer::get(b));
         if (Integer::check(a)) {
             if (Integer::check(b)) return fn(Integer::get(a), Integer::get(b));
             if (PyLong_Check(b)) return fn(Integer::get(a), from_python(b));
@@ -66,15 +69,12 @@ enum class Arithmetic { add, subtract, multiply, quotient, remainder, both };
 template<Arithmetic Op>
 PyObject* integer_binary(PyObject* left, PyObject* right) {
     return with_integers(left, right, [](const BigInt& a, const BigInt& b) -> PyObject* {
-        if constexpr (Op == Arithmetic::add) return Integer::make(a + b);
-        else if constexpr (Op == Arithmetic::subtract) return Integer::make(a - b);
-        else if constexpr (Op == Arithmetic::multiply) return Integer::make(a * b);
+        if constexpr (Op == Arithmetic::add) return Integer::make_result([&] { return a + b; });
+        else if constexpr (Op == Arithmetic::subtract) return Integer::make_result([&] { return a - b; });
+        else if constexpr (Op == Arithmetic::multiply) return Integer::make_result([&] { return a * b; });
         else {
-            auto [q, r] = a.divmod(b);
-            if (!r.is_zero() && a.negative() != b.negative()) {
-                if constexpr (Op != Arithmetic::remainder) q = q - 1;
-                if constexpr (Op != Arithmetic::quotient) r = r + b;
-            }
+            auto [q, r] = radix::arithmetic::detail::IntegerDivision::floor(
+                a, b, Op != Arithmetic::remainder, Op != Arithmetic::quotient);
             if constexpr (Op == Arithmetic::quotient) return Integer::make(std::move(q));
             if constexpr (Op == Arithmetic::remainder) return Integer::make(std::move(r));
             auto first = py::reinterpret_steal<py::object>(Integer::make(std::move(q)));

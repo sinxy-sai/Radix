@@ -618,3 +618,26 @@ def test_float_depth_boundary_rounding(k):
     np.testing.assert_array_equal(c[:-1, ::2], 1.)
     np.testing.assert_array_equal(c[:-1, 1::2], np.nextafter(np.float32(1), np.float32(2)))
     np.testing.assert_array_equal(c[-1], b[-1] * np.finfo(np.float32).smallest_subnormal)
+
+
+@pytest.mark.parametrize("depth, cols", [(256, 96), (512, 112), (2048, 112), (2049, 128), (4097, 129)])
+def test_gemm_full_panels_and_stripes(depth, cols):
+    rng = np.random.default_rng(142 + depth)
+    a = rng.normal(size=(96, depth))
+    b = rng.normal(size=(depth, cols))
+    # Cancellation across two stripes and a term outside the first panels.
+    a[0, :] = 1.
+    b[:, -1] = 0.
+    b[0, -1], b[-2, -1], b[-1, -1] = 1., -1., 2.**-100
+    for unit in (False, True):
+        if unit:
+            a = rng.uniform(-1, 1, size=a.shape)
+            b = rng.uniform(-1, 1, size=b.shape)
+            b[-1, -1] = 2.**-80  # Reject a provisional unit-grid proof.
+        out = la.matmul(a, b)
+        for i, j in ((0, cols - 1), (7, 15), (95, cols - 1)):
+            ref = sum(Fraction(x) * Fraction(y) for x, y in zip(a[i], b[:, j]))
+            assert out[i, j] == float(ref)
+    b[-1, -1] = np.nan
+    out = np.asarray(la.matmul(a, b))
+    assert np.isnan(out[:, -1]).all() and np.isfinite(out[:, :-1]).all()

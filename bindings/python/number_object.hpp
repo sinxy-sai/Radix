@@ -4,6 +4,7 @@
 #include <pybind11/pybind11.h>
 
 #include <memory>
+#include <new>
 #include <type_traits>
 #include <utility>
 
@@ -30,6 +31,21 @@ struct Number {
                                  : cls->tp_alloc(cls, 0);
         if (obj) std::construct_at(&reinterpret_cast<Number*>(obj)->value, std::move(value));
         return obj;
+    }
+
+    // For exact-type arithmetic, construct the prvalue in its final
+    // storage. Register the object only after its C++ value exists.
+    template<class Factory>
+    static PyObject* make_result(Factory fn) {
+        auto* obj = static_cast<Number*>(PyObject_Malloc(sizeof(Number)));
+        if (!obj) return PyErr_NoMemory();
+        try {
+            ::new (static_cast<void*>(&obj->value)) T(fn());
+        } catch (...) {
+            PyObject_Free(obj);
+            throw;
+        }
+        return PyObject_Init(reinterpret_cast<PyObject*>(obj), &type);
     }
 
     static void destroy(PyObject* obj) noexcept {
@@ -80,12 +96,12 @@ template<class T>
 PyObject* compare(const T& a, const T& b, int op) noexcept {
     const auto order = a <=> b;
     switch (op) {
-        case Py_EQ: return PyBool_FromLong(order == 0);
-        case Py_NE: return PyBool_FromLong(order != 0);
-        case Py_LE: return PyBool_FromLong(order <= 0);
-        case Py_LT: return PyBool_FromLong(order < 0);
-        case Py_GE: return PyBool_FromLong(order >= 0);
-        case Py_GT: return PyBool_FromLong(order > 0);
+        case Py_EQ: return Py_NewRef(order == 0 ? Py_True : Py_False);
+        case Py_NE: return Py_NewRef(order != 0 ? Py_True : Py_False);
+        case Py_LE: return Py_NewRef(order <= 0 ? Py_True : Py_False);
+        case Py_LT: return Py_NewRef(order < 0 ? Py_True : Py_False);
+        case Py_GE: return Py_NewRef(order >= 0 ? Py_True : Py_False);
+        case Py_GT: return Py_NewRef(order > 0 ? Py_True : Py_False);
         default: Py_RETURN_NOTIMPLEMENTED;
     }
 }

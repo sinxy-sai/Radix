@@ -7,9 +7,16 @@ namespace radix::elementary::detail {
 namespace single {
 float expm1(float x) noexcept;
 float exp2(float x) noexcept;
+float log1p(float x) noexcept;
+float log2(float x) noexcept;
 float sin(float x) noexcept;
 float cos(float x) noexcept;
 float tan(float x) noexcept;
+float asin(float x) noexcept;
+float acos(float x) noexcept;
+float atan(float x) noexcept;
+float pow(float x, float y) noexcept;
+float atan2(float y, float x) noexcept;
 }  // namespace single
 
 struct Functions {
@@ -36,6 +43,15 @@ extern const Functions native;
 double native_exp(double) noexcept;
 double native_log(double) noexcept;
 double native_log10(double) noexcept;
+
+// The float approximation may use the native ISA. Route unsupported
+// processors and the first (resolving) call through the double table.
+template<auto Member, auto Fast, class... Args>
+inline float dispatch_single(Args... args) noexcept {
+    const auto& table = functions();
+    if (&table == &native) return Fast(args...);
+    return static_cast<float>((table.*Member)(args...));
+}
 
 template<Functions::Unary Functions::*Member>
 double fallback(double x) noexcept;

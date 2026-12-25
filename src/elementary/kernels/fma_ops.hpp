@@ -17,6 +17,18 @@ struct Fused {
         return std::fma(z, _mm_cvtsd_f64(_mm_unpackhi_pd(terms, terms)), _mm_cvtsd_f64(terms));
     }
 
+    static inline double polynomial8(double t, double z, const double* c) noexcept {
+        // Form four linear terms, then combine even and odd pairs as in polynomial<Ops>.
+        const auto a0 = _mm256_loadu_pd(c);
+        const auto a1 = _mm256_loadu_pd(c + 4);
+        const auto terms = _mm256_fmadd_pd(_mm256_set1_pd(t), _mm256_unpackhi_pd(a0, a1),
+                                           _mm256_unpacklo_pd(a0, a1));
+        const auto halves = _mm_fmadd_pd(_mm_set1_pd(z), _mm256_extractf128_pd(terms, 1),
+                                         _mm256_castpd256_pd128(terms));
+        return madd(z * z, _mm_cvtsd_f64(_mm_unpackhi_pd(halves, halves)),
+                    _mm_cvtsd_f64(halves));
+    }
+
     static inline Split<double> log_parts(int k, const double* step, const double* cell) noexcept {
         const auto d = _mm_cvtepi32_pd(_mm_set1_epi32(k));
         const auto v = _mm_fmadd_pd(d, _mm_load_pd(step), _mm_load_pd(cell));

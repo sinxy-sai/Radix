@@ -739,7 +739,7 @@ def scaled_exp_bound(table, backend):
 
 
 def scalar_bounds(src=SRC):
-    """Check the independent scalar FMA grids and both log bases."""
+    """Check the independent scalar FMA grids and all three log bases."""
     backend = src / "elementary/kernels"
     table = (backend / "scalar_tables.hpp").read_text(encoding="utf-8")
     kernel = (src / "elementary/scalar_fma.hpp").read_text(encoding="utf-8")
@@ -747,19 +747,29 @@ def scalar_bounds(src=SRC):
     checks = {"scaled_exp": scaled_exp_bound(table, backend)}
     inverse = array(table, "inverse")
     radius = Q(12, 10000)
-    guard = constant(kernel, "scalar_log_guard")
-    for name, fn in (("natural", g.log), ("decimal", g.log10)):
-        ten = name == "decimal"
+    # exp2 shares the already checked exp table. The dyadic reduction
+    # is exact. Account for the rounded ln(2) constant, multiplication,
+    # omitted relative cross term, polynomial and both endpoint additions.
+    r = Q(34, 100000)
+    require(max(enclose(lambda: g.log(g.mpfr(2)))) / 2048 < r, "exp2 remainder")
+    exp2_error = (3*r*U + r**5/(120*(1-r)) + gamma(14)*(r**2+U)
+                  + 2*Q(1, 2**65) + 16*Q(1, 2**1022))
+    checks["scalar_exp2"] = exp2_error, constant(kernel, "scalar_exp2_guard")
+    for name, fn in (("natural", g.log), ("decimal", g.log10), ("binary", g.log2)):
+        natural = name == "natural"
+        guard = constant(kernel, "binary_log_guard" if name == "binary" else "scalar_log_guard")
         heads = array(table, name)
-        tails = array(table, "decimal_low") if ten else array(shared, "tails")
+        tails = array(shared, "tails") if natural else array(table, name + "_low")
         require(len(inverse) == len(heads) == len(tails) == 1024 and inverse[-1] == HALF,
                 f"scalar {name} table")
-        scale = constant(table, "scale") if ten else Q(1)
-        actual = [1/v for v in enclose(lambda: g.log(g.mpfr(10)))] if ten else (Q(1),)
+        scaling = "binary_scale" if name == "binary" else "scale"
+        scale = Q(1) if natural else constant(table, scaling)
+        base = 2 if name == "binary" else 10
+        actual = (Q(1),) if natural else [1/v for v in enclose(lambda: g.log(g.mpfr(base)))]
         factor = max(actual)
         for i, (inv, h, t) in enumerate(zip(inverse, heads, tails)):
             require(HALF <= inv <= 1 and (inv*1024).denominator == 1
-                    and 0 <= h <= heads[-1] < 1 and (h*2**40).denominator == 1,
+                    and 0 <= h <= heads[-1] <= 1 and (h*2**40).denominator == 1,
                     f"scalar {name} head {i}")
             ref = enclose(lambda: fn(1/g.mpfr(inv)))
             require(abs(t) <= Q(1, 2**41) and distance(ref, h+t) <= U/2**41,
@@ -784,7 +794,7 @@ def scalar_bounds(src=SRC):
         # the rounded linear coefficient and the polynomial arithmetic.
         error = (factor*truncation + radius*distance(actual, scale)
                  + gamma(16)*(radius**2 + Q(1024, 2**41) + guard) + 8192*U**2)
-        checks["scalar_log10" if ten else "scalar_log"] = error, guard
+        checks["scalar_log" + ("" if natural else str(base))] = error, guard
     for name, (error, guard) in checks.items():
         require(error < guard, name)
     return checks

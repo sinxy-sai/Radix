@@ -82,11 +82,11 @@ RADIX_COLD double circular_slow(double x) noexcept {
 // sin(a+t) = S + C*t + S*(cos(t)-1) + C*(sin(t)-t). Keep the leading
 // multiply-add residual separate from the small nonlinear correction.
 template<class Ops>
-RADIX_KERNEL_INLINE Pair rotate(Pair s, Pair c, double t, double ds, double dc) noexcept {
+RADIX_KERNEL_INLINE Pair rotation_parts(Pair s, Pair c, double t, double ds, double dc) noexcept {
     const auto p = math::add_product<Ops>(s.hi, c.hi, t);
     const double lo = Ops::madd(c.lo, t, s.lo);
     const double correction = Ops::madd(s.hi, dc, p.lo) + Ops::madd(c.hi, ds, lo);
-    return math::fast_sum(p.hi, correction);
+    return {p.hi, correction};
 }
 
 // The fused difference is exact: a is a multiple of 2^-57 and the
@@ -116,10 +116,21 @@ RADIX_KERNEL_INLINE double table_result(double x, Pair r, std::uint64_t index) n
     constexpr auto c = short_series<Op::cos>();
     const double ds = Ops::madd(t * z, Ops::madd(z, Ops::madd(z, s.c2, s.c1), s.c0), r.lo);
     const double dc = z * Ops::madd(z, Ops::madd(z, c.c2, c.c1), c.c0);
-    auto v = rotate<Ops>(a.sine, a.cosine, t, ds, dc);
+    const auto parts = rotation_parts<Ops>(a.sine, a.cosine, t, ds, dc);
+    if constexpr (Ops::fused && !tangent) {
+        // |sin| and |cos| are at most one. Twice the largest absolute
+        // margin reserved by rotation_limit also covers rounding the
+        // endpoints. Keep the relative test for values near zero.
+        constexpr double margin = 0x1p-62;
+        const double lower = parts.hi + (parts.lo - margin);
+        const double upper = parts.hi + (parts.lo + margin);
+        if (lower == upper) return toggle_sign(lower, cosine ? 0. : x, phase >> 9);
+    }
+    auto v = math::fast_sum(parts.hi, parts.lo);
     if constexpr (tangent) {
         const Pair negative{-a.sine.hi, -a.sine.lo};
-        v = math::quotient<Ops>(v, rotate<Ops>(a.cosine, negative, t, ds, dc));
+        const auto den = rotation_parts<Ops>(a.cosine, negative, t, ds, dc);
+        v = math::quotient<Ops>(v, math::fast_sum(den.hi, den.lo));
     }
     if (!within_limit(v, tangent ? tangent_limit : rotation_limit)) return circular_slow<Kernel, Ops>(x);
     return toggle_sign(v.hi, cosine ? 0. : x, tangent ? 0 : phase >> 9);
@@ -182,7 +193,9 @@ RADIX_KERNEL_INLINE Pair inverse_cell(Pair x, std::uint64_t phase = 0) noexcept 
                      : Shift ? backend::tables::acos_values[2*index + phase] : cell.value;
     const auto p = math::add_product<Ops>(base.hi, cell.slope.hi, t);
     const double low = Ops::madd(cell.slope.lo, t, Ops::madd(cell.slope.hi, x.lo, base.lo));
-    const double tail = math::polynomial<Ops>(cell.tail, y);
+    double tail;
+    if constexpr (Ops::fused) tail = Ops::polynomial8(y, y * y, cell.tail);
+    else tail = math::polynomial<Ops>(cell.tail, y);
     return math::fast_sum(p.hi, Ops::madd(y * y, tail, low + p.lo));
 }
 

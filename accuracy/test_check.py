@@ -209,15 +209,19 @@ def test_fused_power_seams():
 
 
 def test_scalar_power_seams():
-    # Exercise all 1024 shared exp cells, both signs of the index and
-    # large normal scale adjustments. The MPFR check is independent of
-    # both scalar and AVX2, which now use the same polynomial.
+    # Exercise every 1024-cell scalar reduction, both signs of the
+    # index, and the normal scale cutoffs. Use MPFR independently of
+    # the scalar and vector kernels, which may use different grids.
     with g.context(precision=256, round=g.RoundToNearest):
         step = g.log(g.mpfr(2))/1024
         cuts = [float((k*1024+i+.5)*step) for k in (-1009, -1, 0, 1008) for i in range(1024)]
         decades = [float(g.mpfr(10)**i) for i in range(-323, 309)]
     powers = np.ldexp(np.ones(2046), np.arange(-1022, 1024))
-    for name, points in (("exp", cuts), ("log", powers), ("log10", np.concatenate((decades, powers)))):
+    binary_cuts = [k + (i + .5)/1024 for k in (-1021, -1, 0, 1020) for i in range(1024)]
+    mantissas = 1 + np.arange(1024)/1024
+    for name, points in (("exp", cuts), ("exp2", [*binary_cuts, -1021., 1021.]),
+                         ("log", powers), ("log2", np.concatenate((powers, mantissas, mantissas/2))),
+                         ("log10", np.concatenate((decades, powers)))):
         fn = getattr(elementary, name)
         x = neighbors(points, np.float64)
         for arg, value in zip(x, fn(x), strict=True):

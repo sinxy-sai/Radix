@@ -92,7 +92,7 @@ template<backend::Op Kernel, class Ops>
 RADIX_KERNEL_INLINE double logarithm(double x) noexcept {
     if constexpr (!Ops::fused) {
         return general_log<Kernel, Ops>(x);
-    } else if constexpr (Kernel != backend::Op::log2) {
+    } else {
         // Classify once using the sign, exponent and ten table bits.
         // Both direct-path boundaries coincide with cell boundaries.
         constexpr unsigned first = std::bit_cast<std::uint64_t>(1. - grid::direct_limit) >> 42;
@@ -105,20 +105,6 @@ RADIX_KERNEL_INLINE double logarithm(double x) noexcept {
             if (same_rounding(bounds)) return bounds.lower;
         }
         return retry_log<Kernel, Ops>(bits);
-    } else {
-        // Use the same bit pattern as exponent extraction. Only the
-        // direct path needs x-1; the subtraction there is exact.
-        constexpr auto first = std::bit_cast<std::uint64_t>(1. - grid::direct_limit);
-        constexpr auto last = std::bit_cast<std::uint64_t>(1. + grid::direct_limit);
-        if (std::bit_cast<std::uint64_t>(x) - first <= last - first)
-            return log_near_one<Kernel, Ops>(x);
-        if (positive_normal(x)) {
-            const auto l = grid_log<Ops>(x);
-            const auto bounds = grid::finish_log<Kernel, Ops>(l, std::abs(l.value.hi));
-            if (bounds.lower == bounds.upper) return bounds.lower;
-            return refinement::refined_log<Kernel, Ops>(x);
-        }
-        return general_log<Kernel, Ops>(x);
     }
 }
 
@@ -154,6 +140,7 @@ double log_shifted(double x) noexcept {
         }
         if (x > -1. && x < constants::infinity<double>) {
             const auto u = backend::math::sum(1., x);
+            if (u.lo == 0.) return logarithm<backend::Op::log, Ops>(u.hi);
             auto l = grid_log<Ops>(u.hi);
             l.value.lo += u.lo / u.hi;
             const auto bounds = grid::finish_log<backend::Op::log1p, Ops>(l, std::abs(l.value.hi));

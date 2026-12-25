@@ -113,19 +113,22 @@ def generate_scalar():
         # The AVX2 grid already contains the low words for natural log.
         entries = fused_log_indices()
         lines.append(array("inverse", [j/1024 for j in entries]))
-        for name, fn in (("natural", g.log), ("decimal", g.log10)):
+        for name, fn in (("natural", g.log), ("decimal", g.log10), ("binary", g.log2)):
             values = [fn(g.mpfr(1024)/j) for j in entries]
             heads = [g.rint(v * 2**40) / 2**40 for v in values]
             lines.append(array(name, heads))
-            if name == "decimal":
-                lines.append(array("decimal_low", [v-h for v, h in zip(values, heads)]))
+            if name != "natural":
+                lines.append(array(name + "_low", [v-h for v, h in zip(values, heads)]))
         scale = 1/g.log(g.mpfr(10))
+        binary_scale = 1/g.log(g.mpfr(2))
         radius = g.mpq(12, 10000)
         # The sixth-order residual is proportional to t*(t-3/4)^2, t=(r/R)^2.
         terms = [-g.mpq(1, 2) + 3*radius**4/32, g.mpq(1, 3),
                  -g.mpq(1, 4) - radius**2/4, g.mpq(1, 5)]
         lines.extend([f"inline constexpr double scale = {float(scale).hex()};", "",
-                      array("natural_terms", terms), array("decimal_terms", [scale*t for t in terms])])
+                      f"inline constexpr double binary_scale = {float(binary_scale).hex()};", "",
+                      array("natural_terms", terms), array("decimal_terms", [scale*t for t in terms]),
+                      array("binary_terms", [binary_scale*t for t in terms])])
         return "\n".join([*lines, "}  // namespace radix::backend::scalar", ""])
 
 

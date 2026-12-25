@@ -14,6 +14,8 @@
 namespace radix::arithmetic {
 
 namespace detail {
+struct IntegerDivision;
+
 // Short-lived magnitudes share Buffer's bounded allocation cache. The
 // standard vector still owns its storage and handles growth and moves.
 template<class T>
@@ -67,14 +69,18 @@ public:
     [[nodiscard]] std::size_t bit_length() const noexcept;
     [[nodiscard]] BigInt operator-() const;
     [[nodiscard]] bool operator==(const BigInt&) const noexcept = default;
-    [[nodiscard]] std::strong_ordering operator<=>(const BigInt& other) const noexcept;
+    [[nodiscard]] std::strong_ordering operator<=>(const BigInt& other) const noexcept {
+        if (negative_ != other.negative_) return other.negative_ <=> negative_;
+        const int cmp = compare_magnitude(other);
+        return negative_ ? 0 <=> cmp : cmp <=> 0;
+    }
     friend BigInt operator+(const BigInt&, const BigInt&);
     friend BigInt operator-(const BigInt&, const BigInt&);
     friend BigInt operator*(const BigInt&, const BigInt&);
     // The C++ quotient truncates toward zero. The remainder has the dividend's sign.
     [[nodiscard]] std::pair<BigInt, BigInt> divmod(const BigInt& divisor) const;
     friend BigInt operator/(const BigInt& a, const BigInt& b) { return a.divmod(b).first; }
-    friend BigInt operator%(const BigInt& a, const BigInt& b) { return a.divmod(b).second; }
+    friend BigInt operator%(const BigInt& a, const BigInt& b) { return a.divide(b, false).second; }
 
 private:
     using Word = std::uint32_t;
@@ -83,7 +89,8 @@ private:
     void normalize() noexcept;
     int compare_magnitude(const BigInt& other) const noexcept;
     static BigInt combine(const BigInt& a, const BigInt& b, bool subtract);
-    void subtract_magnitude(const BigInt& other) noexcept;
+    friend struct detail::IntegerDivision;
+    std::pair<BigInt, BigInt> divide(const BigInt& divisor, bool keep_quotient) const;
     void multiply_add(Word factor, Word term);
     Word divide_word(Word divisor);
 };

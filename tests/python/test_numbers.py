@@ -47,6 +47,19 @@ def test_integer_arithmetic(bits):
             assert a // y == a // b and a % y == a % b
 
 
+@pytest.mark.parametrize("bits", [31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 511, 2049])
+def test_paired_word_carries_and_floor_adjustment(bits):
+    for d in ((1 << bits) - 1, (1 << bits) + 1):
+        for q in (0, 1, (1 << 64) - 1, (1 << bits) - 1):
+            for r in (0, 1, d - 1):
+                for a, b in ((q * d + r, d), (-q * d - r, d), (q * d + r, -d)):
+                    x, y = BigInt(a), BigInt(b)
+                    assert (int(x + y), int(x - y), int(x * y)) == (a + b, a - b, a * b)
+                    assert (x < y) == (a < b)
+                    assert (int(x // y), int(x % y)) == divmod(a, b)
+                    assert tuple(map(int, divmod(x, y))) == divmod(a, b)
+
+
 def test_long_division_word_boundaries():
     # Near a quotient digit boundary the second-word estimate can
     # still be one too large, requiring an add-back of the divisor.

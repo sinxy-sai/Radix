@@ -37,7 +37,7 @@ python accuracy/check.py --stress --seed 728 --samples 32000 --json build/report
 ```
 
 - [C++ 测试](../tests/cpp) 独立链接 Core、基础算术、初等函数和线性代数。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
-- [并行与向量测试](../tests/cpp/test_linalg_backend.cpp)分别在 1 线程、4 线程、禁用 AVX-512 和禁用 SIMD 的进程中执行，检查跨段相消、极小乘积、非对齐行与填充、末块重算、配对内积、跨阶段同步和并发调用。线性代数专项和完整验证均启用 `--backend`，其中 504 个双精度矩阵样本专门检查配对、局部网格拒绝、逐行逐列缩放、非对称位数、带符号整数拆分、短段精确累加和长内维残差合并。单独复测可用 `python -m accuracy.linalg --backend --samples 1024`。性能见 [dev9 的 GEMM 实测](gemm-dev9.md)和[整库性能汇总](performance-dev10.md)。
+- [并行与向量测试](../tests/cpp/test_linalg_backend.cpp)分别在 1 线程、4 线程、禁用 AVX-512 和禁用 SIMD 的进程中执行，检查跨段相消、极小乘积、非对齐行与填充、末块重算、配对内积、跨阶段同步和并发调用。线性代数专项和完整验证均启用 `--backend`，其中 504 个双精度矩阵样本专门检查配对、局部网格拒绝、逐行逐列缩放、非对称位数、带符号整数拆分、短段精确累加和长内维残差合并。单独复测可用 `python -m accuracy.linalg --backend --samples 1024`。性能见 [dev9 的 GEMM 实测](gemm-dev9.md)和[整库性能汇总](performance-dev11.md)。
 - [线性代数参考检查](../accuracy/linalg.py) 用 4,608 位 MPFR 累加随机宽指数、相消及矩阵样本，求和和各类内积要求 0 ULP，二范数允许 1 ULP。精确零按正零处理，非零负数下溢时检查符号。原生和 Python 基准分别测量 4,096 元素向量与 64 阶方阵，矩阵基准的 `n` 表示阶数。
 - [自适应舍入测试](../tests/cpp/test_adaptive.cpp) 直接调用多字浮点区间和整数区间，强制覆盖多轮加精，检查 `atan2` 极小比值、幂的精确中点、指数的上下溢和对数的相消。另用 [BigInt 独立核对多字浮点运算](../tests/cpp/test_multiword.cpp)，覆盖 512 组随机有效数、相消、对齐丢位、倒数、次正规中点及溢出判定。
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。
@@ -63,7 +63,7 @@ NaN 检查分类，无穷大检查符号。目标结果为零时，实际结果�
 
 ## 解析误差界
 
-运行 `python -m accuracy.bounds`。它使用 MPFR 定向舍入检查 FMA 路径的 1,024 个对数分段、512 个指数分段和 1,025 个反正切表项，另查通用路径的 256 个对数分段和 32 个指数分段、512 组角度常数、反三角分段系数及多字常量，再用精确有理数复核误差预算。不等式不成立时检查会失败。公式和适用条件见 [FMA 端点判定](fused-rounding.md)及[多字浮点与自适应舍入](multiword-rounding.md)。
+运行 `python -m accuracy.bounds`。它使用 MPFR 定向舍入检查 FMA 路径的 1,024 个对数分段、512 个指数分段和 1,025 个反正切表项，检查双精度标量三种对数底数和 1,024 格指数表，另查通用路径的 256 个对数分段和 32 个指数分段、512 组角度常数、反三角分段系数及多字常量，再用精确有理数复核误差预算。不等式不成立时检查会失败。公式和适用条件见 [FMA 端点判定](fused-rounding.md)及[多字浮点与自适应舍入](multiword-rounding.md)。
 
 ## 舍入中点专项检查
 
@@ -112,6 +112,10 @@ python -m benchmarks.interleave path/to/previous/radix_compare path/to/current/r
 ```
 
 输出文件名中依次为从零开始的构建序号、测试模式和轮次。默认是 `full`，可用 `--mode` 选择 `entry`、`chain`、`near`、`large`、`midpoint`、`elementary` 或 `quick`。最后一种仅检查流程。比较前还应分别检查两个程序内部的标准库耗时。如果同一段基准的耗时也有很大差异，仅凭跨进程耗时无法判断实现变化带来的增益。
+
+### dev11 跨版本对照
+
+[整库实测](performance-dev11.md)给出三版同机数据。原生逐元素可依次传入 dev9、dev10 和 dev11 的 `radix_compare`。线性代数使用 [linalg_compare](../benchmarks/linalg_compare.py) 的 `--older`、`--baseline`、`--current` 分别加载这三版桥接库，`--older` 为可选参数。长内积还可通过 `--previous-python` 指向解包的 dev10 wheel。相同测量设置、不同种子的 JSON 可交给 [linalg_summary](../benchmarks/linalg_summary.py) 配对汇总。单独比较线程波动时用 [linalg_stability](../benchmarks/linalg_stability.py)，两版使用相同的迭代次数。
 
 ## 基准复现
 

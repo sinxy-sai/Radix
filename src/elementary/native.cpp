@@ -52,35 +52,36 @@ bool edge_acos(__m128d x, __m128d a, __m128d& result) noexcept {
 }
 }  // namespace
 
-double tiny_acos(double x) noexcept {
+template<bool Cos>
+double short_inverse(double x) noexcept {
     const double a = std::abs(x);
     if (!(a <= short_acos_limit)) {
-        __m128d result;
-        if (a < 1 && edge_acos(_mm_set1_pd(x), _mm_set1_pd(a), result))
-            return _mm_cvtsd_f64(result);
-        return inverse<Ops, true>(x);
+        if constexpr (Cos) {
+            __m128d result;
+            if (a < 1 && edge_acos(_mm_set1_pd(x), _mm_set1_pd(a), result))
+                return _mm_cvtsd_f64(result);
+        }
+        return inverse<Ops, Cos>(x);
     }
-    if (a < 0x1p-55) return half_pi;
+    if (a < (Cos ? 0x1p-55 : 0x1p-27)) return Cos ? half_pi : x;
     const auto i = cell_index(std::bit_cast<std::uint64_t>(1. - a));
     const auto& cell = backend::tables::asin_cells[i];
-    const auto& base = backend::tables::acos_values[2 * i + (std::bit_cast<std::uint64_t>(x) >> 63)];
+    const auto& base = Cos ? backend::tables::acos_values[2 * i + (std::bit_cast<std::uint64_t>(x) >> 63)]
+                           : cell.value;
     const double t = a - cell.center;
     const auto p = math::add_product<Ops>(base.hi, cell.slope.hi, t);
     const double low = Ops::madd(cell.slope.lo, t, base.lo);
     const double z = t * t;
-    // Form four linear terms, then combine even and odd pairs as in polynomial<Ops>.
-    const auto a0 = _mm256_loadu_pd(cell.tail);
-    const auto a1 = _mm256_loadu_pd(cell.tail + 4);
-    const auto terms = _mm256_fmadd_pd(_mm256_set1_pd(t), _mm256_unpackhi_pd(a0, a1),
-                                       _mm256_unpacklo_pd(a0, a1));
-    const auto halves = _mm_fmadd_pd(_mm_set1_pd(z), _mm256_extractf128_pd(terms, 1),
-                                     _mm256_castpd256_pd128(terms));
-    const double tail = Ops::madd(z * z, _mm_cvtsd_f64(_mm_unpackhi_pd(halves, halves)),
-                                  _mm_cvtsd_f64(halves));
+    const double tail = Ops::polynomial8(t, z, cell.tail);
     const double rest = Ops::madd(z, tail, low + p.lo);
     const double lower = p.hi + (rest - short_acos_guard);
     const double upper = p.hi + (rest + short_acos_guard);
-    return lower == upper ? std::abs(lower) : inverse<Ops, true>(x);
+    if (lower == upper) return Cos ? std::abs(lower) : copy_sign(lower, x);
+    return inverse<Ops, Cos>(x);
+}
+
+double tiny_acos(double x) noexcept {
+    return short_inverse<true>(x);
 }
 
 // Evaluate the two independent cell polynomials in the same registers.
@@ -140,6 +141,13 @@ double native_log10(double x) noexcept { return logarithm<backend::Op::log10, Op
 
 // First calls through the table and subsequent direct calls use the
 // same three entry points, even in a build without hardware FMA.
-constinit const Functions native = kernels<Ops>(native_exp, native_log, native_log10);
+constinit const Functions native = [] {
+    auto table = kernels<Ops>(native_exp, native_log, native_log10);
+#ifdef RADIX_HAS_FMA
+    table.asin = short_inverse<false>;
+    table.acos = short_inverse<true>;
+#endif
+    return table;
+}();
 
 }  // namespace radix::elementary::detail

@@ -91,6 +91,12 @@ RADIX_KERNEL_INLINE double exponential(double x) noexcept {
         return retry_exp<Ops>(bits);
     } else if constexpr (Ops::fused) {
         constexpr bool two = Kernel == backend::Op::exp2, minus = Kernel == backend::Op::expm1;
+        if constexpr (two) {
+            if (std::abs(x) <= 1021.) {
+                const auto bounds = scalar_exp2<Ops>(x);
+                if (same_rounding(bounds)) return bounds.lower;
+            }
+        }
         if constexpr (minus) {
             if (std::abs(x) <= grid::direct_limit) {
                 if (std::abs(x) < 0x1p-55) return x;
