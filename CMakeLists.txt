@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev7")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev8")
 
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
 option(RADIX_BUILD_BENCHMARKS "Build the native benchmark executable" OFF)
@@ -64,6 +64,7 @@ endif()
 radix_register_kernels(linalg)
 radix_register_fma(linalg src/linalg/kernels/avx2_fma.cpp src/linalg/kernels/gemm.cpp src/linalg/kernels/gemv.cpp)
 radix_register_avx512(linalg src/linalg/kernels/gemm512.cpp)
+radix_register_vnni(linalg src/linalg/kernels/fixed512.cpp)
 
 add_library(radix INTERFACE)
 add_library(radix::radix ALIAS radix)

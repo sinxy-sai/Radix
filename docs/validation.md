@@ -14,7 +14,7 @@
 | 专项 | `python -m accuracy.verify focus` | 指数、对数和幂，含解析预算、分段边界、129 个固定输入和 256 个筛选难例 |
 | 三角专项 | `python -m accuracy.verify focus --group trig` | 三角和反三角，含归约、端点、57 个固定输入和 224 个筛选难例 |
 | 线性代数专项 | `python -m accuracy.verify focus --group linalg` | C++ 与 Python 接口、每种精度 256 组随机向量、跨线程舍入中点和多种分块边界矩阵 |
-| 完整 | `python -m accuracy.verify full` | 全部自测、15,468 个线性代数输出、独立安装和链接、禁用 SIMD 的接口测试、两类固定边界与 1,920 个筛选难例、常规及完整压力组、关闭 FMA 的边界及另一种子的 376,832 个压力结果 |
+| 完整 | `python -m accuracy.verify full` | 全部自测、15,564 个线性代数输出、独立安装和链接、禁用 SIMD 的接口测试、两类固定边界与 1,920 个筛选难例、常规及完整压力组、关闭 FMA 的边界及另一种子的 376,832 个压力结果 |
 
 各级可独立运行。初等函数专项每个函数从 8,192 个候选中取 32 个，完整验证从 131,072 个候选中取 128 个。完整验证会检查标量和数组对参考值的偏差数，在固定的常规和压力样本上要求零偏差。原生比较程序与 Python 包的版本必须相同。通用精度阈值仍见下表。输出按级别放在 `build/reports` 中，重复运行覆盖同名报告。用 `--build` 和 `--out` 指定构建目录和报告根目录。常规 CI 另保留验证工具自测、缩小的无 FMA 压力检查和基准冒烟测试，可在 GitHub Actions 手动选择完整验证。
 
@@ -37,7 +37,7 @@ python accuracy/check.py --stress --seed 728 --samples 32000 --json build/report
 ```
 
 - [C++ 测试](../tests/cpp) 独立链接 Core、基础算术、初等函数和线性代数。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
-- [并行与向量测试](../tests/cpp/test_linalg_backend.cpp)分别在 1 线程、4 线程、禁用 AVX-512 和禁用 SIMD 的进程中执行，检查跨段相消、极小乘积、行填充、末块重算、配对内积、跨阶段同步和并发调用。线性代数专项和完整验证均启用 `--backend`，其中 216 个双精度矩阵样本专门检查配对、局部网格拒绝、逐行逐列缩放、非对称位数和长内维残差合并。单独复测可用 `python -m accuracy.linalg --backend --samples 1024`。性能见 [dev7 的 GEMM 实测](gemm-dev7.md)、[dev5 的 Python 调用对比](gemm-dev5.md)和 [dev4 的矩阵向量乘法与二范数实测](dense-performance.md)。
+- [并行与向量测试](../tests/cpp/test_linalg_backend.cpp)分别在 1 线程、4 线程、禁用 AVX-512 和禁用 SIMD 的进程中执行，检查跨段相消、极小乘积、行填充、末块重算、配对内积、跨阶段同步和并发调用。线性代数专项和完整验证均启用 `--backend`，其中 312 个双精度矩阵样本专门检查配对、局部网格拒绝、逐行逐列缩放、非对称位数、带符号整数点积边界和长内维残差合并。单独复测可用 `python -m accuracy.linalg --backend --samples 1024`。性能见 [dev8 的 GEMM 实测](gemm-dev8.md)、[dev5 的 Python 调用对比](gemm-dev5.md)和 [dev4 的矩阵向量乘法与二范数实测](dense-performance.md)。
 - [线性代数参考检查](../accuracy/linalg.py) 用 4,608 位 MPFR 累加随机宽指数、相消及矩阵样本，求和和各类内积要求 0 ULP，二范数允许 1 ULP。精确零按正零处理，非零负数下溢时检查符号。原生和 Python 基准分别测量 4,096 元素向量与 64 阶方阵，矩阵基准的 `n` 表示阶数。
 - [自适应舍入测试](../tests/cpp/test_adaptive.cpp) 直接调用多字浮点区间和整数区间，强制覆盖多轮加精，检查 `atan2` 极小比值、幂的精确中点、指数的上下溢和对数的相消。另用 [BigInt 独立核对多字浮点运算](../tests/cpp/test_multiword.cpp)，覆盖 512 组随机有效数、相消、对齐丢位、倒数、次正规中点及溢出判定。
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。

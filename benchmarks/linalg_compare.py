@@ -128,7 +128,7 @@ def compare(args):
     targets, info = configure_blas(args)
     numpy_ops = dict(sum=np.sum, dot=np.dot, norm=np.linalg.norm, matvec=np.matmul, matmul=np.matmul)
     report = dict(radix=radix.__version__, numpy=np.__version__, backend=radix.core.backend,
-                  baseline="dev6", candidate="dev7", gemm=radix.linalg.gemm_backend(),
+                  baseline="dev7", candidate="dev8", gemm=radix.linalg.gemm_backend(),
                   fma=radix.core.fma_enabled, platform=platform.platform(), threads=args.threads,
                   seed=args.seed, repeats=args.repeats, batch_ms=args.batch_ms, blas=info,
                   inputs=args.distribution, results=[])
@@ -168,8 +168,8 @@ def compare(args):
         for op, n in sizes:
             a, b, out = inputs(np, op, n, dtype, args.seed, args.distribution)
             data = (a,) if op in ("sum", "norm") else (a, b)
-            runners = dict(dev6=native_time(previous, op, n, a, b, out),
-                           dev7=native_time(current, op, n, a, b, out),
+            runners = dict(dev7=native_time(previous, op, n, a, b, out),
+                           dev8=native_time(current, op, n, a, b, out),
                            python=python_time(getattr(radix.linalg, op), data),
                            numpy=python_time(numpy_ops[op], data))
             if op in BLAS:

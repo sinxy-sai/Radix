@@ -5,7 +5,10 @@
 namespace radix::linalg::detail::simd {
 
 void single512(const Block& p) noexcept { panel_kernel<false>(p); }
-void double512(const Block& p) noexcept { panel_kernel<true>(p); }
+void double512(const Block& p) noexcept {
+    if (p.first && p.depth % 2 == 0) panel_kernel<true, true>(p);
+    else panel_kernel<true>(p);
+}
 void paired512(const Block& p) noexcept { paired_kernel(p); }
 
 template<Real T>

@@ -8,14 +8,14 @@ namespace {
 
 // One row, two vectors. For binary64 the large common bias keeps both
 // successive high parts in the same binade. Their subtraction is exact.
-template<bool Compensate, bool Paired = false>
+template<bool Compensate, bool Paired = false, bool Initial = false>
 struct Row {
     V h0, h1, l0, l1;
 
     RADIX_KERNEL_INLINE void begin(const Block& p, std::size_t offset) noexcept {
         if constexpr (Compensate) {
-            h0 = p.first ? splat(p.bias) : read(p.high + offset);
-            h1 = p.first ? splat(p.bias) : read(p.high + offset + lanes);
+            h0 = (Initial || p.first) ? splat(p.bias) : read(p.high + offset);
+            h1 = (Initial || p.first) ? splat(p.bias) : read(p.high + offset + lanes);
             // Start an independent low sum for each ordinary depth block.
             // Paired panels carry their shared correction across blocks.
             l0 = Paired ? read(p.low + offset) : splat(0.);
@@ -38,13 +38,13 @@ struct Row {
     // Winograd's two cross differences are exact on the checked common grid.
     // Keep the temporaries local to each vector to fit the AVX2 register file.
     RADIX_KERNEL_INLINE void pair(V a0, V a1, V b00, V b01, V b10, V b11) noexcept {
-        const auto update = [](V& h, V& l, V x, V y) {
-            const V v = madd(x, y, h);
-            l = plus(l, madd(x, y, minus(h, v)));
-            h = v;
-        };
-        update(h0, l0, minus(a0, b10), minus(b00, a1));
-        update(h1, l1, minus(a0, b11), minus(b01, a1));
+        const auto x0 = minus(a0, b10), y0 = minus(b00, a1);
+        const auto x1 = minus(a0, b11), y1 = minus(b01, a1);
+        const auto t0 = madd(x0, y0, h0), t1 = madd(x1, y1, h1);
+        l0 = plus(l0, madd(x0, y0, minus(h0, t0)));
+        l1 = plus(l1, madd(x1, y1, minus(h1, t1)));
+        h0 = t0;
+        h1 = t1;
     }
 
     RADIX_KERNEL_INLINE void end(const Block& p, std::size_t offset) const noexcept {
@@ -58,7 +58,7 @@ struct Row {
         write(p.high + offset, h0);
         write(p.high + offset + lanes, h1);
         if constexpr (Compensate) {
-            if constexpr (!Paired) {
+            if constexpr (!Paired && !Initial) {
                 if (!p.first) {
                     write(p.low + offset, plus(read(p.low + offset), l0));
                     write(p.low + offset + lanes, plus(read(p.low + offset + lanes), l1));
@@ -84,15 +84,23 @@ void paired_kernel(const Block& p) noexcept {
             if constexpr (rows == 2) r1.begin(p, offset + nc);
             const double* a = p.a + i * p.stride;
             const auto stride = p.stride;
-            std::size_t k = 0;
-            for (; k + 1 < p.depth; k += 2) {
+            const auto pair = [&](std::size_t k) {
                 const double* b = p.b + k * panel_cols + j;
                 const V b00 = read(b), b01 = read(b + lanes);
                 const V b10 = read(b + panel_cols), b11 = read(b + panel_cols + lanes);
                 r0.pair(splat(a[k]), splat(a[k + 1]), b00, b01, b10, b11);
                 if constexpr (rows == 2)
                     r1.pair(splat(a[stride + k]), splat(a[stride + k + 1]), b00, b01, b10, b11);
+            };
+            // Two pairs per iteration fit the wider register file.
+            std::size_t k = 0;
+            if constexpr (lanes == 8) {
+                for (; k + 3 < p.depth; k += 4) {
+                    pair(k);
+                    pair(k + 2);
+                }
             }
+            for (; k + 1 < p.depth; k += 2) pair(k);
             if (k < p.depth) {
                 const double* b = p.b + k * panel_cols + j;
                 r0.step(splat(a[k]), read(b), read(b + lanes));
@@ -104,14 +112,18 @@ void paired_kernel(const Block& p) noexcept {
     }
 }
 
-template<bool Compensate>
+// The first even binary64 block needs neither a previous low part
+// nor a scalar tail. Specialize it so both steps stay in registers.
+template<bool Compensate, bool InitialPairs = false>
 void panel_kernel(const Block& p) noexcept {
+    static_assert(!InitialPairs || (Compensate && lanes == 8));
+    using Acc = Row<Compensate, false, InitialPairs>;
     constexpr int rows = Compensate ? lanes / 2 : lanes;
     for (std::size_t j = 0; j < panel_cols; j += 2 * lanes) {
         for (std::size_t i = 0; i < p.rows; i += rows) {
             const auto offset = i * nc + j;
-            Row<Compensate> r0, r1;
-            [[maybe_unused]] Row<Compensate> r2, r3, r4, r5, r6, r7;
+            Acc r0, r1;
+            [[maybe_unused]] Acc r2, r3, r4, r5, r6, r7;
             r0.begin(p, offset);
             r1.begin(p, offset + nc);
             if constexpr (rows >= 4) {
@@ -129,7 +141,7 @@ void panel_kernel(const Block& p) noexcept {
             const auto stride = p.stride;
             // An equality exit keeps MSVC from unrolling the AVX2 loop
             // beyond its register budget and spilling the accumulators.
-            for (std::size_t k = 0; k != p.depth; ++k) {
+            const auto step = [&](std::size_t k) {
                 const V b0 = read(b + k * panel_cols), b1 = read(b + k * panel_cols + lanes);
                 r0.step(splat(a[k]), b0, b1);
                 r1.step(splat(a[k + stride]), b0, b1);
@@ -143,6 +155,11 @@ void panel_kernel(const Block& p) noexcept {
                     r6.step(splat(a[k + 6 * stride]), b0, b1);
                     r7.step(splat(a[k + 7 * stride]), b0, b1);
                 }
+            };
+            constexpr auto advance = InitialPairs ? 2u : 1u;
+            for (std::size_t k = 0; k != p.depth; k += advance) {
+                step(k);
+                if constexpr (InitialPairs) step(k + 1);
             }
             r0.end(p, offset);
             r1.end(p, offset + nc);

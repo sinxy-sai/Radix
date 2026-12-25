@@ -106,7 +106,8 @@ def verify(samples, seed, backend=False):
                 # boundary cells to keep the MPFR work linear in depth.
                 for k, kind in [(128, "signed"), (513, "positive"), (1025, "signed"),
                                 (1025, "reject"), (8192, "signed"), (513, "scaled"),
-                                (1024, "asymmetric"), (2049, "mixed"), (4097, "normal")]:
+                                (1024, "asymmetric"), (2049, "mixed"), (4097, "normal"),
+                                (129, "fixed"), (512, "fixed"), (1025, "fixed"), (1024, "normal")]:
                     a = rng.uniform(0 if kind == "positive" else -1, 1, (99, k))
                     b = rng.uniform(0 if kind == "positive" else -1, 1, (k, 113))
                     if kind == "reject":
@@ -120,6 +121,15 @@ def verify(samples, seed, backend=False):
                             b[-1, 16] = -2.**-62
                         a = np.ldexp(a, rng.integers(-449, 451, (99, 1)))
                         b = np.ldexp(b, rng.integers(-449, 451, (1, 113)))
+                    elif kind == "fixed":
+                        # Maximal signed coefficients force short integer
+                        # blocks and repeated merges across an odd tail.
+                        x = rng.integers(-32767, 32768, a.shape)
+                        y = rng.integers(-4095, 4096, b.shape)
+                        x[0] = 32767
+                        y[:, 0], y[:, -1] = 4095, -4095
+                        a = np.ldexp(x.astype(float), rng.integers(-449, 451, (99, 1)) - 15)
+                        b = np.ldexp(y.astype(float), rng.integers(-449, 451, (1, 113)) - 12)
                     elif kind == "asymmetric":
                         a = np.ldexp(np.rint(a * 2.**10), 190)
                         b = np.ldexp(np.rint(b * 2.**29), -229)

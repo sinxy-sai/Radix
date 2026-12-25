@@ -3,6 +3,7 @@
 #include "guard.hpp"
 #include "pairs.hpp"
 #include "panel.hpp"
+#include "fixed.hpp"
 #include "../parallel.hpp"
 #include "backend/dispatch.hpp"
 
@@ -266,18 +267,21 @@ void compute_tile(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
                   std::size_t row, std::size_t col, std::size_t rows, std::size_t cols,
                   const double* left, const double* right, std::size_t stride, Kernel kernel,
                   Guard guard, bool exact_grid, const PairFactors* factors,
-                  std::size_t factor_row, std::size_t factor_col, const double* scales) {
+                  std::size_t factor_row, std::size_t factor_col, const double* scales, std::size_t fixed_depth) {
     alignas(64) double high[mc * nc], low[mc * nc];
     const auto k = a.cols();
-    constexpr auto depth = std::same_as<T, float> ? single_depth : kc;
+    const auto depth = fixed_depth ? fixed_depth : (std::same_as<T, float> ? single_depth : kc);
+    const auto limit = fixed_depth ? round_up(k, 2) : k;
     static_assert(kc % 2 == 0);
     if constexpr (std::same_as<T, double>) {
         if (factors) factors->seed(high, low, factor_row, factor_col, rows, cols);
     }
-    for (std::size_t start = 0; start < k; start += depth) {
-        const auto n = std::min(depth, k - start);
+    for (std::size_t start = 0; start < limit; start += depth) {
+        const auto n = std::min(depth, limit - start);
+        // Four signed 16-bit coefficients occupy one double in the workspace.
+        const auto offset = fixed_depth ? start / 4 : start;
         for (std::size_t j = 0; j < cols; j += panel_cols) {
-            kernel({left + start, right + j * k + start * panel_cols, high + j, low + j,
+            kernel({left + offset, right + j * k + offset * panel_cols, high + j, low + j,
                     stride, rows, n, guard.bias, start == 0 && !factors});
         }
     }
@@ -321,6 +325,16 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
     const bool eligible = std::same_as<T, double> && PairFactors::eligible(m, n, k);
     const auto pairs = eligible ? PairFactors::make(scratch.factors.data(), padded_m + padded_n, k)
                                 : PairFactors{};
+    const auto budget = 53 - static_cast<int>(std::bit_width(k - 1));
+    const auto correct = [&](std::size_t index) noexcept {
+        if (index < row_blocks) {
+            const auto start = 8 * index;
+            for (std::size_t i = start; i < start + 8; ++i) pairs.row(i, left + i * stride, k);
+        } else {
+            const auto start = (index - row_blocks) * panel_cols;
+            pairs.panel(padded_m + start, right + start * k, k);
+        }
+    };
     const auto pack = [&](std::size_t index) noexcept {
         Peak peak;
         const bool lhs = index < row_blocks;
@@ -331,7 +345,7 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
                 auto* dst = data + i * stride;
                 if (start + i < m) peak.copy(dst, a.row(first_row + start + i).data(), k);
                 else std::fill_n(dst, k, 0.);
-                if (eligible) std::fill(dst + k, dst + round_up(k, 4), 0.);
+                if (eligible) std::fill(dst + k, dst + round_up(k, 8), 0.);
             }
         } else {
             const auto width = std::min(panel_cols, n - start);
@@ -347,12 +361,10 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
             if (!panel::prepare(data, pairs.scales + offset, k, lhs ? stride : 0,
                                 range.lo, range.hi, range.grid)) {
                 range.hi = std::numeric_limits<double>::infinity();
-            } else if (range.grid.mask) {
-                if (lhs) {
-                    for (std::size_t i = 0; i < 8; ++i) pairs.row(start + i, data + i * stride, k);
-                } else {
-                    pairs.panel(offset, data, k);
-                }
+            } else if (range.grid.mask && 2 * range.grid.bits > budget) {
+                // Coarse panels can skip the corrections if every product
+                // is exact. Keep the common high-precision case in this job.
+                correct(index);
             }
         }
         peaks[index] = range;
@@ -361,12 +373,13 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
     Mode mode = Mode::fallback;
     Guard guard{};
     const auto regular = choose_kernel<T>();
-    const auto direct = choose_kernel<float>();
+    auto direct = choose_kernel<float>();
+    FixedGrid fixed{};
     Kernel paired = paired_kernel;
 #ifdef RADIX_HAS_AVX512
     if (backend::avx512_enabled()) paired = paired512;
 #endif
-    const auto budget = 53 - static_cast<int>(std::bit_width(k - 1));
+
     bool exact_grid = false;
     bool all_pairs = false;
     const double* scales = nullptr;
@@ -383,9 +396,23 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
         if (eligible) {
             // The measured grid widths need not split the bit budget evenly.
             exact_grid = x.grid.bits + y.grid.bits <= budget;
+            if (!exact_grid) {
+                // A mixed grid can need corrections from either operand.
+                for (std::size_t i = 0; i < peaks.size(); ++i)
+                    if (2 * peaks[i].grid.bits <= budget) correct(i);
+            }
             all_pairs = (x.grid.mask & y.grid.mask) != 0;
             if (x.grid.scaled || y.grid.scaled) scales = pairs.scales;
             guard = Guard::normalized(k, false, x.grid.headroom + y.grid.headroom);
+#ifdef RADIX_HAS_VNNI
+            // At least sixteen terms per signed 32-bit accumulation.
+            if (exact_grid && x.grid.bits <= 15 && y.grid.bits <= 15 &&
+                x.grid.bits + y.grid.bits <= 27 && backend::vnni_enabled()) {
+                fixed = FixedGrid::make(x.grid.bits, y.grid.bits);
+                direct = fixed512;
+                scales = pairs.scales;
+            }
+#endif
         } else {
             exact_grid = k >= 32 && on_grid(left, m, k, stride, lhs, budget / 2) &&
                          on_grid(right, 1, padded_n * k, 0, rhs, budget - budget / 2);
@@ -428,7 +455,7 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
                          left + r * stride, right + c * k, stride,
                          exact ? direct : (use_pair ? paired : regular),
                          use_pair ? pairs.guard : guard, exact,
-                         use_pair ? &pairs : nullptr, r, padded_m + c, scales);
+                         use_pair ? &pairs : nullptr, r, padded_m + c, scales, fixed.depth);
         };
         if (!eligible || exact_grid || all_pairs) {
             run(row, col, rows, cols, exact_grid, all_pairs);
@@ -460,24 +487,48 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
             }
         }
     };
+    // Conversion writes only into this task's input panel. It can
+    // start once the global grid has been proved and must finish before
+    // any output block reads the new representation.
+    const auto convert = [&](std::size_t t) noexcept {
+        if (t < row_blocks) {
+            fixed.rows(left + 8 * t * stride, stride, k, pairs.scales + 8 * t);
+        } else {
+            const auto j = (t - row_blocks) * panel_cols;
+            fixed.columns(right + j * k, k, pairs.scales + padded_m + j);
+        }
+    };
     if (participants > 1 && (m + n) * k >= 65536) {
-        // Classification and correction are local to packing. Only one
-        // barrier is needed, even if different output tiles use different kernels.
-        Phase packed{peaks.size()};
+        Phase packed{peaks.size()}, converted{peaks.size()};
+        std::atomic<std::size_t> next_panel{};
         parallel_for(peaks.size() + tasks, participants, [&](std::size_t t) {
             if (t < peaks.size()) {
                 // Start the strided, wider right panels first. Leave
                 // shorter contiguous row jobs to drain the packing queue.
-                pack(eligible ? (t < panels ? row_blocks + t : t - panels) : t);
+                pack(t < panels ? row_blocks + t : t - panels);
                 packed.complete(prepare);
-            } else {
-                packed.wait();
-                if (mode == Mode::product) compute(t - peaks.size());
+                return;
             }
+            packed.wait();
+            if (mode != Mode::product) return;
+            // Keep the same workers for the optional conversion. A single
+            // worker can finish the queue if the OS delays all the others.
+            if (fixed.depth && !converted.ready.load(std::memory_order_acquire)) {
+                for (;;) {
+                    const auto index = next_panel.fetch_add(1, std::memory_order_relaxed);
+                    if (index >= peaks.size()) break;
+                    convert(index);
+                    converted.complete([] {});
+                }
+                converted.wait();
+            }
+            compute(t - peaks.size());
         });
     } else {
         for (std::size_t i = 0; i < peaks.size(); ++i) pack(i);
         prepare();
+        if (fixed.depth)
+            for (std::size_t i = 0; i < peaks.size(); ++i) convert(i);
         if (mode == Mode::product) parallel_for(tasks, participants, compute);
     }
     if (mode == Mode::zero) {

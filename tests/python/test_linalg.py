@@ -459,3 +459,48 @@ def test_scaled_panel_replay_and_reuse():
         assert np.signbit(c[9, 34]) == (tiny < 0)
         assert c[-1, -1] == 2.**-10
         assert c[8, 34] == 2.**289
+
+
+@pytest.mark.parametrize("k,p,q", [
+    (128, 15, 12), (129, 12, 15), (255, 12, 12), (256, 8, 9),
+    (257, 15, 11), (513, 11, 13), (1025, 14, 13),
+    (257, 16, 10), (513, 14, 14),
+])
+def test_fixed_panel_limits(k, p, q):
+    # Include worst-case signed partial sums, odd depth and both sides
+    # of the signed 16-bit and 32-bit eligibility limits.
+    rng = np.random.default_rng(37 + k)
+    m, n = 101, 113
+    x = rng.integers(1 - 2**p, 2**p, (m, k))
+    y = rng.integers(1 - 2**q, 2**q, (k, n))
+    x[0], x[1], x[-1] = 2**p - 1, 1 - 2**p, 0
+    y[:, 0], y[:, -1] = 2**q - 1, 1 - 2**q
+    x[-1, -1] = 1
+    u = rng.integers(-449, 451, (m, 1))
+    v = rng.integers(-449, 451, (1, n))
+    u[:2, 0], v[0, [0, -1]] = [-449, 450], [-449, 450]
+    a = np.ldexp(x.astype(float), u - p)
+    b = np.ldexp(y.astype(float), v - q)
+    # k * 2**(p+q) fits in int64 and converts exactly to binary64.
+    expected = np.ldexp((x @ y).astype(float), u + v - p - q)
+    np.testing.assert_array_equal(la.matmul(a, b), expected)
+    # A single non-grid value must leave the uncompressed inputs intact.
+    a[9, -1] = np.ldexp(1., int(u[9, 0]) - 60)
+    out = la.matmul(a, b)
+    np.testing.assert_array_equal(out[10:], expected[10:])
+    assert out[9, 16] == la.dot(a[9], b[:, 16])
+
+
+@pytest.mark.parametrize("k", [255, 256, 257, 511, 512, 513])
+def test_float_depth_boundary_rounding(k):
+    a = np.zeros((33, k), dtype=np.float32)
+    b = np.ones((k, 67), dtype=np.float32)
+    # Opposite signs spanning depth boundaries, with a half-ULP tie and
+    # one tiny non-grid term that must survive a scalar replay.
+    a[:, 0], a[:, 1], a[:, -1] = 1, 2.**-24, np.finfo(np.float32).smallest_subnormal
+    b[-1, ::2] = -1
+    a[-1, 2], a[-1, 1] = -1, 0
+    c = la.matmul(a, b)
+    np.testing.assert_array_equal(c[:-1, ::2], 1.)
+    np.testing.assert_array_equal(c[:-1, 1::2], np.nextafter(np.float32(1), np.float32(2)))
+    np.testing.assert_array_equal(c[-1], b[-1] * np.finfo(np.float32).smallest_subnormal)

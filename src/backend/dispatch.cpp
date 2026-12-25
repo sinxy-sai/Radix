@@ -61,6 +61,24 @@ bool avx512_enabled() noexcept {
 #endif
 }
 
+bool vnni_enabled() noexcept {
+#if defined(RADIX_HAS_VNNI)
+    static const bool enabled = []() -> bool {
+        if (!avx512_enabled()) return false;
+#if defined(_MSC_VER)
+        int regs[4];
+        __cpuidex(regs, 7, 0);
+        return (regs[2] & (1 << 11)) != 0;
+#else
+        return __builtin_cpu_supports("avx512vnni") != 0;
+#endif
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+}
+
 const char* name() noexcept { return avx2_enabled() ? "avx2" : "scalar"; }
 
 bool fma_enabled() noexcept {

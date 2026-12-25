@@ -50,6 +50,32 @@ function(radix_register_avx512 module source)
     endif()
 endfunction()
 
+# VNNI has its own feature bit. Keep these instructions out of the
+# regular AVX-512 kernels, which also run on earlier processors.
+function(radix_register_vnni module source)
+    if(NOT RADIX_ENABLE_AVX512 OR NOT radix_fma_flags OR NOT RADIX_HAS_AVX512_FLAG)
+        return()
+    endif()
+    if(MSVC)
+        set(flags "/arch:AVX512")
+    else()
+        set(flags "-mavx512f" "-mavx512vnni" ${radix_fma_flags})
+    endif()
+    include(CheckCXXSourceCompiles)
+    list(JOIN flags " " CMAKE_REQUIRED_FLAGS)
+    check_cxx_source_compiles("#include <immintrin.h>
+        int main() {
+            auto a = _mm512_set1_epi32(1);
+            return _mm512_cvtsi512_si32(_mm512_dpwssd_epi32(a, a, a));
+        }" RADIX_HAS_VNNI_INTRINSIC)
+    if(RADIX_HAS_VNNI_INTRINSIC)
+        target_compile_definitions(radix_${module} PRIVATE RADIX_HAS_VNNI)
+        target_compile_definitions(radix_core PRIVATE RADIX_HAS_VNNI)
+        target_sources(radix_${module} PRIVATE "${source}")
+        set_source_files_properties("${source}" PROPERTIES COMPILE_OPTIONS "${flags}")
+    endif()
+endfunction()
+
 # CPU detection always runs on the baseline ISA. Only the module's kernel
 # translation units may contain instructions that require the feature check.
 function(radix_register_kernels module)
