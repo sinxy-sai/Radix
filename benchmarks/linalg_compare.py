@@ -84,7 +84,7 @@ def inputs(np, op, n, dtype, seed, distribution="uniform"):
     rng = np.random.default_rng(seed + n + OPS.index(op))
 
     def generate(shape):
-        if distribution == "normal":
+        if distribution in ("normal", "varying-normal"):
             return rng.standard_normal(shape).astype(dtype)
         if distribution == "positive":
             return rng.random(shape).astype(dtype)
@@ -93,6 +93,22 @@ def inputs(np, op, n, dtype, seed, distribution="uniform"):
     matrix = op in ("matvec", "matmul")
     a = generate((n, n) if matrix else n)
     b = generate((n, n) if op == "matmul" else n)
+    if distribution == "scaled":
+        a *= 2.**11
+        b *= 2.**-11
+    elif distribution in ("varying", "varying-normal"):
+        a = np.ldexp(a, rng.integers(-8, 9, (n, 1)))
+        b = np.ldexp(b, rng.integers(-8, 9, (1, n)))
+    elif distribution == "outlier":
+        a[-1, -1] = 2.**-60
+    elif distribution == "asymmetric":
+        for x, p in ((a, 10), (b, 29)):
+            np.rint(x * (2.**p), out=x)
+            x *= 2.**-p
+    elif distribution == "grid":
+        for x in (a, b):
+            np.rint(x * 4096, out=x)
+            x *= 2.**-12
     shape = (n, n) if op == "matmul" else (n,) if matrix else ()
     return a, b, np.empty(shape, dtype)
 
@@ -112,7 +128,7 @@ def compare(args):
     targets, info = configure_blas(args)
     numpy_ops = dict(sum=np.sum, dot=np.dot, norm=np.linalg.norm, matvec=np.matmul, matmul=np.matmul)
     report = dict(radix=radix.__version__, numpy=np.__version__, backend=radix.core.backend,
-                  baseline="dev5", candidate="dev6", gemm=radix.linalg.gemm_backend(),
+                  baseline="dev6", candidate="dev7", gemm=radix.linalg.gemm_backend(),
                   fma=radix.core.fma_enabled, platform=platform.platform(), threads=args.threads,
                   seed=args.seed, repeats=args.repeats, batch_ms=args.batch_ms, blas=info,
                   inputs=args.distribution, results=[])
@@ -151,14 +167,9 @@ def compare(args):
             continue
         for op, n in sizes:
             a, b, out = inputs(np, op, n, dtype, args.seed, args.distribution)
-            if args.distribution == "grid":
-                # Exact multiples of 2^-12. Kept separate from uniform timings.
-                for x in (a, b):
-                    np.rint(x * 4096, out=x)
-                    x *= 2.**-12
             data = (a,) if op in ("sum", "norm") else (a, b)
-            runners = dict(dev5=native_time(previous, op, n, a, b, out),
-                           dev6=native_time(current, op, n, a, b, out),
+            runners = dict(dev6=native_time(previous, op, n, a, b, out),
+                           dev7=native_time(current, op, n, a, b, out),
                            python=python_time(getattr(radix.linalg, op), data),
                            numpy=python_time(numpy_ops[op], data))
             if op in BLAS:
@@ -232,6 +243,16 @@ def main():
                               help="use standard normal --gemm inputs")
     distribution.add_argument("--positive", dest="distribution", action="store_const", const="positive",
                               help="use uniform [0, 1) --gemm inputs")
+    distribution.add_argument("--scaled", dest="distribution", action="store_const", const="scaled",
+                              help="scale the two --gemm inputs by reciprocal powers of two")
+    distribution.add_argument("--varying", dest="distribution", action="store_const", const="varying",
+                              help="vary --gemm row and column exponents independently from -8 to 8")
+    distribution.add_argument("--varying-normal", dest="distribution", action="store_const", const="varying-normal",
+                              help="vary standard normal --gemm row and column exponents independently from -8 to 8")
+    distribution.add_argument("--outlier", dest="distribution", action="store_const", const="outlier",
+                              help="perturb one entry in the last row of the left --gemm input")
+    distribution.add_argument("--asymmetric", dest="distribution", action="store_const", const="asymmetric",
+                              help="use multiples of 2^-10 and 2^-29 for the two --gemm inputs")
     args = parser.parse_args()
     if args.distribution != "uniform" and not args.gemm:
         parser.error("non-default input distributions require --gemm")

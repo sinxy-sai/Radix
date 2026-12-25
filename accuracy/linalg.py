@@ -105,11 +105,24 @@ def verify(samples, seed, backend=False):
                 # splits and rejection of a single off-grid value. Sample
                 # boundary cells to keep the MPFR work linear in depth.
                 for k, kind in [(128, "signed"), (513, "positive"), (1025, "signed"),
-                                (1025, "reject"), (8192, "signed")]:
+                                (1025, "reject"), (8192, "signed"), (513, "scaled"),
+                                (1024, "asymmetric"), (2049, "mixed"), (4097, "normal")]:
                     a = rng.uniform(0 if kind == "positive" else -1, 1, (99, k))
                     b = rng.uniform(0 if kind == "positive" else -1, 1, (k, 113))
                     if kind == "reject":
                         b[-2, -1] = 2.**-60
+                    elif kind == "normal":
+                        a = rng.standard_normal(a.shape)
+                        b = rng.standard_normal(b.shape)
+                    elif kind in ("scaled", "mixed"):
+                        if kind == "mixed":
+                            a[31, -2] = 2.**-60
+                            b[-1, 16] = -2.**-62
+                        a = np.ldexp(a, rng.integers(-449, 451, (99, 1)))
+                        b = np.ldexp(b, rng.integers(-449, 451, (1, 113)))
+                    elif kind == "asymmetric":
+                        a = np.ldexp(np.rint(a * 2.**10), 190)
+                        b = np.ldexp(np.rint(b * 2.**29), -229)
                     c = linalg.matmul(a, b)
                     cols = [0, 15, 16, 63, 64, 112]
                     columns = [vector(b[:, j]) for j in cols]

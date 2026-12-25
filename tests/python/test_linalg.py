@@ -401,3 +401,61 @@ def test_paired_gemm_full_precision_same_sign(sign):
             y = np.ldexp(b[:, j], 53).astype(np.int64)
             total = sum(int(u) * int(v) for u, v in zip(x, y, strict=True))
             assert c[i, j] == math.ldexp(float(total), -106)
+
+
+@pytest.mark.parametrize("k", [128, 513, 1024, 1025, 2049])
+def test_panel_scales_and_mixed_grids(k):
+    # Interleave 52-bit inputs with unrelated row and column exponents.
+    # One incompatible group on either side must not change its neighbors.
+    rng = np.random.default_rng(k + 5)
+    m, n = 101, 115
+    x = rng.integers(1 - 2**52, 2**52, size=(m, k))
+    y = rng.integers(1 - 2**52, 2**52, size=(k, n))
+    u = rng.integers(-449, 451, m)
+    v = rng.integers(-449, 451, n)
+    u[[0, -1]] = v[[0, -1]] = [-449, 450]
+    a = np.ldexp(x.astype(float), u[:, None] - 52)
+    b = np.ldexp(y.astype(float), v - 52)
+    for dirty in (False, True):
+        if dirty:
+            a[15, -1] = np.ldexp(1., int(u[15]) - 60)
+            b[-2, 33] = np.ldexp(-1., int(v[33]) - 61)
+        c = la.matmul(a, b)
+        for i in (0, 7, 8, 15, 16, 31, 32, 100):
+            for j in (0, 15, 16, 32, 33, 47, 48, 114):
+                if dirty and (i == 15 or j == 33):
+                    assert c[i, j] == la.dot(a[i], b[:, j])
+                else:
+                    total = sum(int(s) * int(t) for s, t in zip(x[i], y[:, j], strict=True))
+                    assert c[i, j] == math.ldexp(float(total), int(u[i] + v[j]) - 104)
+
+
+@pytest.mark.parametrize("bits", [(9, 34), (34, 9), (10, 34), (17, 26)])
+def test_asymmetric_exact_budget(bits):
+    rng = np.random.default_rng(173)
+    p, q = bits
+    x = rng.integers(1 - 2**p, 2**p, (99, 1024))
+    y = rng.integers(1 - 2**q, 2**q, (1024, 113))
+    x[0, :], y[:, 0] = 2**p - 1, 2**q - 1
+    # The (10,34) case exceeds the budget. Its first dot product
+    # loses low bits with plain FMA before the last term arrives.
+    x[0, -1] = 1
+    a = np.ldexp(x.astype(float), 32 - p)
+    b = np.ldexp(y.astype(float), -32 - q)
+    expected = np.ldexp((x @ y).astype(float), -p - q)
+    np.testing.assert_array_equal(la.matmul(a, b), expected)
+
+
+def test_scaled_panel_replay_and_reuse():
+    a = np.zeros((99, 257))
+    b = np.zeros((257, 131))
+    a[:, 0], a[:, 1] = 2.**300, -2.**300
+    b[0], b[1] = 2.**-300, 2.**-300
+    a[:, -1], b[-1] = 2.**290, 2.**-300
+    for tiny in (-math.ulp(0.), 2.**290):
+        a[9, -1], b[-1, 34] = tiny, 0.5
+        c = la.matmul(a, b)
+        assert c[9, 34] == tiny * 0.5
+        assert np.signbit(c[9, 34]) == (tiny < 0)
+        assert c[-1, -1] == 2.**-10
+        assert c[8, 34] == 2.**289

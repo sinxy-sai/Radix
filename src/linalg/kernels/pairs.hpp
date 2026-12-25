@@ -14,41 +14,15 @@ namespace radix::linalg::detail::simd {
 struct PairFactors {
     double* high;
     double* low;
-    double span;
+    double* scales;
     Guard guard;
 
     static bool eligible(std::size_t m, std::size_t n, std::size_t k) noexcept {
         return m >= 96 && n >= 96 && k >= 128;
     }
 
-    static PairFactors make(double* data, std::size_t size, double peak,
-                            std::size_t k, bool same_sign) noexcept {
-        // |input| < U. All partial sums including the row and column
-        // corrections have magnitude <= 3*k*U^2. Thus B >= 8*k*U^2 leaves
-        // room for rounding, even if every increment has the same sign.
-        const auto u = std::scalbn(1., std::ilogb(peak) + 1);
-        const auto base = std::scalbn(u * u, static_cast<int>(std::bit_width(k - 1)) + 3);
-        const double count = static_cast<double>(k);
-        return {data, data + size, same_sign ? u : 2 * u,
-                {1.5 * base, base * (count * count * 0x1p-103)}};
-    }
-
-    // For |x| below span/2, span-|x| rounds to the span*2^-53 grid.
-    // Larger magnitudes already lie on that grid. Every cross difference
-    // has magnitude < span, hence uses at most 53 significant bits.
-    bool accepts(const double* p, std::size_t n) const noexcept {
-        const auto offset = _mm256_set1_pd(span);
-        std::size_t i = 0;
-        for (; i + 4 <= n; i += 4) {
-            const auto x = _mm256_andnot_pd(_mm256_set1_pd(-0.), _mm256_loadu_pd(p + i));
-            const auto rounded = _mm256_sub_pd(offset, _mm256_sub_pd(offset, x));
-            if (_mm256_movemask_pd(_mm256_cmp_pd(x, rounded, _CMP_NEQ_UQ))) return false;
-        }
-        for (; i < n; ++i) {
-            const double x = std::abs(p[i]);
-            if (span - (span - x) != x) return false;
-        }
-        return true;
+    static PairFactors make(double* data, std::size_t size, std::size_t k) noexcept {
+        return {data, data + size, data + 2 * size, Guard::normalized(k, true)};
     }
 
     static void accumulate(__m256d& h, __m256d& l, __m256d x, __m256d y) noexcept {

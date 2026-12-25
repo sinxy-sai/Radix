@@ -8,7 +8,7 @@ namespace {
 
 // One row, two vectors. For binary64 the large common bias keeps both
 // successive high parts in the same binade. Their subtraction is exact.
-template<bool Compensate>
+template<bool Compensate, bool Paired = false>
 struct Row {
     V h0, h1, l0, l1;
 
@@ -16,8 +16,10 @@ struct Row {
         if constexpr (Compensate) {
             h0 = p.first ? splat(p.bias) : read(p.high + offset);
             h1 = p.first ? splat(p.bias) : read(p.high + offset + lanes);
-            l0 = p.first ? splat(0.) : read(p.low + offset);
-            l1 = p.first ? splat(0.) : read(p.low + offset + lanes);
+            // Start an independent low sum for each ordinary depth block.
+            // Paired panels carry their shared correction across blocks.
+            l0 = Paired ? read(p.low + offset) : splat(0.);
+            l1 = Paired ? read(p.low + offset + lanes) : splat(0.);
         } else {
             h0 = h1 = splat(0.);
         }
@@ -56,6 +58,13 @@ struct Row {
         write(p.high + offset, h0);
         write(p.high + offset + lanes, h1);
         if constexpr (Compensate) {
+            if constexpr (!Paired) {
+                if (!p.first) {
+                    write(p.low + offset, plus(read(p.low + offset), l0));
+                    write(p.low + offset + lanes, plus(read(p.low + offset + lanes), l1));
+                    return;
+                }
+            }
             write(p.low + offset, l0);
             write(p.low + offset + lanes, l1);
         }
@@ -69,8 +78,8 @@ void paired_kernel(const Block& p) noexcept {
     for (std::size_t j = 0; j < panel_cols; j += 2 * lanes) {
         for (std::size_t i = 0; i < p.rows; i += rows) {
             const auto offset = i * nc + j;
-            Row<true> r0;
-            [[maybe_unused]] Row<true> r1;
+            Row<true, true> r0;
+            [[maybe_unused]] Row<true, true> r1;
             r0.begin(p, offset);
             if constexpr (rows == 2) r1.begin(p, offset + nc);
             const double* a = p.a + i * p.stride;
