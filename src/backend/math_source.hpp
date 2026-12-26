@@ -32,9 +32,13 @@ FN real rdx_scale(real x,int e) {
 
 inline constexpr auto real_ops = R"(
 FN real rdx_mantissa(real a){return rdx_scale(a,-rdx_exponent(a));}
+FN int rdx_scale_exponent(real b){
+    if(isnan(b) || b< -4096)return -4096;
+    return b>4096?4096:(int)b;
+}
 FN real rdx_ldexp(real a,real b){
     if(isnan(b))return b;
-    return rdx_scale(a,(int)(b>4096?4096:(b< -4096?-4096:b)));
+    return rdx_scale(a,rdx_scale_exponent(b));
 }
 FN real rdx_fractional(real a){return copysign(isinf(a)?(real)0:a-trunc(a),a);}
 FN real rdx_integral(real a){return trunc(a);}

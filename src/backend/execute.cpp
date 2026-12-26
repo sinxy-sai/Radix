@@ -148,7 +148,7 @@ void mixed_program(const tensor::TypedProgram& p, std::span<const View> inputs,
             regs.emplace_back(convert(regs[ins.left],compute));
             continue;
         }
-        const auto arity = tensor::info(ins.op).arity;
+        const auto arity = tensor::conversion(ins.op) ? 1u : tensor::info(ins.op).arity;
         const std::array indices{ins.left,ins.right,ins.third};
         Shape shape;
         std::vector<View> args;
@@ -195,7 +195,7 @@ void evaluate_into(const tensor::TypedProgram& p, std::span<const View> inputs, 
     }
     for (const auto& [ins,type] : p.code()) {
         if (wide_type(type) && !d.desc.fp64) throw std::invalid_argument("FP64 unavailable");
-        if (ins.op == tensor::Operation::cast) continue;
+        if (tensor::conversion(ins.op)) continue;
         auto c = capability(device,ins.op,type);
         if (!c.supported) throw std::invalid_argument(std::string(c.reason));
     }
@@ -248,7 +248,16 @@ Array evaluate(const tensor::Program& p, std::span<const Array> inputs) {
         const auto compute = spec.rule==tensor::ResultRule::logical ? DType::boolean : type;
         const auto sig = tensor::signature(ins.op,compute);
         const auto x = cast(regs[ins.left],sig.operands[0]);
-        const auto y = spec.arity>1 ? cast(regs[ins.right],sig.operands[1]) : x;
+        auto y = x;
+        if (spec.arity>1) {
+            const auto rhs = regs[ins.right];
+            const auto t = plan.types()[rhs];
+            // The homogeneous API stores even integer exponents in floating
+            // registers. A normal cast can turn a large positive power negative.
+            y = spec.rule==tensor::ResultRule::scale && (t==DType::float32 || t==DType::float64)
+                ? plan.append({tensor::Operation::scale_exponent,rhs,0},DType::int32)
+                : cast(rhs,sig.operands[1]);
+        }
         const auto z = spec.arity>2 ? cast(regs[ins.third],sig.operands[2]) : x;
         regs.push_back(plan.append({ins.op,x,y,z},compute));
     }

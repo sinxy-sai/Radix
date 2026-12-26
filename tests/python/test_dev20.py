@@ -4,7 +4,7 @@ import pytest
 
 from radix import arithmetic as ar, complex as cx, core, elementary as el, gpu, linalg, tensor as t
 from radix._core import core as native
-from radix._expression import Expression, FRONTENDS, OPS
+from radix._expression import Expression, FRONTENDS, OPS, _lower
 
 on_device = pytest.mark.parametrize("d", gpu.devices(), ids=lambda d: getattr(d, "backend", None))
 
@@ -37,6 +37,45 @@ def test_exponent_saturation():
     for device in ("cpu", *gpu.devices()):
         r = el.ldexp(x, y, device=device)
         assert np.isposinf(r[0]) and r[1] == 0 and np.signbit(r[1])
+
+
+@pytest.mark.parametrize("d", [None, *gpu.devices()], ids=lambda d: getattr(d, "backend", "cpu"))
+def test_borrowed_tuple_outputs(d):
+    def array(a):
+        return gpu.asarray(a, device=d) if d is not None else a.copy()
+
+    def read(a):
+        return a.numpy() if d is not None else a
+
+    x = np.arange(6, dtype="f4")
+    a, b = array(x), array(x + 10)
+    left, right = t.evaluate((t.lazy(a), t.lazy(b)), out=(b, a))
+    assert left is b and right is a
+    np.testing.assert_array_equal(read(b), x)
+    np.testing.assert_array_equal(read(a), x + 10)
+
+    for reverse in (False, True):
+        storage = array(x)
+        roots = (t.lazy(a[1:]), t.lazy(storage[:-1]))
+        outputs = (storage[1:], None)
+        if reverse:
+            roots, outputs = roots[::-1], outputs[::-1]
+        results = t.evaluate(roots, out=outputs)
+        np.testing.assert_array_equal(read(results[0 if reverse else 1]), x[:-1])
+        np.testing.assert_array_equal(read(storage[1:]), x[1:] + 10)
+
+
+def test_shared_register_across_precisions(monkeypatch):
+    # Inspect lowering independently of the presence of an FP64 device.
+    monkeypatch.setattr(gpu, "_coerce", lambda a, device, dtype: np.asarray(a, dtype=dtype))
+    x = np.arange(3, dtype="f4")
+    shared = t.lazy(x) + x
+    wide = shared + np.float64(.25)
+    for roots in ((shared, wide), (wide, shared)):
+        inputs, plan = _lower(roots, 0)
+        assert len(inputs) == 2
+        assert plan.types[2:] == tuple(map(np.dtype, ("f4", "f8", "f8")))
+        assert plan.outputs == ([2, 4] if roots[0] is shared else [4, 2])
 
 
 @on_device

@@ -103,7 +103,12 @@ struct OperationInfo {
     X(angle, 1, complex, component, scalar, internal, true, "")
 
 #define RADIX_ENUM(name, arity, domain, rule, cpu, api, cx, symbol) name,
-enum class Operation { RADIX_OPERATIONS(RADIX_ENUM) count, none = count, cast };
+// Internal conversions follow the public operation catalogue. A scale exponent
+// saturates before int32 conversion, unlike an ordinary explicit cast.
+enum class Operation { RADIX_OPERATIONS(RADIX_ENUM) count, none = count, cast, scale_exponent };
+constexpr bool conversion(Operation op) {
+    return op == Operation::cast || op == Operation::scale_exponent;
+}
 #undef RADIX_ENUM
 #define RADIX_INFO(name, arity, domain, rule, cpu, api, cx, symbol) OperationInfo{#name, arity, Domain::domain, ResultRule::rule, CpuGroup::cpu, Frontend::api, cx, symbol},
 inline constexpr std::array operations{RADIX_OPERATIONS(RADIX_INFO)};

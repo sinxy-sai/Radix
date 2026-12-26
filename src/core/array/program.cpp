@@ -20,7 +20,10 @@ std::size_t TypedProgram::append(Instruction ins, DType compute) {
     if (code_.size() >= 256 || ins.left >= types_.size() || !register_type(compute))
         throw ShapeError("invalid typed instruction");
     DType result = compute;
-    if (ins.op != Operation::cast) {
+    if (ins.op == Operation::scale_exponent) {
+        if (compute != DType::int32 || (types_[ins.left] != DType::float32 && types_[ins.left] != DType::float64))
+            throw ShapeError("invalid scale exponent conversion");
+    } else if (ins.op != Operation::cast) {
         if (ins.op < Operation::add || ins.op >= Operation::count) throw ShapeError("invalid opcode");
         const auto spec = signature(ins.op, compute);
         const std::array operands{ins.left, ins.right, ins.third};

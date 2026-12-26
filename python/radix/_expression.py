@@ -164,11 +164,13 @@ def _lower(roots, selected):
                 inline = isinstance(child, Expression) and (child.op is not None or
                                                             isinstance(child.args[0], gpu.Array))
             if inline:
-                regs = [emit(a, dt) for a, dt in zip(value.args, value.operands)]
-                reg = append(value.op, value.compute, regs)
-                seen[id(value), value.dtype] = reg
                 if required != value.dtype:
-                    reg = append("cast", required, [reg])
+                    # Reuse the original register even when another consumer
+                    # requests this node at a different precision.
+                    reg = append("cast", required, [emit(value, value.dtype)])
+                else:
+                    regs = [emit(a, dt) for a, dt in zip(value.args, value.operands)]
+                    reg = append(value.op, value.compute, regs)
                 seen[key] = reg
                 return reg
             if id(value) not in materialized:
@@ -263,6 +265,13 @@ def function(name, *, complex_domain=False, real_only=False):
     return call
 
 
+def _overlaps(a, b):
+    from . import gpu
+    if isinstance(a, gpu.Array) and isinstance(b, gpu.Array):
+        return a._native_view.overlaps(b._native_view)
+    return isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and np.shares_memory(a, b)
+
+
 def evaluate(expr, *, out=None, device=None):
     """Evaluate single or multiple output graphs, validating destinations first."""
     if isinstance(expr, tuple):
@@ -284,13 +293,7 @@ def evaluate(expr, *, out=None, device=None):
             device = f"gpu:{actual}"
         for i, dst in enumerate(outputs):
             for prev in outputs[:i]:
-                if dst is None or prev is None:
-                    continue
-                if isinstance(dst, gpu.Array) and isinstance(prev, gpu.Array):
-                    overlap = dst._native_view.overlaps(prev._native_view)
-                else:
-                    overlap = isinstance(dst,np.ndarray) and isinstance(prev,np.ndarray) and np.shares_memory(dst,prev)
-                if overlap:
+                if _overlaps(dst, prev):
                     raise core.ShapeError("overlapping tuple outputs")
         selected = core._device(device)
         if (selected >= 0 and expr and
@@ -298,7 +301,12 @@ def evaluate(expr, *, out=None, device=None):
                 len({x.shape for x in expr}) == 1):
             return _device_graph(expr, outputs, selected, False)
         # Evaluate all regions before writing an output that may alias an input.
-        values = tuple(_evaluate(x, None, device, dst is not None) for x,dst in zip(expr,outputs))
+        values = [_evaluate(x, None, device, dst is not None) for x, dst in zip(expr, outputs)]
+        # A leaf or no-op cast may return borrowed storage. Snapshot it before
+        # another destination overwrites it, including results without an out.
+        for i, value in enumerate(values):
+            if any(j != i and _overlaps(value, dst) for j, dst in enumerate(outputs)):
+                values[i] = value.copy()
         return tuple(core._write(v, dst) for v, dst in zip(values, outputs))
     return _evaluate(expr, out, device, False)
 

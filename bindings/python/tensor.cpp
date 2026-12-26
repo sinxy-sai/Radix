@@ -15,7 +15,7 @@ tensor::Program cpu_block(const tensor::TypedProgram& p, DType storage) {
         throw ShapeError("expected a single terminal register");
     std::vector<tensor::Instruction> code;
     for (const auto& [ins,type] : p.code()) {
-        if (ins.op==tensor::Operation::cast ||
+        if (tensor::conversion(ins.op) ||
             (type==DType::boolean ? DType::float32 : type)!=storage)
             throw ShapeError("invalid CPU register block");
         code.push_back(ins);

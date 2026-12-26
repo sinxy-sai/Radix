@@ -3,6 +3,8 @@
 #include <radix/core/backend.hpp>
 #include "linalg/kernels/plan.hpp"
 #include <radix/tensor.hpp>
+#include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <numeric>
 
@@ -30,6 +32,8 @@ int main() {
                              "scale rejects boolean exponent");
     expect_error<ShapeError>([&]{ program.append({Operation::cast,99,0},DType::complex64); },
                              "cast rejects forward reference");
+    expect_error<ShapeError>([&]{ program.append({Operation::scale_exponent,valid,0},DType::int32); },
+                             "scale conversion requires a real register");
     expect_error<ShapeError>([&]{ program.output(7); },"invalid result");
     program.output(valid);
     program.output(exponent);
@@ -50,6 +54,19 @@ int main() {
     std::iota(b.span().begin(),b.span().end(),2.f);
     auto expr = a.view().slice(1,2,3,-1)*b + 1.f;
     auto expected = tensor::execute(expr);
+    Array<float> base({4});
+    Array<std::int64_t> scale({4});
+    const std::array<std::int64_t,4> large{1LL<<40,-(1LL<<40),0x7fffffffLL,3};
+    std::copy(large.begin(),large.end(),scale.data());
+    std::fill_n(base.data(),4,1.f);
+    base.data()[1] = -1.f;
+    for (int device=-1; device<static_cast<int>(devices.size()); ++device) {
+        const auto scaled = tensor::apply<Operation::ldexp>(execution::Context{.device=device},
+                                                           base.view(),scale.view());
+        const auto* r = scaled.data();
+        check(std::isinf(r[0]) && r[0]>0 && r[1]==0 && std::signbit(r[1]) &&
+              std::isinf(r[2]) && r[2]>0 && r[3]==8,"ldexp saturates before narrowing");
+    }
     for (std::size_t i=0; i<devices.size(); ++i) {
         std::cout << devices[i].backend << " " << devices[i].name << std::endl;
         const int index = static_cast<int>(i);

@@ -202,8 +202,9 @@ std::string program(ApiKind api, const tensor::TypedProgram& p,
         const auto z="v"+std::to_string(ins.third);
         out << reg_type(p.types()[next]) << " v" << next << "=";
         ++next;
-        if (op==Operation::cast) {
-            convert_register(out,x,p.types()[ins.left],compute);
+        if (tensor::conversion(op)) {
+            if (op==Operation::scale_exponent) out << "rdx_scale_exponent(" << x << ")";
+            else convert_register(out,x,p.types()[ins.left],compute);
             out << ";\n";
             continue;
         }
