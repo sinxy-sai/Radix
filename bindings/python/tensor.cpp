@@ -115,7 +115,8 @@ void bind_gpu(py::module_ m) {
         return py::make_tuple(c.supported,c.reason,c.result,c.implementation,c.review);
     });
     m.def("gpu_work_plan", [](const std::string& name, const gpu::View& a, const std::optional<gpu::View>& b,
-                              const std::optional<Axes>& axes, bool keep, const std::optional<gpu::View>& dst) {
+                              const std::optional<Axes>& axes, bool keep, const std::optional<gpu::View>& dst,
+                              const py::dtype& compute) {
         const auto* out = dst ? &*dst : nullptr;
         gpu::WorkPlan w;
         if (name=="sum" && !b)
@@ -123,9 +124,7 @@ void bind_gpu(py::module_ m) {
         else if (name=="matmul" && b)
             w = gpu::plan_matmul(a,*b,out);
         else if ((name=="dot" || name=="vdot") && b) {
-            // Python vdot enters through radix.complex, which promotes real
-            // arguments before submission. A native real dot stays real.
-            const auto type = name=="vdot" ? computation_type(a.dtype(),DType::complex64) : a.dtype();
+            const auto type = binding::code(compute);
             w = gpu::plan_dot(a,*b,name=="vdot",type);
             if (out && (out->dtype()!=type || !out->writable() ||
                         out->device()!=a.device() || !out->shape().empty()))

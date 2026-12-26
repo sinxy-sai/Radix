@@ -177,6 +177,8 @@ def _inner(a, b, *, device=None, out=None, conjugate=False, matvec=False):
     elif len(a.shape) != (2 if matvec else 1) or len(b.shape) != 1 or a.shape[-1] != b.shape[0]:
         raise ShapeError("incorrect vector dimensions")
     dtype = _result_type((a.dtype, b.dtype))
+    if matvec and dtype.kind == "c":
+        raise TypeError("expected real inputs")
     if out is not None:
         _validate_out(out, (a.shape[0],) if matvec else (), dtype)
     if target >= 0:

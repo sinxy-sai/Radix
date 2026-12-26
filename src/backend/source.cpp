@@ -160,6 +160,7 @@ const char* reg_type(DType t) {
 
 void convert_register(Kernel& out, const std::string& value, DType from, DType to) {
     auto x = value + (complex_type(from) ? ".x" : "");
+    if (from==DType::boolean) x="("+value+"!=0)";
     if (from==to) out << value;
     else if (to==DType::boolean)
         out << "(" << x << "!=0" << (complex_type(from) ? "||"+value+".y!=0" : "") << ")";

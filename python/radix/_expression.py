@@ -259,7 +259,10 @@ def _lower(roots, selected, *, explicit=None):
                     stack.append((value, required, True))
                     stack.extend((a, dt, False) for a, dt in reversed(children))
                 continue
-        if isinstance(value, gpu.Array) and value.dtype != required:
+        # Canonicalize register-backed leaves before promotion. Otherwise
+        # one host array can occupy two input slots, and the plan cannot be
+        # rebound to an equivalent resident view with the original dtype.
+        if value.dtype in gpu._STORAGE and value.dtype != required:
             if ready:
                 seen[token] = append("cast", required, [seen[key(value, value.dtype)]])
             else:

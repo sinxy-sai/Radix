@@ -236,3 +236,60 @@ def test_borrowed_input_metadata_revalidated():
     a.resize((2, 3), refcheck=False)
     with pytest.raises(core.ShapeError):
         p()
+
+
+@on_backend
+def test_shared_leaf_promotions_keep_one_binding(d):
+    if d != "cpu" and not d.fp64:
+        pytest.skip("needs FP64")
+    h = np.arange(16, dtype="f4")
+    a = array(h, d)
+    scalar = np.float64(.25)
+    for x in (h, a):
+        v = t.lazy(x)
+        p = t.plan((v + v, v + scalar), device=d)
+        assert len(p.inputs) == 2 and p.inputs[0] is x
+        assert p.operations == ("add", "cast", "add")
+        assert p.types[:2] == (h.dtype, scalar.dtype)
+        for data in (h[::-1], a[::-1]):
+            first, second = p(data, scalar)
+            np.testing.assert_equal(host(first), 2*h[::-1])
+            np.testing.assert_equal(host(second), h[::-1].astype("f8") + scalar)
+
+    # Nonzero NumPy mask bytes all represent one when promoted.
+    raw = np.array([0, 2, 255], "u1").view("?")
+    value = t.plan(t.lazy(raw) + scalar, device=d)()
+    np.testing.assert_equal(host(value), [.25, 1.25, 1.25])
+
+
+@on_backend
+def test_matvec_rejects_complex_before_launch(d):
+    m = array(np.eye(2, dtype="c8"), d)
+    v = array(np.ones(2, dtype="c8"), d)
+    if d != "cpu":
+        before = gpu.statistics(d)
+        assert not gpu.supports("tensor.matvec", "c8", device=d)
+    for a in (m, t.lazy(m)):
+        with pytest.raises(TypeError, match="real"):
+            t.matvec(a, v)
+    if d != "cpu":
+        assert gpu.statistics(d) == before
+
+
+@on_device
+def test_vdot_plan_uses_public_namespace(d):
+    h = np.arange(16, dtype="f4").reshape(4, 4)
+    x = gpu.asarray(h, device=d)
+    before = gpu.statistics(d)
+    direct = gpu.plan("tensor.vdot", x, x)
+    graph = t.plan(t.vdot(t.lazy(x), x))
+    promoted = gpu.plan("complex.vdot", x, x)
+    assert promoted == gpu.plan("vdot", x, x)
+    assert direct.read_bytes == graph.read_bytes == promoted.read_bytes // 2
+    assert direct.route == graph.blocks[0].route == gpu.explain("tensor.vdot", "f4", device=d).route
+    assert promoted.route == gpu.explain("complex.vdot", "f4", device=d).route
+    assert gpu.statistics(d) == before
+    result = graph()
+    assert gpu.statistics(d).read_bytes - before.read_bytes == direct.read_bytes
+    assert result.dtype == h.dtype
+    np.testing.assert_equal(result.numpy(), np.vdot(h, h))

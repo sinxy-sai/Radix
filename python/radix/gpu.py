@@ -75,6 +75,14 @@ _CREATION = ("empty", "zeros", "ones", "full", "asarray")
 _REDUCTIONS = ("sum", "prod", "mean", "min", "max", "norm", "all", "any")
 
 
+def _operation_dtype(namespace, op, dtype):
+    # Unqualified vdot retains the complex frontend's promotion. The tensor
+    # frontend also accepts real inputs without an implicit complex cast.
+    if (namespace == "complex" or (not namespace and op == "vdot")) and dtype.kind in "fc":
+        return core.result_type(np.complex64, dtype)
+    return dtype
+
+
 def explain(operation, dtype=np.float32, *, device=None, layout="contiguous"):
     """Check a computation dtype and layout without submitting a kernel."""
     try:
@@ -106,9 +114,7 @@ def explain(operation, dtype=np.float32, *, device=None, layout="contiguous"):
         if dt.kind == "c" and (namespace in ("elementary", "linalg") or
                                namespace == "arithmetic" and op in arithmetic._REAL_KERNELS):
             return no("real inputs required")
-    if (namespace == "complex" or op == "vdot") and dt.kind in "fc":
-        # vdot has only a complex frontend, including for real operands.
-        dt = core.result_type(np.complex64, dt)
+    dt = _operation_dtype(namespace, op, dt)
     parts = MULTI.get(op, (op,))
     for part in parts:
         status = Capability(*_native.gpu_capability(d.index, part, dt))
@@ -138,14 +144,17 @@ class WorkPlan(NamedTuple):
 
 def plan(operation, *inputs, out=None, axis=None, keepdims=False):
     """Inspect a same-dtype resident sum or product without launching or packing."""
-    if operation not in ("sum", "dot", "vdot", "matmul", "matvec"):
-        raise ValueError("use tensor.plan for elementwise graphs")
+    qualified = operation
+    namespace, _, operation = operation.removeprefix("radix.").rpartition(".")
+    if (operation not in ("sum", "dot", "vdot", "matmul", "matvec") or
+            namespace not in ("", "tensor") and (namespace, operation) != ("complex", "vdot")):
+        raise ValueError("use tensor.plan for other graphs")
     if len(inputs) != (1 if operation == "sum" else 2):
         raise TypeError("incorrect operand count")
     if not all(isinstance(x, Array) for x in inputs) or out is not None and not isinstance(out, Array):
         raise TypeError("expected resident operands and destination")
     a, *rest = inputs
-    status = explain(operation, a.dtype, device=a.device)
+    status = explain(qualified, a.dtype, device=a.device)
     if not status.supported:
         raise ValueError(status.reason)
     if operation != "sum" and (axis is not None or keepdims):
@@ -162,7 +171,7 @@ def plan(operation, *inputs, out=None, axis=None, keepdims=False):
         name = "matmul"
     shape, temporary, read, groups, staged, rows, route = _native.gpu_work_plan(
         name, a._native_view, rest[0]._native_view if rest else None, axes, keepdims,
-        out._native_view if out is not None else None)
+        out._native_view if out is not None else None, _operation_dtype(namespace, operation, a.dtype))
     if operation == "matvec":
         shape = shape[:1]
     algorithm = ("row" if rows else "tiled") if name == "matmul" else "partials"
