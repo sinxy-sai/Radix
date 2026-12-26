@@ -1,3 +1,4 @@
+#include <radix/core/memory.hpp>
 #include "dialect.hpp"
 #include <algorithm>
 #include <numeric>
@@ -134,8 +135,8 @@ void copy_into(const View& src, const View& dst) {
     auto& d = driver(src.device());
     void* args[]{Access::get(src.storage()),Access::get(dst.storage())};
     const auto code = source::copy(d.api_kind,src.dtype(),src.layout(),src.origin(),dst.layout(),dst.origin());
+    submit(d,code,args,n);
     std::lock_guard lock(d.mutex);
-    d.launch(code,args,n,0);
     ++d.stats.copies;
 }
 
@@ -147,17 +148,9 @@ void copy_into(const Array& src, const Layout& from, std::size_t start,
 namespace {
 // Static CUDA kernels take flat, unbroadcast real operands in argument order.
 // Aliases are safe because every lane reads its inputs before writing.
-bool try_fixed(Driver& d, const tensor::TypedProgram& p, std::span<const View> inputs,
-               const View& dst, std::span<void* const> args, std::size_t count) {
-    if (d.api_kind != ApiKind::cuda || p.code().size()!=1 || p.outputs().size()!=1 ||
-        p.outputs()[0]!=inputs.size() || (dst.dtype()!=DType::float32 && dst.dtype()!=DType::float64))
-        return false;
-    const auto ins = p.code()[0].instruction;
-    if (!fixed_op(ins.op)) return false;
-    auto flat = [&](const View& v) {
-        return !v.origin() && v.shape()==dst.shape() && is_contiguous(v.shape(),v.layout().strides);
-    };
-    if (!flat(dst) || !std::all_of(inputs.begin(),inputs.end(),flat)) return false;
+bool try_fixed(Driver& d, const tensor::TypedProgram& p, const View& dst,
+               std::span<void* const> args, std::size_t count) {
+    const auto ins=p.code().front().instruction;
     const auto name = std::string(tensor::info(ins.op).name)+(wide_type(dst.dtype()) ? "_f64" : "_f32");
     std::lock_guard lock(d.mutex);
     void* ordered[]{args[ins.left],args[ins.right],args.back(),args.back()};
@@ -165,63 +158,69 @@ bool try_fixed(Driver& d, const tensor::TypedProgram& p, std::span<const View> i
     if (arity==3) ordered[2]=args[ins.third];
     return d.fixed(name,std::span{ordered}.first(arity+1),count,count);
 }
-// Map global register numbers to the local numbering of one kernel. Live
-// values alone cross a block boundary. Queue order permits immediate pool reuse.
-void execute_blocks(Driver& d, const tensor::TypedProgram& p, const tensor::ExecutionPlan& schedule,
-                    std::span<const View> inputs, std::span<const View> targets, std::size_t n) {
-    const auto& shape = targets.front().shape();
-    const auto device = inputs.front().device();
-    std::vector<std::optional<View>> values(p.types().size());
-    std::vector<std::size_t> local(values.size()), final(values.size(),targets.size());
-    for (std::size_t i=0; i<inputs.size(); ++i) values[i] = inputs[i];
-    for (std::size_t i=0; i<targets.size(); ++i) final[p.outputs()[i]] = i;
+using tensor::Operation;
+using Slot = std::optional<View>;
 
-    for (const auto& block : schedule.blocks) {
-        std::vector<DType> types;
-        std::vector<View> src, dst;
-        std::vector<void*> args;
-        for (auto id : block.inputs) {
-            local[id] = src.size();
-            src.push_back(*values[id]);
-            args.push_back(Access::get(src.back().storage()));
-            types.push_back(p.types()[id]);
-        }
-        tensor::TypedProgram kernel(std::move(types));
-        for (auto i=block.begin; i<block.end; ++i) {
-            const auto id = inputs.size()+i;
-            if (!schedule.needed[id]) continue;
-            const auto& [op,t] = p.code()[i];
-            const auto arity = tensor::arity(op.op);
-            local[id] = kernel.append({op.op,local[op.left],arity>1 ? local[op.right] : 0,
-                                                           arity>2 ? local[op.third] : 0},t);
-        }
-        for (auto id : block.outputs) {
-            kernel.output(local[id]);
-            values[id] = final[id]<targets.size() ? targets[final[id]] : View(Array(device,p.types()[id],shape));
-            dst.push_back(*values[id]);
-            args.push_back(Access::get(dst.back().storage()));
-        }
-        if (block.conversion) {
-            // Precision-changing casts are the only two-width kernels.
-            const auto& a = src.front();
-            const View expanded(a.storage(),{shape,broadcast_strides(a.layout(),shape)},a.origin(),false);
-            const auto& out = dst.front();
-            if (!out.origin() && is_contiguous(shape,out.layout().strides))
-                submit(d,source::cast(d.api_kind,expanded,out.dtype()),args,n);
-            else copy_into(View(convert(expanded,out.dtype())),out);
-        } else if (!try_fixed(d,kernel,src,dst.front(),args,n))
-            submit(d,source::program(d.api_kind,kernel,src,dst),args,n);
-        for (auto id : block.inputs)
-            if (schedule.last_use[id]<block.end) values[id].reset();
+void check_support(int device, const tensor::TypedProgram& p, const tensor::ExecutionPlan& schedule) {
+    const auto& d = driver(device);
+    for (std::size_t i=0; i<p.types().size(); ++i) {
+        if (!schedule.needed[i]) continue;
+        if (wide_type(p.types()[i]) && !d.desc.fp64) throw std::invalid_argument("FP64 unavailable");
+        if (i<p.inputs()) continue;
+        const auto& step = p.code()[i-p.inputs()];
+        const auto op = step.instruction.op;
+        if (tensor::conversion(op)) continue;
+        auto c = tensor::collective(op) ? capability(device,tensor::collective_name(op),step.compute)
+                                        : capability(device,op,step.compute);
+        if (!c.supported) throw std::invalid_argument(std::string(c.reason));
     }
-    // Multiple outputs can reference one register. Input results and repeated
-    // destinations are copied only after every block has consumed its inputs.
-    for (std::size_t i=0; i<targets.size(); ++i) {
-        const auto id = p.outputs()[i];
-        if (id>=inputs.size() && i==final[id]) continue;
-        const auto& a = *values[id];
-        copy_into(View(a.storage(),{shape,broadcast_strides(a.layout(),shape)},a.origin(),false),targets[i]);
-    }
+}
+
+View column(const View& a) {
+    return View(a.storage(),{{a.shape()[0],1},{a.layout().strides[0],0}},a.origin(),a.writable());
+}
+
+void run_mask(const ReductionPlan& plan, const View& src, bool every, const View& dst) {
+    if (!plan.rows()) return;
+    auto& d=driver(src.device());
+    void* args[]{Access::get(plan.length() ? src.storage() : dst.storage()),Access::get(dst.storage())};
+    submit(d,source::mask(d.api_kind,plan,src.origin(),every),args,plan.rows());
+}
+
+void run_collective(const BoundBlock& block, const tensor::TypedInstruction& step,
+                    const std::vector<Slot>& values, const View& dst) {
+    const auto& work=block.work;
+    const auto& ins=step.instruction;
+    const auto& a=*values[ins.left];
+    if (ins.op<=Operation::norm) {
+        const auto reduction=static_cast<Reduction>(int(ins.op)-int(Operation::sum));
+        run_reduction(work,*block.reduction,a,reduction,dst);
+    } else if (ins.op<=Operation::any) {
+        if (work.staged) {
+            const View tmp(Array(a.device(),DType::boolean,dst.shape()));
+            run_mask(*block.reduction,a,ins.op==Operation::all,tmp);
+            copy_into(tmp,dst);
+        } else run_mask(*block.reduction,a,ins.op==Operation::all,dst);
+    } else if (ins.op<=Operation::vdot) {
+        std::array<std::byte,16> scalar;
+        auto bytes=std::span{scalar}.first(width(a.dtype()));
+        run_dot(work,a,*values[ins.right],bytes,ins.op==Operation::vdot);
+        if (dst.storage().bytes()==bytes.size()) {
+            auto storage=dst.storage();
+            storage.upload(bytes);
+        } else {
+            Array temp(a.device(),a.dtype(),{});
+            temp.upload(bytes);
+            copy_into(View(temp),dst);
+        }
+    } else if (ins.op==Operation::matvec)
+        run_matrix(work,a,column(*values[ins.right]),column(dst));
+    else run_matrix(work,a,*values[ins.right],dst);
+}
+
+std::size_t add_bytes(std::size_t a, std::size_t b) {
+    if (a>std::numeric_limits<std::size_t>::max()-b) throw ShapeError("workspace size overflow");
+    return a+b;
 }
 }  // namespace
 
@@ -230,51 +229,208 @@ tensor::Limits limits(int device) {
 }
 
 tensor::ExecutionPlan execution_plan(int device, const tensor::TypedProgram& p) {
-    const auto& d = driver(device);
-    auto schedule = tensor::plan(p,limits(device));
-    for (std::size_t i=0; i<p.types().size(); ++i) {
-        if (!schedule.needed[i]) continue;
-        if (wide_type(p.types()[i]) && !d.desc.fp64) throw std::invalid_argument("FP64 unavailable");
-        if (i<p.inputs()) continue;
-        const auto& [ins,type] = p.code()[i-p.inputs()];
-        if (tensor::conversion(ins.op)) continue;
-        auto c = capability(device,ins.op,type);
-        if (!c.supported) throw std::invalid_argument(std::string(c.reason));
-    }
+    auto budget = limits(device);
+    --budget.buffers;
+    auto schedule = tensor::plan(p,budget);
+    check_support(device,p,schedule);
     return schedule;
 }
 
-void evaluate_into(const tensor::TypedProgram& p, std::span<const View> inputs, std::span<const View> outputs) {
-    if (inputs.size()!=p.inputs() || outputs.empty() || outputs.size()!=p.outputs().size())
-        throw ShapeError("incorrect GPU input or output count");
-    const auto device = inputs.front().device();
-    auto& d = driver(device);
-    Shape shape;
-    for (std::size_t i=0; i<inputs.size(); ++i) {
-        const auto& v = inputs[i];
-        if (v.device()!=device || v.dtype()!=p.types()[i]) throw ShapeError("invalid GPU input");
-        shape = broadcast_shape(shape,v.shape());
+tensor::Executable compile(int device, const tensor::TypedProgram& p, std::vector<Shape> shapes) {
+    auto budget = limits(device);
+    --budget.buffers; // One runtime metadata buffer per dynamic kernel.
+    tensor::Executable exe(p,std::move(shapes),budget,device);
+    check_support(device,p,exe.schedule());
+    return exe;
+}
+
+Binding bind(const tensor::Executable& exe, std::span<const Slot> inputs, std::span<const Slot> outputs) {
+    const auto device=exe.device();
+    const auto& p=exe.program();
+    const auto& s=exe.schedule();
+    if (device<0 || inputs.size()!=p.inputs() || outputs.size()!=p.outputs().size())
+        throw ShapeError("invalid GPU plan bindings");
+    std::vector<const View*> physical(p.types().size());
+    auto validate = [&](std::size_t id, const View& v) {
+        if (v.device()!=device || v.dtype()!=p.types()[id] || v.shape()!=s.shapes[id])
+            throw ShapeError("GPU binding does not match plan");
+    };
+    auto bytes = [&](std::size_t id) {
+        return memory::checked_product(element_count(s.shapes[id]),width(p.types()[id]));
+    };
+    for (std::size_t i=0; i<inputs.size(); ++i) if (inputs[i]) {
+        validate(i,*inputs[i]);
+        physical[i]=&*inputs[i];
     }
-    const auto schedule = execution_plan(device,p);
-    const bool stage_alias = schedule.blocks.size()!=1 ||
-        std::any_of(p.outputs().begin(),p.outputs().end(),[&](auto reg) { return reg<inputs.size(); });
-    std::vector<View> targets;
+    Binding result;
+    result.final.resize(p.types().size(),outputs.size());
+    std::size_t live=0;
+    const bool stage_alias=s.blocks.size()!=1 || tensor::collective(s.blocks.front().kind) ||
+        std::any_of(p.outputs().begin(),p.outputs().end(),[&](auto reg) { return reg<p.inputs(); });
     for (std::size_t i=0; i<outputs.size(); ++i) {
-        const auto& v = outputs[i];
-        if (v.device()!=device || !v.writable() || v.shape()!=shape || v.dtype()!=p.types()[p.outputs()[i]])
-            throw ShapeError("invalid GPU destination");
-        for (const auto& other : outputs.first(i))
-            if (v.overlaps(other)) throw ShapeError("overlapping GPU outputs");
-        const bool stage = std::any_of(inputs.begin(), inputs.end(), [&](const View& src) {
-            return v.overlaps(src) && (stage_alias || !v.identical(src));
-        });
-        targets.push_back(stage ? View(Array(device,v.dtype(),shape)) : v);
+        const auto id=p.outputs()[i];
+        result.final[id]=i;
+        if (id>=p.inputs()) physical[id]=nullptr; // last destination owns this register
+        if (!outputs[i]) continue;
+        const auto& v=*outputs[i];
+        validate(id,v);
+        if (!v.writable()) throw ShapeError("read-only GPU destination");
+        for (const auto& other:outputs.first(i))
+            if (other && v.overlaps(*other)) throw ShapeError("overlapping GPU outputs");
+        if (std::any_of(inputs.begin(),inputs.end(),[&](const Slot& src) {
+            return src && v.overlaps(*src) && (stage_alias || !v.identical(*src));
+        })) {
+            result.staged.push_back(i);
+            live=add_bytes(live,bytes(id));
+        } else if (id>=p.inputs()) physical[id]=&v;
     }
-    const auto n = element_count(shape);
-    if (!n) return;
-    execute_blocks(d,p,schedule,inputs,targets,n);
-    for (std::size_t i=0; i<outputs.size(); ++i)
-        if (!targets[i].identical(outputs[i])) copy_into(targets[i],outputs[i]);
+    result.temporary_bytes=live;
+    auto flat = [&](std::size_t id) {
+        const auto* v=physical[id];
+        return !v || (!v->origin() && is_contiguous(v->shape(),v->layout().strides));
+    };
+    auto layout = [&](std::size_t reg) {
+        if (physical[reg]) return physical[reg]->layout();
+        return Layout{s.shapes[reg],contiguous_strides(s.shapes[reg])};
+    };
+    for (const auto& b:s.blocks) {
+        const auto id=b.outputs.front();
+        const auto& shape=s.shapes[id];
+        const auto& step=p.code()[b.begin];
+        const auto& ins=step.instruction;
+        const auto& a=s.shapes[ins.left];
+        const auto t=step.compute;
+        const bool full=flat(id) && (!physical[id] || physical[id]->storage().bytes()==bytes(id));
+        auto& bound=result.blocks.emplace_back();
+        auto& work=bound.work;
+        work.shape=shape;
+        if (tensor::collective(b.kind) && b.kind<Operation::dot)
+            bound.reduction.emplace(layout(ins.left),step.axes,step.keepdims);
+        if (b.kind==Operation::sum) {
+            work=sum_work(device,t,*bound.reduction,!full);
+        } else if (b.kind==Operation::dot || b.kind==Operation::vdot) {
+            work=dot_work(device,t,element_count(a),flat(ins.left) && flat(ins.right));
+            if (!full) work.temporary_bytes=std::max(work.temporary_bytes,bytes(id));
+        } else if (b.kind==Operation::matmul || b.kind==Operation::matvec) {
+            work=matrix_work(device,t,a[0],a[1],b.kind==Operation::matmul ? shape[1] : 1,false);
+            work.shape=shape;
+        } else if (tensor::collective(b.kind)) {
+            work.route=route(device,tensor::collective_name(b.kind),t,false);
+            work.staged=!full;
+            if (work.staged) work.temporary_bytes=bytes(id);
+        } else {
+            for (auto reg:b.inputs) {
+                const auto strides=b.map_input(bound.inputs.size(),layout(reg).strides);
+                bound.inputs.push_back({shape,strides});
+            }
+            const auto& kernel=*b.kernel;
+            const bool direct=kernel.code().size()==1 && flat(id) &&
+                std::all_of(b.inputs.begin(),b.inputs.end(),[&](auto i){return flat(i) && s.shapes[i]==shape;});
+            work.route=route(device,direct && !tensor::conversion(ins.op) ? tensor::info(ins.op).name :
+                              std::string_view("program"),t,direct);
+            if (b.conversion && !flat(id)) work.temporary_bytes=bytes(id);
+        }
+        for (auto i:b.outputs) if (s.last_use[i]!=p.code().size()) live=add_bytes(live,bytes(i));
+        result.temporary_bytes=std::max(result.temporary_bytes,add_bytes(live,work.temporary_bytes));
+        result.read_bytes=add_bytes(result.read_bytes,work.read_bytes);
+        for (auto i:b.inputs) if (i>=p.inputs() && s.last_use[i]<b.end) live-=bytes(i);
+    }
+    return result;
+}
+
+static void run_bound(const tensor::Executable& exe, const Binding& binding,
+                      std::span<const View> inputs, std::span<const View> outputs) {
+    const auto& p=exe.program();
+    const auto& s=exe.schedule();
+    const auto& final=binding.final;
+    std::vector<Slot> values(inputs.begin(),inputs.end()), destinations(outputs.begin(),outputs.end());
+    auto& d=driver(exe.device());
+    values.resize(p.types().size());
+    for (auto i:binding.staged)
+        destinations[i]=View(Array(exe.device(),outputs[i].dtype(),outputs[i].shape()));
+    for (std::size_t j=0; j<s.blocks.size(); ++j) {
+        const auto& b=s.blocks[j];
+        const auto& bound=binding.blocks[j];
+        const auto& work=bound.work;
+        for (auto id:b.outputs) {
+            values[id]=final[id]<outputs.size() ? *destinations[final[id]] :
+                View(Array(exe.device(),p.types()[id],s.shapes[id]));
+        }
+        const auto& out=*values[b.outputs.front()];
+        const auto n=element_count(out.shape());
+        if (tensor::collective(b.kind)) {
+            run_collective(bound,p.code()[b.begin],values,out);
+        } else if (n) {
+            std::vector<View> src,dst;
+            std::vector<void*> args;
+            for (auto id:b.inputs) {
+                src.emplace_back(values[id]->storage(),bound.inputs[src.size()],values[id]->origin(),false);
+                args.push_back(Access::get(src.back().storage()));
+            }
+            for (auto id:b.outputs) {
+                dst.push_back(*values[id]);
+                args.push_back(Access::get(dst.back().storage()));
+            }
+            if (b.conversion) {
+                if (!out.origin() && is_contiguous(out.shape(),out.layout().strides))
+                    submit(d,source::cast(d.api_kind,src.front(),out.dtype()),args,n);
+                else copy_into(View(convert(src.front(),out.dtype())),out);
+            } else if (work.route!="cuda_static" || !try_fixed(d,*b.kernel,out,args,n))
+                submit(d,source::program(d.api_kind,*b.kernel,src,dst),args,n);
+        }
+        for (auto id:b.inputs) if (s.last_use[id]<b.end) values[id].reset();
+    }
+    for (std::size_t i=0; i<outputs.size(); ++i) {
+        const auto id=p.outputs()[i];
+        if (id<inputs.size() || i!=final[id]) copy_into(*values[id],*destinations[i]);
+    }
+    for (auto i:binding.staged) copy_into(*destinations[i],outputs[i]);
+}
+
+BoundPlan::BoundPlan(std::shared_ptr<const tensor::Executable> exe, std::vector<Slot> inputs,
+                     std::vector<Slot> outputs)
+    : exe_(std::move(exe)), inputs_(std::move(inputs)), outputs_(std::move(outputs)) {
+    if (!exe_) throw ShapeError("missing executable");
+    binding_=gpu::bind(*exe_,inputs_,outputs_);
+}
+
+std::vector<View> BoundPlan::run(std::span<const View> inputs) const {
+    const auto& p=exe_->program();
+    const auto& shapes=exe_->schedule().shapes;
+    if (inputs.size()!=inputs_.size()) throw ShapeError("incorrect bound input count");
+    for (std::size_t i=0; i<inputs.size(); ++i) {
+        const auto& v=inputs[i];
+        if (inputs_[i]) {
+            if (!v.identical(*inputs_[i]) || v.dtype()!=p.types()[i] || v.device()!=exe_->device())
+                throw ShapeError("changed resident view requires rebinding");
+        } else {
+            if (v.device()!=exe_->device() || v.dtype()!=p.types()[i] || v.shape()!=shapes[i] ||
+                v.origin() || !is_contiguous(v.shape(),v.layout().strides))
+                throw ShapeError("expected a fresh, dense input");
+            for (const auto& dst:outputs_) if (dst && v.overlaps(*dst))
+                throw ShapeError("fresh input overlaps a bound destination");
+        }
+    }
+    std::vector<View> targets;
+    for (std::size_t i=0; i<outputs_.size(); ++i) {
+        const auto id=p.outputs()[i];
+        if (outputs_[i]) targets.push_back(*outputs_[i]);
+        else targets.emplace_back(Array(exe_->device(),p.types()[id],shapes[id]));
+    }
+    run_bound(*exe_,binding_,inputs,targets);
+    return targets;
+}
+
+void evaluate_into(const tensor::Executable& exe, std::span<const View> inputs, std::span<const View> outputs) {
+    const std::vector<Slot> src(inputs.begin(),inputs.end()), dst(outputs.begin(),outputs.end());
+    run_bound(exe,gpu::bind(exe,src,dst),inputs,outputs);
+}
+
+void evaluate_into(const tensor::TypedProgram& p, std::span<const View> inputs, std::span<const View> outputs) {
+    if (inputs.empty()) throw ShapeError("missing GPU inputs");
+    std::vector<Shape> shapes;
+    for (const auto& v:inputs) shapes.push_back(v.shape());
+    evaluate_into(compile(inputs.front().device(),p,std::move(shapes)),inputs,outputs);
 }
 
 Array evaluate(const tensor::Program& p, std::span<const Array> inputs) {
@@ -297,10 +453,7 @@ Array reduce_mask(const View& src, const std::optional<Axes>& axes, bool keep, b
     if (src.dtype()!=DType::boolean) throw std::invalid_argument("boolean mask required");
     const ReductionPlan plan(src.layout(),axes,keep);
     Array result(src.device(),DType::boolean,plan.shape());
-    if (!result.bytes()) return result;
-    auto& d = driver(src.device());
-    void* args[]{Access::get(plan.length() ? src.storage() : result),Access::get(result)};
-    submit(d,source::mask(d.api_kind,plan,src.origin(),every),args,plan.rows());
+    run_mask(plan,src,every,View(result));
     return result;
 }
 

@@ -45,7 +45,7 @@ def _vector_reduce(x, name, device, out):
     if len(x.shape) != 1:
         raise core.ShapeError("expected a real vector")
     result = getattr(tensor, name)(x, out=out, device=device)
-    return float(result) if out is None else result
+    return float(result) if out is None and not isinstance(result, Operators) else result
 
 
 def sum(x: ArrayLike, *, device=None, out=None) -> float:
@@ -60,7 +60,7 @@ def dot(a: ArrayLike, b: ArrayLike, *, device=None, out=None):
     if device is not None or out is not None or _on_gpu() or isinstance(a, Operators) or isinstance(b, Operators):
         from .tensor import _inner
         result = _inner(_real_operand(a), _real_operand(b), device=device, out=out)
-        return float(result) if out is None else result
+        return float(result) if out is None and not isinstance(result, Operators) else result
     return _native.dot(a, b, _pair)
 
 

@@ -1,3 +1,5 @@
+#include <radix/tensor.hpp>
+#include <radix/linalg.hpp>
 #include "steps.hpp"
 #include <cstring>
 #include <optional>
@@ -111,53 +113,40 @@ void run(const Instruction& ins, const Registers& regs, std::span<T> dst) {
     },*regs[ins.left]);
 }
 
-std::vector<HostArray> on_device(const TypedProgram& p, std::span<const HostView> inputs,
-                                 const Shape& shape, int device) {
+HostArray packed(const HostView& v);
+
+std::vector<HostArray> on_device(const Executable& exe, std::span<const HostView> inputs) {
+    const auto device=exe.device();
+    const auto& p=exe.program();
     std::vector<gpu::View> src, dst;
     for (const auto& input : inputs) {
         gpu::Array a(device,input.type,input.layout.shape);
         if (is_contiguous(input.layout.shape,input.layout.strides)) a.upload({input.data,a.bytes()});
         else {
-            auto packed = allocate(input.type,input.layout.shape);
-            const Layout* layout = &input.layout;
-            std::visit([&](auto& x) {
-                IterationPlan it({&layout,1},x.view().layout());
-                for (std::size_t row=0; row<it.blocks(); ++row) {
-                    const auto offset = it.offset(0,row);
-                    for (std::size_t j=0; j<it.width(); ++j)
-                        std::memcpy(x.data()+it.offset(1,row)+j,
-                                    input.data+(offset+std::ptrdiff_t(j)*it.step(0))*std::ptrdiff_t(sizeof(*x.data())),
-                                    sizeof(*x.data()));
-                }
-                a.upload(std::as_bytes(x.span()));
-            },packed);
+            auto data=packed(input);
+            std::visit([&](auto& x){ a.upload(std::as_bytes(x.span())); },data);
         }
         src.emplace_back(std::move(a));
     }
     std::vector<HostArray> results;
     for (auto reg : p.outputs()) {
+        const auto& shape=exe.schedule().shapes[reg];
         dst.emplace_back(gpu::Array(device,p.types()[reg],shape));
         results.push_back(allocate(p.types()[reg],shape));
     }
-    gpu::evaluate_into(p,src,dst);
+    gpu::evaluate_into(exe,src,dst);
     for (std::size_t i=0; i<results.size(); ++i)
         std::visit([&](auto& a) { dst[i].storage().download(std::as_writable_bytes(a.span())); },results[i]);
     return results;
 }
-}  // namespace
 
-std::vector<HostArray> execute(const TypedProgram& p, std::span<const HostView> inputs, execution::Context ctx) {
-    if (inputs.size()!=p.inputs() || p.outputs().empty()) throw ShapeError("invalid program bindings");
-    Shape shape;
-    std::vector<const Layout*> layouts;
-    for (const auto& v : inputs) {
-        if (v.type!=p.types()[layouts.size()]) throw ShapeError("input dtype mismatch");
-        shape = broadcast_shape(shape,v.layout.shape);
-        layouts.push_back(&v.layout);
-    }
-    if (ctx.device>=0) return on_device(p,inputs,shape,ctx.device);
-    const auto schedule = plan(p,{.split_precision=false});
-    const IterationPlan it(layouts,{shape,contiguous_strides(shape)});
+std::vector<HostArray> execute_tile(const Block& block, std::span<const HostView> inputs,
+                                    execution::Context ctx, const Shape& shape) {
+    const auto& p=*block.kernel;
+    std::vector<Strides> mapped;
+    for (std::size_t i=0; i<inputs.size(); ++i)
+        mapped.push_back(block.map_input(i,inputs[i].layout.strides));
+    const IterationPlan it(shape,std::move(mapped));
     std::vector<HostArray> results;
     for (auto id : p.outputs()) results.push_back(allocate(p.types()[id],shape));
     if (!it.blocks()) return results;
@@ -197,15 +186,14 @@ std::vector<HostArray> execute(const TypedProgram& p, std::span<const HostView> 
                     load(a,inputs[i],it.offset(i,row)+std::ptrdiff_t(start)*it.step(i),it.step(i),n);
                 },acquire(i));
             };
-            for (const auto& block : schedule.blocks) for (auto i=block.begin; i<block.end; ++i) {
+            for (std::size_t i=0; i<p.code().size(); ++i) {
                 const auto id = inputs.size()+i;
-                if (!schedule.needed[id]) continue;
                 const auto& ins = p.code()[i].instruction;
                 const std::array args{ins.left,ins.right,ins.third};
                 for (unsigned j=0; j<arity(ins.op); ++j) bind(args[j]);
                 std::visit([&](auto& a) { run(ins,regs,a.span().first(n)); },acquire(id));
                 for (unsigned j=0; j<arity(ins.op); ++j)
-                    if (schedule.last_use[args[j]]==i) release(args[j]);
+                    if (block.last_use[args[j]]==i) release(args[j]);
             }
             for (std::size_t i=0; i<results.size(); ++i) {
                 bind(p.outputs()[i]);
@@ -219,6 +207,159 @@ std::vector<HostArray> execute(const TypedProgram& p, std::span<const HostView> 
         }
     });
     return results;
+}
+
+// A HostView points at logical element zero, which can be the last element
+// of the backing allocation. Preserve its signed strides for reductions.
+template<Scalar T>
+ArrayView<const T> view_of(const HostView& v) {
+    const auto& [shape,strides]=v.layout;
+    const auto [lo,hi]=offset_range(shape,strides);
+    const auto* ptr=reinterpret_cast<const T*>(v.data);
+    return {{lo ? ptr+lo : ptr,static_cast<std::size_t>(hi-lo+1)},shape,strides,static_cast<std::size_t>(-lo)};
+}
+
+HostArray packed(const HostView& v) {
+    auto result=allocate(v.type,v.layout.shape);
+    const Layout* layout=&v.layout;
+    std::visit([&](auto& a) {
+        using T=std::remove_cvref_t<decltype(*a.data())>;
+        IterationPlan it({&layout,1},a.view().layout());
+        for (std::size_t row=0; row<it.blocks(); ++row) {
+            for (std::size_t j=0; j<it.width(); ++j) {
+                const auto offset=it.offset(0,row)+std::ptrdiff_t(j)*it.step(0);
+                auto& value=a.data()[it.offset(1,row)+j];
+                std::memcpy(&value,v.data+offset*std::ptrdiff_t(sizeof(T)),sizeof(T));
+                if constexpr (std::same_as<T,Mask>) value=value==Mask::no ? Mask::no : Mask::yes;
+            }
+        }
+    },result);
+    return result;
+}
+
+template<Scalar T>
+HostArray collect(const TypedInstruction& step, const HostView& x, const HostView& y, const Shape& shape) {
+    const auto op=step.instruction.op;
+    if (op<=Operation::norm) {
+        const auto reduction=static_cast<Reduction>(int(op)-int(Operation::sum));
+        if constexpr (!Real<T>) {
+            if (op==Operation::norm) {
+                // Flatten the two components into the same scaled norm.
+                using R=typename T::value_type;
+                auto dims=x.layout.shape;
+                auto axes=step.axes;
+                if (axes) {
+                    for (auto& i:*axes) if (i<0) i+=std::ptrdiff_t(dims.size());
+                    axes->push_back(std::ptrdiff_t(dims.size()));
+                }
+                dims.push_back(2);
+                auto data=packed(x);
+                const auto& a=std::get<Array<T>>(data);
+                ArrayView<const R> parts({reinterpret_cast<const R*>(a.data()),2*a.size()},dims);
+                ReductionPlan plan(parts.layout(),axes,step.keepdims);
+                Array<R> result(shape);
+                reduce_into<R>(ArrayView<R>(result.span(),plan.shape()),parts,reduction,plan);
+                return result;
+            }
+        }
+        return radix::reduce(view_of<T>(x),reduction,step.axes,step.keepdims);
+    }
+    Array<T> result(shape);
+    if constexpr (!Real<T>) {
+        if (op==Operation::matmul) {
+            tensor::matmul<typename T::value_type>(view_of<T>(x),view_of<T>(y),result.view());
+            return result;
+        }
+    }
+    auto left=packed(x), right=packed(y);
+    const auto& a=std::get<Array<T>>(left);
+    const auto& b=std::get<Array<T>>(right);
+    if constexpr (Real<T>) {
+        if (op<=Operation::vdot) result.data()[0]=linalg::dot<T>(a.span(),b.span());
+        else {
+            MatrixView<T> m(a.span(),a.shape()[0],a.shape()[1]);
+            if (op==Operation::matvec) {
+                auto z=linalg::matvec<T>(m,b.span());
+                std::copy_n(z.data(),result.size(),result.data());
+            } else {
+                auto z=linalg::matmul<T>(m,{b.span(),b.shape()[0],b.shape()[1]});
+                std::copy_n(z.data(),result.size(),result.data());
+            }
+        }
+    } else result.data()[0]=tensor::dot<typename T::value_type>(a.span(),b.span(),op==Operation::vdot);
+    return result;
+}
+
+HostArray host_collective(const TypedInstruction& step, const HostView& x, const HostView& y, const Shape& shape) {
+    if (step.compute==DType::boolean) {
+        const bool every=step.instruction.op==Operation::all;
+        const ReductionPlan plan(x.layout,step.axes,step.keepdims);
+        Array<Mask> result(shape);
+        plan.visit(1,[&](std::size_t row) {
+            bool value=every;
+            for (std::size_t i=0; i<plan.length() && value==every; ++i)
+                value=x.data[plan.base(row)+plan.offset(i)]!=std::byte{};
+            result.data()[row]=value ? Mask::yes : Mask::no;
+        });
+        return result;
+    }
+    switch (step.compute) {
+        case DType::float32: return collect<float>(step,x,y,shape);
+        case DType::float64: return collect<double>(step,x,y,shape);
+        case DType::complex64: return collect<Complex<float>>(step,x,y,shape);
+        case DType::complex128: return collect<Complex<double>>(step,x,y,shape);
+        default: throw ShapeError("invalid collective type");
+    }
+}
+}  // namespace
+
+std::vector<HostArray> execute(const Executable& exe, std::span<const HostView> inputs, execution::Context ctx) {
+    const auto& p=exe.program();
+    const auto& s=exe.schedule();
+    if (inputs.size()!=p.inputs()) throw ShapeError("incorrect input count");
+    for (std::size_t i=0; i<inputs.size(); ++i) {
+        if (inputs[i].type!=p.types()[i] || inputs[i].layout.shape!=s.shapes[i])
+            throw ShapeError("host binding does not match plan");
+    }
+    if (exe.device()>=0) return on_device(exe,inputs);
+    ctx.device=-1;
+    execution::ScopedContext scope(ctx);
+    Registers owned(p.types().size());
+    auto get = [&](std::size_t id) {
+        if (id<inputs.size()) return inputs[id];
+        return std::visit([](auto& a){ return HostView(a.view()); },*owned[id]);
+    };
+    for (const auto& b:s.blocks) {
+        const auto& shape=s.shapes[b.outputs.front()];
+        if (collective(b.kind)) {
+            const auto& step=p.code()[b.begin];
+            const auto& ins=step.instruction;
+            owned[b.outputs.front()]=host_collective(step,get(ins.left),get(arity(ins.op)==2 ? ins.right : ins.left),shape);
+        } else {
+            std::vector<HostView> src;
+            for (auto id:b.inputs) src.push_back(get(id));
+            auto outputs=execute_tile(b,src,ctx,shape);
+            for (std::size_t i=0; i<b.outputs.size(); ++i) owned[b.outputs[i]]=std::move(outputs[i]);
+        }
+        for (auto i:b.inputs) if (s.last_use[i]<b.end) owned[i].reset();
+    }
+    std::vector<HostArray> results;
+    std::vector<std::size_t> refs(p.types().size());
+    for (auto id:p.outputs()) ++refs[id];
+    for (auto id:p.outputs()) {
+        if (id<inputs.size()) results.push_back(packed(inputs[id]));
+        else if (--refs[id]) results.push_back(*owned[id]);
+        else results.push_back(std::move(*owned[id]));
+    }
+    return results;
+}
+
+std::vector<HostArray> execute(const TypedProgram& p, std::span<const HostView> inputs, execution::Context ctx) {
+    std::vector<Shape> shapes;
+    for (const auto& v:inputs) shapes.push_back(v.layout.shape);
+    auto exe=ctx.device>=0 ? gpu::compile(ctx.device,p,std::move(shapes)) :
+                            Executable(p,std::move(shapes),{.split_precision=false});
+    return execute(exe,inputs,ctx);
 }
 
 }  // namespace radix::tensor

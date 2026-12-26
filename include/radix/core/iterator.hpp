@@ -16,6 +16,9 @@ class IterationPlan {
 public:
     IterationPlan(std::span<const Layout* const> inputs, const Layout& output);
 
+    // Prevalidated broadcast maps with a fresh dense destination.
+    IterationPlan(Shape shape, std::vector<Strides> inputs);
+
     [[nodiscard]] std::size_t blocks() const noexcept { return blocks_; }
     [[nodiscard]] std::size_t width() const noexcept { return width_; }
     [[nodiscard]] std::ptrdiff_t step(std::size_t operand) const noexcept { return steps_[operand].back(); }
@@ -38,6 +41,7 @@ public:
     }
 
 private:
+    void collapse();
     Shape shape_;
     std::vector<Strides> steps_;
     std::size_t blocks_{}, width_{};

@@ -52,6 +52,33 @@ int main() {
     check(rows.span()[5] == 1, "cancellation");
     check(whole.span()[0] == 8, "global sum");
     using tensor::Operation;
+    {
+        tensor::TypedProgram graph({DType::float32});
+        const auto twice=graph.append({Operation::add,0,0},DType::float32);
+        const auto square=graph.append({Operation::matmul,twice,twice},DType::float32);
+        const auto sums=graph.append({Operation::sum,square,0},DType::float32,Axes{-1});
+        graph.output(sums);
+        graph.output(graph.append({Operation::dot,sums,sums},DType::float32));
+        graph.output(graph.append({Operation::add,sums,square},DType::float32));
+        const tensor::Executable exe(graph,{{2,2}},{.split_precision=false});
+        const auto& schedule=exe.schedule();
+        check(schedule.shapes[sums]==Shape{2} && schedule.shapes[graph.outputs()[1]].empty(),
+              "individual logical shapes");
+        check(schedule.mappings.back()[0]==Strides{0,1} && schedule.blocks[1].inputs.size()==1,
+              "shared operands and explicit broadcast");
+        Array<float> matrix({2,2});
+        std::iota(matrix.span().begin(),matrix.span().end(),1.f);
+        const std::array src{tensor::HostView(matrix.view())};
+        auto values=tensor::execute(exe,src);
+        check(std::get<Array<float>>(values[0]).data()[0]==68.f &&
+              std::get<Array<float>>(values[1]).data()[0]==68.f*68+148.f*148,
+              "matrix, reduction and dot in one program");
+        const std::array reversed{tensor::HostView(matrix.view().slice(0,1,2,-1))};
+        values=tensor::execute(exe,reversed);
+        check(std::get<Array<float>>(values[0]).data()[0]==132.f,"signed rebind");
+        expect_error<ShapeError>([&]{ (void)tensor::Executable(graph,{{2,1}},{}); },
+                                 "invalid product rejected before execution");
+    }
     check(arithmetic::multiply_add(1.0f+0x1p-23f,1.0f-0x1p-23f,-1.)==-0x1p-46, "scalar promotion");
     const double limit = std::numeric_limits<double>::max();
     Array<Complex<double>> numerator({1}), denominator({1});

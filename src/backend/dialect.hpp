@@ -22,6 +22,8 @@ struct Dialect {
     bool buffer_attributes = false;
     bool (*special)(std::ostream&, tensor::Operation, const std::string&, const std::string&,
                     const std::string&) = nullptr;
+    // Optional device-specific scaled norm using arithmetic and partial_t.
+    const char* norm_body = nullptr;
 };
 const Dialect& cuda();
 const Dialect& hip();

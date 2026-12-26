@@ -1,6 +1,7 @@
 #pragma once
 #include <radix/gpu.hpp>
 #include <mutex>
+#include <cstdint>
 
 namespace radix::gpu {
 
@@ -33,7 +34,20 @@ struct Access {
 };
 Driver& driver(int device);
 std::size_t width(DType type);
-void submit(Driver&, const std::string&, std::span<void* const>, std::size_t, unsigned block = 0);
+// Dynamic parameters are data. Only text is used as the compiled-module key.
+struct KernelCode {
+    std::string text;
+    std::vector<std::uint32_t> words;
+};
+void submit(Driver&, const KernelCode&, std::span<void* const>, std::size_t, unsigned block = 0);
+
+WorkPlan sum_work(int, DType, const ReductionPlan&, bool stage);
+WorkPlan dot_work(int, DType, std::size_t length, bool flat);
+WorkPlan matrix_work(int, DType, std::size_t m, std::size_t k, std::size_t n, bool stage);
+
+void run_dot(const WorkPlan&, const View&, const View&, std::span<std::byte>, bool conjugate);
+void run_matrix(const WorkPlan&, const View&, const View&, const View&);
+void run_reduction(const WorkPlan&, const ReductionPlan&, const View&, Reduction, const View&);
 
 using Drivers = std::vector<std::unique_ptr<Driver>>;
 void discover_opencl(Drivers&, std::string&);
@@ -51,10 +65,8 @@ namespace source {
 struct Operand {
     Layout layout;
     std::size_t origin{};
-    bool flat = true;
     Operand() = default;
-    Operand(const View& v) : layout(v.layout()), origin(v.origin()),
-                             flat(is_contiguous(v.shape(),v.layout().strides)) {}
+    Operand(const View& v) : layout(v.layout()), origin(v.origin()) {}
 };
 struct Product {
     DType type;
@@ -68,15 +80,17 @@ struct Product {
     bool screen() const { return !complex_type(type) && fp64 && k >= 32 && k <= (1ULL<<40); }
 };
 enum class Pass { tiled, row, refine, dot };
-std::string product(ApiKind, const Product&, Pass, std::size_t groups = 1);
-std::string gather(ApiKind, const Product&, std::size_t count);
-std::string scatter(ApiKind, const Product&, std::size_t count);
-std::string program(ApiKind, const tensor::TypedProgram&, std::span<const View>, std::span<const View>);
-std::string mask(ApiKind, const ReductionPlan&, std::size_t origin, bool every);
-std::string gather_terms(ApiKind, const ReductionPlan&, const View&, std::size_t count);
-std::string reduction(ApiKind, const ReductionPlan&, DType, unsigned block, std::size_t groups, bool fp64, std::size_t origin);
-std::string copy(ApiKind, DType, const Layout&, std::size_t, const Layout&, std::size_t);
-std::string reduce(ApiKind, DType, const ReductionPlan&, Reduction, bool, std::size_t origin);
-std::string cast(ApiKind, const View& src, DType to);
+KernelCode product(ApiKind, const Product&, Pass, std::size_t groups = 1);
+KernelCode gather(ApiKind, const Product&, std::size_t count);
+KernelCode scatter(ApiKind, const Product&, std::size_t count);
+KernelCode program(ApiKind, const tensor::TypedProgram&, std::span<const View>, std::span<const View>);
+KernelCode mask(ApiKind, const ReductionPlan&, std::size_t origin, bool every);
+KernelCode window(ApiKind, DType, const Layout&, std::size_t origin, std::size_t start,
+                  std::size_t count, unsigned component, unsigned channels);
+KernelCode gather_terms(ApiKind, const ReductionPlan&, const View&, std::size_t count);
+KernelCode reduction(ApiKind, const ReductionPlan&, DType, unsigned block, std::size_t groups, bool fp64, std::size_t origin, std::size_t first=0);
+KernelCode copy(ApiKind, DType, const Layout&, std::size_t, const Layout&, std::size_t);
+KernelCode reduce(ApiKind, DType, const ReductionPlan&, Reduction, bool, std::size_t origin);
+KernelCode cast(ApiKind, const View& src, DType to);
 }  // namespace source
 }  // namespace radix::gpu

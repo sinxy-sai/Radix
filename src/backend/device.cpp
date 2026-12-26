@@ -207,10 +207,18 @@ void Array::download(std::span<std::byte> data) const {
 using source::Product;
 using source::Pass;
 
-void submit(Driver& d, const std::string& code, std::span<void* const> args,
+void submit(Driver& d, const KernelCode& code, std::span<void* const> args,
             std::size_t count, unsigned block) {
     std::lock_guard lock(d.mutex);
-    d.launch(code, args, count, block);
+    // Keep the write and launch ordered together on this driver's queue.
+    // The pool may reuse the parameter block only after submission.
+    const auto bytes = std::as_bytes(std::span{code.words});
+    auto params = d.pool->acquire(d, bytes.size());
+    d.write(params.get(),bytes);
+    d.stats.written_bytes += bytes.size();
+    std::vector<void*> bound{params.get()};
+    bound.insert(bound.end(),args.begin(),args.end());
+    d.launch(code.text, bound, count, block);
 }
 
 namespace {
@@ -235,17 +243,22 @@ WorkPlan plan_sum(const View& a, const ReductionPlan& plan, const View* out) {
     if (a.dtype()<DType::float32 || plan.input().shape!=a.shape() || plan.input().strides!=a.layout().strides)
         throw ShapeError("invalid sum layout or dtype");
     check_destination(a,plan.shape(),out);
+    return sum_work(a.device(),a.dtype(),plan,out && needs_reduction_buffer(a,Reduction::sum,*out));
+}
+
+WorkPlan sum_work(int device, DType type, const ReductionPlan& plan, bool stage) {
     WorkPlan w{plan.shape()};
     if (!plan.rows()) return w;
-    if (out && needs_reduction_buffer(a,Reduction::sum,*out)) {
+    if (stage) {
         w.staged = true;
-        w.temporary_bytes = memory::checked_product(plan.rows(),width(a.dtype()));
+        w.temporary_bytes = memory::checked_product(plan.rows(),width(type));
     }
     if (!plan.length()) return w;
     w.groups = std::min<std::size_t>(512,1+(plan.length()-1)/8192);
-    w.read_bytes = partial_bytes(a.device(),a.dtype(),memory::checked_product(plan.rows(),w.groups));
-    w.temporary_bytes += w.read_bytes;
-    w.route = route(a.device(),"sum",a.dtype(),false);
+    w.read_bytes = partial_bytes(device,type,memory::checked_product(plan.rows(),w.groups));
+    const auto bytes=partial_bytes(device,DType::float32,w.groups);
+    w.temporary_bytes += std::min(w.read_bytes,review::page_budget/bytes*bytes);
+    w.route = route(device,"sum",type,false);
     return w;
 }
 
@@ -258,14 +271,10 @@ WorkPlan plan_dot(const View& a, const View& b, bool conjugate, std::optional<DT
     const auto k = element_count(a.shape());
     if ((!conjugate && (a.shape().size()!=1 || b.shape().size()!=1)) || k!=element_count(b.shape()))
         throw ShapeError("GPU dot requires equal lengths");
-    WorkPlan w{};
-    if (!k) return w;
     const bool promoted = type!=a.dtype();
     const bool flat = promoted || (!a.origin() && !b.origin() && is_contiguous(a.shape(),a.layout().strides) &&
                                   is_contiguous(b.shape(),b.layout().strides));
-    w.route = route(a.device(),conjugate ? "vdot" : "dot",type,flat);
-    w.groups = std::min<std::size_t>(1024,1+(k-1)/1024);
-    w.temporary_bytes = w.read_bytes = partial_bytes(a.device(),type,w.groups);
+    auto w = dot_work(a.device(),type,k,flat);
     if (promoted) {
         const auto bytes = memory::checked_product(k,2*width(type));
         if (bytes>std::numeric_limits<std::size_t>::max()-w.read_bytes)
@@ -275,24 +284,37 @@ WorkPlan plan_dot(const View& a, const View& b, bool conjugate, std::optional<DT
     return w;
 }
 
+WorkPlan dot_work(int device, DType type, std::size_t k, bool flat) {
+    WorkPlan w{};
+    if (!k) return w;
+    w.route = route(device,"dot",type,flat);
+    w.groups = std::min<std::size_t>(1024,1+(k-1)/1024);
+    w.temporary_bytes = w.read_bytes = partial_bytes(device,type,w.groups);
+    return w;
+}
+
 WorkPlan plan_matmul(const View& a, const View& b, const View* out) {
     if (a.dtype()<DType::float32 || a.device()!=b.device() || a.dtype()!=b.dtype())
         throw std::invalid_argument("GPU matmul requires one device and one dtype");
     if (a.shape().size()!=2 || b.shape().size()!=2 || a.shape()[1]!=b.shape()[0])
         throw ShapeError("matmul requires (m,k) and (k,n)");
     const auto m = a.shape()[0], k = a.shape()[1], n = b.shape()[1];
+    check_destination(a,{m,n},out);
+    return matrix_work(a.device(),a.dtype(),m,k,n,out && (out->overlaps(a) || out->overlaps(b)));
+}
+
+WorkPlan matrix_work(int device, DType type, std::size_t m, std::size_t k, std::size_t n, bool stage) {
     WorkPlan w{{m,n}};
-    check_destination(a,w.shape,out);
     const auto cells = element_count(w.shape);
     if (!cells) return w;
-    if (!k) { w.route = "zero"; w.temporary_bytes = width(a.dtype()); return w; }
+    if (!k) { w.route = "zero"; w.temporary_bytes = width(type); return w; }
     if (cells>std::numeric_limits<unsigned>::max())
         throw ShapeError("GPU product exceeds compact index range");
-    w.route = route(a.device(),"matmul",a.dtype(),false);
-    w.staged = out && (out->overlaps(a) || out->overlaps(b));
+    w.route = route(device,"matmul",type,false);
+    w.staged = stage;
     w.rows = n==1 || (cells<=128 && k>=128);
     w.read_bytes = sizeof(unsigned);
-    w.temporary_bytes = sizeof(unsigned)*(cells+1) + (w.staged ? cells*width(a.dtype()) : 0);
+    w.temporary_bytes = sizeof(unsigned)*(cells+1) + (w.staged ? cells*width(type) : 0);
     return w;
 }
 
@@ -301,7 +323,10 @@ void dot(const Array& a, const Array& b, std::span<std::byte> dst) {
 }
 
 void dot(const View& a, const View& b, std::span<std::byte> dst, bool conjugate) {
-    const auto work = plan_dot(a,b,conjugate);
+    run_dot(plan_dot(a,b,conjugate),a,b,dst,conjugate);
+}
+
+void run_dot(const WorkPlan& work, const View& a, const View& b, std::span<std::byte> dst, bool conjugate) {
     const auto k = element_count(a.shape());
     if (dst.size()!=width(a.dtype())) throw ShapeError("invalid dot output size");
     if (!k) { std::fill(dst.begin(),dst.end(),std::byte{}); return; }
@@ -325,26 +350,31 @@ void sum(const Array& src, const std::optional<Axes>& axes, bool keepdims, std::
     sum(View(src),axes,keepdims,dst);
 }
 
-void sum(const View& src, const std::optional<Axes>& axes, bool keepdims, std::span<std::byte> dst) {
-    if (src.dtype()<DType::float32) throw std::invalid_argument("sum requires floating inputs");
-    const ReductionPlan plan(src.layout(), axes, keepdims);
+static void run_sum(const WorkPlan& work, const ReductionPlan& plan, const View& src, std::span<std::byte> dst) {
     if (dst.size() != memory::checked_product(plan.rows(), width(src.dtype())))
         throw ShapeError("incorrect GPU reduction output size");
     if (!plan.rows()) return;
     if (!plan.length()) { std::fill(dst.begin(), dst.end(), std::byte{}); return; }
     auto& d = driver(src.device());
     const auto block = std::bit_ceil(static_cast<unsigned>(std::min<std::size_t>(128, plan.length())));
-    const auto groups = plan_sum(src,plan).groups;
-    const auto count = memory::checked_product(plan.rows(), groups*(complex_type(src.dtype()) ? 2 : 1));
-    const auto n = memory::checked_product(count, block);
-    Array temp(src.device(), d.desc.fp64 ? DType::float64 : DType::float32, {count,4});
-    const auto code = source::reduction(d.api_kind, plan, src.dtype(), block, groups, d.desc.fp64, src.origin());
-    {
-        std::lock_guard lock(d.mutex);
-        void* args[]{Access::get(src.storage()), Access::get(temp)};
-        d.launch(code, args, n, block);
+    const auto groups = work.groups;
+    const auto count=memory::checked_product(plan.rows(),complex_type(src.dtype()) ? 2 : 1);
+    const auto budget=review::page_budget/partial_bytes(src.device(),DType::float32,groups);
+    // A component's partials are never split, so the merging order is fixed.
+    for (std::size_t first=0; first<count;) {
+        const auto chunk=std::min(count-first,budget);
+        Array temp(src.device(),d.desc.fp64 ? DType::float64 : DType::float32,{chunk*groups,4});
+        auto code=source::reduction(d.api_kind,plan,src.dtype(),block,groups,d.desc.fp64,src.origin(),first);
+        void* args[]{Access::get(src.storage()),Access::get(temp)};
+        submit(d,code,args,chunk*groups*block,block);
+        review::sum(src,plan,groups,temp,dst,first);
+        first+=chunk;
     }
-    review::sum(src,plan,groups,temp,dst);
+}
+
+void sum(const View& src, const std::optional<Axes>& axes, bool keepdims, std::span<std::byte> dst) {
+    const ReductionPlan plan(src.layout(),axes,keepdims);
+    run_sum(plan_sum(src,plan),plan,src,dst);
 }
 
 Array cast(const View& a, DType target) {
@@ -383,15 +413,26 @@ void reduce_into(const View& a, Reduction op, const std::optional<Axes>& axes, b
         if (complex_type(a.dtype())) throw std::invalid_argument("unordered complex reduction");
         if (!plan.length() && plan.rows()) throw ShapeError("empty extrema reduction");
     }
+    WorkPlan work{plan.shape()};
+    if (op==Reduction::sum) work=plan_sum(a,plan,&dst);
+    else work.staged=needs_reduction_buffer(a,op,dst);
+    run_reduction(work,plan,a,op,dst);
+}
+
+void run_reduction(const WorkPlan& work, const ReductionPlan& plan, const View& a, Reduction op, const View& dst) {
     if (!plan.rows()) return;
-    if (needs_reduction_buffer(a,op,dst)) {
-        copy_into(View(reduce(a,op,axes,keep)),dst);
+    if (work.staged) {
+        View tmp(Array(a.device(),dst.dtype(),plan.shape()));
+        auto direct=work;
+        direct.staged=false;
+        run_reduction(direct,plan,a,op,tmp);
+        copy_into(tmp,dst);
         return;
     }
     if (op==Reduction::sum) {
         auto storage=dst.storage();
         std::vector<std::byte> data(storage.bytes());
-        sum(a,axes,keep,data);
+        run_sum(work,plan,a,data);
         storage.upload(data);
         return;
     }
@@ -421,12 +462,17 @@ Array matmul(const Array& a, const Array& b) {
 }
 
 void matmul_into(const View& a, const View& b, const View& result) {
-    const auto work = plan_matmul(a,b,&result);
+    run_matrix(plan_matmul(a,b,&result),a,b,result);
+}
+
+void run_matrix(const WorkPlan& work, const View& a, const View& b, const View& result) {
     const auto m = a.shape()[0], k = a.shape()[1], n = b.shape()[1];
     if (!m || !n) return;
     if (work.staged) {
         const View tmp(Array(a.device(),a.dtype(),{m,n}));
-        matmul_into(a,b,tmp);
+        auto direct=work;
+        direct.staged=false;
+        run_matrix(direct,a,b,tmp);
         copy_into(tmp,result);
         return;
     }

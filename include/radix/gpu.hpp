@@ -102,6 +102,37 @@ struct WorkPlan {
     bool staged{}, rows{};
     std::string_view route = "empty";
 };
+struct BoundBlock {
+    WorkPlan work;
+    std::vector<Layout> inputs;
+    std::optional<ReductionPlan> reduction;
+};
+struct Binding {
+    std::vector<std::size_t> staged, final;
+    std::vector<BoundBlock> blocks;
+    std::size_t temporary_bytes{}, read_bytes{};
+};
+[[nodiscard]] tensor::Executable compile(int device, const tensor::TypedProgram&, std::vector<Shape> inputs);
+// An absent binding stands for fresh, contiguous storage. This also permits a
+// dry run with host inputs before any transfer or allocation on the device.
+[[nodiscard]] Binding bind(const tensor::Executable&, std::span<const std::optional<View>> inputs,
+                           std::span<const std::optional<View>> outputs);
+// Retain concrete views and all layout-dependent decisions. Unbound
+// outputs receive fresh storage on every invocation.
+class BoundPlan {
+public:
+    BoundPlan(std::shared_ptr<const tensor::Executable>, std::vector<std::optional<View>> inputs,
+              std::vector<std::optional<View>> outputs);
+    [[nodiscard]] const Binding& description() const noexcept { return binding_; }
+    // Each returned view describes the logical result, including the
+    // origin and strides of a user-supplied destination.
+    [[nodiscard]] std::vector<View> run(std::span<const View> inputs) const;
+private:
+    std::shared_ptr<const tensor::Executable> exe_;
+    std::vector<std::optional<View>> inputs_, outputs_;
+    Binding binding_;
+};
+void evaluate_into(const tensor::Executable&, std::span<const View> inputs, std::span<const View> outputs);
 [[nodiscard]] WorkPlan plan_sum(const View&, const ReductionPlan&, const View* out=nullptr);
 // A frontend can request a lossless promotion of both operands before the dot.
 [[nodiscard]] WorkPlan plan_dot(const View&, const View&, bool conjugate=false,

@@ -10,7 +10,7 @@ from radix import arithmetic as ar, core, elementary as el
 
 
 def test_public_api():
-    assert version("radix-math") == radix.__version__ == "0.5.0.dev21"
+    assert version("radix-math") == radix.__version__ == "0.5.0.dev22"
     assert isinstance(core.fma_enabled, bool)
     assert not core.fma_enabled or core.backend in ("avx2", "avx512")
     if os.getenv("RADIX_DISABLE_FMA") == "1" or os.getenv("RADIX_DISABLE_SIMD") == "1":

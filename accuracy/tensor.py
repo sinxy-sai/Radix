@@ -7,7 +7,7 @@ from pathlib import Path
 import gmpy2 as g
 import numpy as np
 
-from radix import core, gpu, linalg
+from radix import core, gpu, linalg, tensor
 from radix import complex as cx
 
 
@@ -51,7 +51,28 @@ def label(d):
     return f"gpu:{d.index} {d.backend} {d.name}"
 
 
-def rows(dtype, devices):
+def graph_rows(name, devices, bits, op, args, expected, *, vectors=False):
+    """Evaluate the same MPFR cases through compiled programs, reusing vector plans."""
+    for d in (None, *devices):
+        data = args if d is None else tuple(gpu.asarray(a, device=d) for a in args)
+        samples = (data,)
+        if vectors:
+            samples = (tuple(a[i] for a in data) for i in range(data[0].shape[0]))
+        plan = None
+        results = []
+        for inputs in samples:
+            if plan is None:
+                root = op(*map(tensor.lazy, inputs))
+                plan = tensor.plan(root, device="cpu" if d is None else d)
+            value = plan(*inputs)
+            if isinstance(value, gpu.Array):
+                value = value.numpy()
+            results.append(value)
+        yield check("graph_" + name, "CPU" if d is None else label(d), bits,
+                    results if vectors else results[0], expected)
+
+
+def rows(dtype, devices, *, graphs=False):
     bits = np.finfo(dtype).bits
     rng = np.random.default_rng(1605)
     limit = 55 if bits == 32 else 480
@@ -76,6 +97,8 @@ def rows(dtype, devices):
         for d in devices:
             yield check(name, label(d), bits, gpu.asarray(data, device=d.index).sum(axis), expected)
         yield check(name, "NumPy", bits, np.sum(data, axis=axis), expected)
+        if graphs:
+            yield from graph_rows(name, devices, bits, lambda z: z.sum(axis), (data,), expected)
 
     mat = random((129, 385))
     vector = random(385)
@@ -86,6 +109,8 @@ def rows(dtype, devices):
         result = linalg.matvec(gpu.asarray(mat, device=d), gpu.asarray(vector, device=d))
         yield check("matvec", label(d), bits, result.numpy(), expected)
     yield check("matvec", "NumPy", bits, mat @ vector, expected)
+    if graphs:
+        yield from graph_rows("matvec", devices, bits, linalg.matvec, (mat, vector), expected)
 
     # A rectangular, multi-column product exercises row/column indexing,
     # cancellation, exceptional exponent ranges and scalar replay.
@@ -98,6 +123,8 @@ def rows(dtype, devices):
         result = gpu.asarray(lhs,device=d) @ gpu.asarray(rhs,device=d)
         yield check("matmul",label(d),bits,result.numpy(),expected)
     yield check("matmul","NumPy",bits,lhs@rhs,expected)
+    if graphs:
+        yield from graph_rows("matmul", devices, bits, tensor.matmul, (lhs, rhs), expected)
 
     shape = (64, 257)
     u = random(shape) + 1j*random(shape)
@@ -111,10 +138,14 @@ def rows(dtype, devices):
             op = getattr(cx,name)
             result = [op(gpu.asarray(x,device=d),gpu.asarray(y,device=d)) for x,y in zip(u,v)]
             yield check("complex_"+name,label(d),bits,result,expected)
+        if graphs:
+            yield from graph_rows("complex_"+name, devices, bits, getattr(cx, name), (u, v), expected, vectors=True)
     expected = [[exact_dot(x,y,bits) for y in v[:9]] for x in u[:13]]
     for d in devices:
         result = gpu.asarray(u[:13],device=d) @ gpu.asarray(v[:9].T,device=d)
         yield check("complex_matmul",label(d),bits,result.numpy(),expected)
+    if graphs:
+        yield from graph_rows("complex_matmul", devices, bits, cx.matmul, (u[:13], v[:9].T), expected)
 
     # Non-power-of-two lengths span several blocks. Reverse the canceling
     # halves so the group reduction cannot rely on local cancellation.
@@ -132,11 +163,14 @@ def rows(dtype, devices):
     for d in devices:
         actual = [linalg.dot(gpu.asarray(a,device=d),gpu.asarray(b,device=d)) for a,b in zip(x,y)]
         yield check("long_dot",label(d),bits,actual,expected)
+    if graphs:
+        yield from graph_rows("long_dot", devices, bits, linalg.dot, (x, y), expected, vectors=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", required=True, type=Path)
+    parser.add_argument("--graphs", action="store_true", help="also check reusable native execution plans")
     args = parser.parse_args()
     devices = gpu.devices()
     # Enough bits to contain the whole binary64 product range plus carries.
@@ -144,7 +178,7 @@ def main():
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow(["operation", "backend", "component_bits", "results", "mismatched_components"])
         for dtype in (np.float32, np.float64):
-            for row in rows(dtype, [d for d in devices if dtype is np.float32 or d.fp64]):
+            for row in rows(dtype, [d for d in devices if dtype is np.float32 or d.fp64], graphs=args.graphs):
                 print(row, flush=True)
                 writer.writerow(row)
 

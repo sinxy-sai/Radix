@@ -22,6 +22,8 @@ struct HostView {
 
 using HostArray = std::variant<Array<Mask>,Array<std::int32_t>,Array<float>,Array<double>,
                                Array<Complex<float>>,Array<Complex<double>>>;
+[[nodiscard]] std::vector<HostArray> execute(const Executable&, std::span<const HostView>,
+                                            execution::Context = execution::current_context());
 [[nodiscard]] std::vector<HostArray> execute(const TypedProgram&, std::span<const HostView>,
                                             execution::Context = execution::current_context());
 
