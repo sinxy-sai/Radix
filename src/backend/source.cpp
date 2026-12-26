@@ -34,8 +34,9 @@ struct Kernel : std::ostringstream {
 
     std::string finish() const {
         auto src = str();
-        // Metal uses unsigned long for its 64-bit index literals.
-        if (lang.buffer_attributes)
+        // Match the literal width to idx_t. Both OpenCL C and Metal use
+        // ulong for 64-bit indices, including wrapped negative strides.
+        if (std::string_view(lang.index_type) == "ulong")
             for (auto i = src.find("ULL"); i != std::string::npos; i = src.find("ULL",i+2)) src.erase(i+2,1);
         return src;
     }

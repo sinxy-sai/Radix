@@ -192,6 +192,18 @@ def test_interleaved_views_and_layout_query(d):
 
 
 @on_device
+def test_large_broadcast_reduction(d):
+    # 257 partial groups and a non-power-of-two tail. Both the reduction
+    # and the exceptional replay must address the single underlying value.
+    n = (1 << 21) + 1
+    data = gpu.asarray(np.array([1., np.inf], dtype="f4"), device=d)
+    for i, expected in enumerate((n, np.inf)):
+        x = data[i:i+1].broadcast_to((n,))
+        assert gpu.plan("sum", x).groups == 257
+        assert x.sum() == expected
+
+
+@on_device
 def test_only_retry_logical_row(d):
     data = np.ones(1<<20,"f4")
     data[33] = np.inf

@@ -43,6 +43,13 @@ int main() {
         check(text.find(gpu::source::dialect(api).entry)!=std::string::npos,"backend entry point");
         if (!wide) check(text.find("ULL")==std::string::npos && text.find("double")==std::string::npos,
                          "Metal must not emit 64-bit float or CUDA literals");
+        if (api==gpu::ApiKind::opencl || api==gpu::ApiKind::metal) {
+            const ReductionPlan broadcast({{2097153},{0}},std::nullopt,false);
+            const auto sum = gpu::source::reduction(api,broadcast,DType::float32,128,257,wide,0);
+            check(sum.find("typedef ulong idx_t;")!=std::string::npos &&
+                  sum.find("2097153UL")!=std::string::npos && sum.find("ULL")==std::string::npos,
+                  "large broadcast reduction requires 64-bit ulong indices and literals");
+        }
     }
 
     // Exercise the Metal binding budget on hosts without a Metal driver.

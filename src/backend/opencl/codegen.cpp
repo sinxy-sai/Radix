@@ -18,7 +18,7 @@ void preamble(std::ostream& out, bool fp64) {
 
 const Dialect& opencl() {
     static const Dialect value{preamble, R"(__kernel )", "__global ", "as_float(as_uint(x)-1u)", "as_double(as_ulong(x)-1UL)",
-        "){idx_t i=get_global_id(0);\n"};
+        "){idx_t i=get_global_id(0);\n", "", "ulong"};
     return value;
 }
 }  // namespace radix::gpu::source
