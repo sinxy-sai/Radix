@@ -33,8 +33,8 @@ def kernel_for(name: str, dtype: DTypeLike, size: SupportsIndex, *, broadcast: b
     count = operator.index(size)
     if count < 0:
         raise ValueError("negative array length")
-    from . import arithmetic, elementary
-    if name in arithmetic._extra or name in elementary._extra or name == "scalbn":
+    from ._expression import MULTI
+    if name in MULTI or name == "scalbn":
         return "scalar"
     return _native.kernel_for(name, dt.itemsize * 8, count, broadcast)
 

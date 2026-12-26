@@ -37,28 +37,7 @@ bool amd_19h_74h() noexcept {
 #endif
 }
 
-enum class Group { basic, rounding, remainder, root, elementary, wide_float, short_math, ternary };
-struct Entry { Op op; std::string_view name; Group group; };
-#define RADIX_ENTRY(op, group) Entry{Op::op, #op, Group::group}
-constexpr std::array entries{
-    RADIX_ENTRY(none, basic), RADIX_ENTRY(abs, rounding), RADIX_ENTRY(trunc, rounding),
-    RADIX_ENTRY(floor, rounding), RADIX_ENTRY(ceil, rounding), RADIX_ENTRY(round, basic),
-    RADIX_ENTRY(add, basic), RADIX_ENTRY(subtract, basic), RADIX_ENTRY(multiply, basic),
-    RADIX_ENTRY(divide, basic), RADIX_ENTRY(fmod, remainder), RADIX_ENTRY(sqrt, root),
-    RADIX_ENTRY(exp, wide_float), RADIX_ENTRY(exp2, elementary), RADIX_ENTRY(expm1, elementary),
-    RADIX_ENTRY(log, short_math), RADIX_ENTRY(log2, elementary), RADIX_ENTRY(log10, elementary),
-    RADIX_ENTRY(log1p, elementary), RADIX_ENTRY(pow, elementary), RADIX_ENTRY(sin, wide_float),
-    RADIX_ENTRY(cos, wide_float), RADIX_ENTRY(tan, wide_float), RADIX_ENTRY(asin, elementary),
-    RADIX_ENTRY(acos, short_math), RADIX_ENTRY(atan, short_math), RADIX_ENTRY(atan2, elementary),
-    RADIX_ENTRY(multiply_add, ternary)
-};
-#undef RADIX_ENTRY
-static_assert(entries.size() == static_cast<unsigned>(Op::count));
-static_assert([] {
-    for (unsigned i = 0; i < entries.size(); ++i)
-        if (static_cast<unsigned>(entries[i].op) != i) return false;
-    return true;
-}());
+using Group = tensor::CpuGroup;
 
 // Resolve the CPU-dependent choices once. At the call site only the
 // array length and possible broadcast can still change the route.
@@ -69,7 +48,7 @@ struct Route {
 
 struct Policy {
     bool tuned = false;
-    std::array<Route, entries.size()> single{}, dual{};
+    std::array<Route, tensor::operations.size()> single{}, dual{};
 
     Policy() noexcept {
         if (sve_enabled() || neon_enabled()) {
@@ -88,9 +67,12 @@ struct Policy {
         for (bool fp32 : {false, true}) {
             const unsigned lanes = fp32 ? 8 : 4;
             auto& table = fp32 ? single : dual;
-            for (auto [op, name, group] : entries) {
+            for (std::size_t i = 0; i < tensor::operations.size(); ++i) {
+                const auto op = static_cast<Op>(i);
+                const auto group = tensor::operations[i].cpu;
                 auto& route = table[static_cast<unsigned>(op)];
                 switch (group) {
+                    case Group::scalar: break;
                     case Group::root:
                     case Group::ternary:
                         route = {Kernel::avx2, lanes};
@@ -132,11 +114,6 @@ const Policy& policy() noexcept {
 
 const char* cpu_profile() noexcept { return policy().tuned ? "amd_19h_74h" : "generic"; }
 
-Op operation(std::string_view name) noexcept {
-    for (auto entry : entries) if (name == entry.name) return entry.op;
-    return Op::none;
-}
-
 const char* kernel_name(Kernel kernel) noexcept {
     switch (kernel) {
         case Kernel::neon: return "neon";
@@ -150,7 +127,7 @@ const char* kernel_name(Kernel kernel) noexcept {
 }
 
 Kernel select(Op op, unsigned bits, std::size_t n, bool broadcast) noexcept {
-    if ((bits != 32 && bits != 64) || op <= Op::none || op >= Op::count) return Kernel::scalar;
+    if ((bits != 32 && bits != 64) || op < Op::add || op >= Op::count) return Kernel::scalar;
     const auto& host = policy();
     const auto& route = (bits == 32 ? host.single : host.dual)[static_cast<unsigned>(op)];
     if (n < route.minimum || !n) return Kernel::scalar;

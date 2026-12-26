@@ -4,13 +4,10 @@ from numpy.typing import ArrayLike
 
 from ._arrays import RealArray, binary, unary
 from ._core import elementary as _native
-from ._expression import Operators, _real, function as _function
+from ._expression import FRONTENDS as _frontends, Operators, _real, function as _function
 from ._core.core import on_gpu as _on_gpu
 
-__all__ = [
-    "sqrt", "exp", "expm1", "exp2", "log", "log1p", "log2", "log10", "pow",
-    "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
-]
+__all__ = [op for op, (api, _, fast) in _frontends.items() if api == "elementary" and fast]
 
 
 @_native._fast_sqrt
@@ -173,8 +170,8 @@ def atan2(y: ArrayLike, x: ArrayLike, *, out: RealArray | None = None, device=No
     return _native.atan2(y, x, binary)
 
 _REAL_KERNELS = tuple(__all__)
-_extra = ("hypot", "cbrt", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
-          "sinpi", "cospi", "sincos", "frexp", "ldexp", "modf")
+_extra = (*(op for op, (api, _, fast) in _frontends.items() if api == "elementary" and not fast),
+          "sincos", "frexp", "modf")
 for _op in _extra:
     globals()[_op] = _function(_op, real_only=True)
 scalbn = ldexp

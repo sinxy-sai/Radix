@@ -77,6 +77,7 @@ struct Native : Driver {
             throw ShapeError("GPU grid exceeds driver limit");
         auto it = modules.find(src);
         if (it == modules.end()) {
+            ++stats.compilations;
             auto binary = compile(src);
             Module module;
             check_native(api.load(&module.handle, binary.data()),"GPU module load");
@@ -85,6 +86,7 @@ struct Native : Driver {
                 if (modules.size() >= 64) {
                     auto old = modules.begin();
                     check_native(api.sync(),"GPU module eviction");
+                    ++stats.synchronizations;
                     api.unload(old->second.handle);
                     modules.erase(old);
                 }
@@ -98,6 +100,7 @@ struct Native : Driver {
         for (auto& ptr : values) args.push_back(&ptr);
         check_native(api.launch(it->second.function,static_cast<unsigned>(grid),1,1,block,1,1,
                                 0,nullptr,args.data(),nullptr),"GPU kernel launch");
+        ++stats.launches;
     }
 };
 

@@ -26,6 +26,19 @@ struct BackendStatus {
     std::string reason;
 };
 [[nodiscard]] std::vector<BackendStatus> backend_status();
+struct Capability {
+    bool supported;
+    std::string_view reason, implementation;
+    std::string_view result = "device", review = "none";
+};
+[[nodiscard]] Capability capability(int device, tensor::Operation op, DType compute);
+[[nodiscard]] Capability capability(int device, std::string_view name, DType compute);
+struct Statistics {
+    std::size_t launches{}, static_launches{}, compilations{}, synchronizations{};
+    std::size_t copies{}, read_bytes{}, written_bytes{}, host_reviews{}, replayed{};
+    bool cuda_static{};
+};
+[[nodiscard]] Statistics statistics(int device);
 [[nodiscard]] bool supports(int device, tensor::Operation op, DType compute);
 void synchronize(int device);
 
@@ -55,22 +68,48 @@ private:
     std::shared_ptr<void> memory_;
 };
 
+// Retains the underlying allocation. Origins and signed strides use elements.
+class View {
+public:
+    explicit View(Array storage);
+    View(Array storage, Layout layout, std::size_t origin, bool writable);
+    [[nodiscard]] const Array& storage() const noexcept { return storage_; }
+    [[nodiscard]] int device() const noexcept { return storage_.device(); }
+    [[nodiscard]] DType dtype() const noexcept { return storage_.dtype(); }
+    [[nodiscard]] const Layout& layout() const noexcept { return layout_; }
+    [[nodiscard]] const Shape& shape() const noexcept { return layout_.shape; }
+    [[nodiscard]] std::size_t origin() const noexcept { return origin_; }
+    [[nodiscard]] bool writable() const noexcept { return writable_; }
+    [[nodiscard]] bool overlaps(const View& other) const;
+    [[nodiscard]] bool identical(const View& other) const;
+private:
+    Array storage_;
+    Layout layout_;
+    std::size_t origin_;
+    bool writable_;
+};
+
+void evaluate_into(const tensor::TypedProgram&, std::span<const View> inputs, std::span<const View> outputs);
+void copy_into(const View& src, const View& dst);
+[[nodiscard]] Array reduce_mask(const View&, const std::optional<Axes>& axes, bool keep, bool every);
 [[nodiscard]] Array evaluate(const tensor::Program& program, std::span<const Array> inputs);
 // Origins and strides are in elements. Source and destination allocations
 // must be distinct, so even reversed or transposed copies are race-free.
 void copy_into(const Array& src, const Layout& from, std::size_t start,
                Array& dst, const Layout& to, std::size_t origin);
+void reduce_into(const View& src, Reduction op, const std::optional<Axes>& axes, bool keepdims, const View& dst);
+[[nodiscard]] Array reduce(const View& src, Reduction op, const std::optional<Axes>& axes, bool keepdims);
 [[nodiscard]] Array reduce(const Array& src, Reduction op, const std::optional<Axes>& axes, bool keepdims);
-[[nodiscard]] Array component(const Array& a, bool phase);
 // Widen components or add a zero imaginary component on the same device.
-[[nodiscard]] Array cast(const Array& a, DType target);
+[[nodiscard]] Array cast(const View& a, DType target);
 // Explicit conversion for graph outputs and requested narrowing.
-[[nodiscard]] Array convert(const Array& a, DType target);
+[[nodiscard]] Array convert(const View& a, DType target);
 // Both vectors must have matching storage. Returns one host scalar.
 void dot(const Array& a, const Array& b, std::span<std::byte> dst);
 [[nodiscard]] Array matmul(const Array& a, const Array& b);
 // Compensated partials on device, with final rounding and exceptional
 // replay on the host. Destination is host memory in the input precision.
+void sum(const View& src, const std::optional<Axes>& axes, bool keepdims, std::span<std::byte> dst);
 void sum(const Array& src, const std::optional<Axes>& axes, bool keepdims, std::span<std::byte> dst);
 
 }  // namespace radix::gpu

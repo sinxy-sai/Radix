@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev19")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev20")
 
 option(RADIX_ENABLE_OPENCL "Build the optional dynamically loaded OpenCL GPU backend" ON)
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
@@ -79,7 +79,9 @@ radix_register_avx512(linalg src/linalg/kernels/gemm512.cpp)
 radix_register_avx512(linalg src/linalg/kernels/reduce512.cpp)
 radix_register_vnni(linalg src/linalg/kernels/fixed512.cpp)
 
-radix_module(backend src/backend/device.cpp src/backend/source.cpp)
+radix_module(backend src/backend/execute.cpp src/backend/review.cpp src/backend/device.cpp src/backend/source.cpp
+    src/backend/cuda/codegen.cpp src/backend/hip/codegen.cpp
+    src/backend/opencl/codegen.cpp src/backend/metal/codegen.cpp)
 target_link_libraries(radix_backend PRIVATE radix::arithmetic ${CMAKE_DL_LIBS})
 include(cmake/Devices.cmake)
 

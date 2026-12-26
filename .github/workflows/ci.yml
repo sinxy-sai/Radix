@@ -2,6 +2,7 @@ name: Radix checks
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -9,6 +10,10 @@ on:
         description: Run the full MPFR release suite
         type: boolean
         default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -139,7 +144,7 @@ jobs:
               raise SystemExit("Apple CI requires a Metal device to validate generated kernels")
           PY
       - name: Compile Metal kernels and check device semantics
-        run: python -m pytest -q -rs tests/python/test_devices.py tests/python/test_gpu.py tests/python/test_dev19.py
+        run: python -m pytest -q -rs tests/python/test_devices.py tests/python/test_gpu.py tests/python/test_dev19.py tests/python/test_dev20.py
       - name: Check Metal elementary functions against MPFR and MPC
         if: ${{ !cancelled() && steps.apple_setup.outcome == 'success' }}
         run: python -m pytest -v -s accuracy/test_extended.py

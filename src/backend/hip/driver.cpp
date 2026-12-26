@@ -89,15 +89,16 @@ struct HipDriver final : Native<HipContext> {
 };
 }  // namespace
 
-void discover_hip(Drivers& result) {
+void discover_hip(Drivers& result, std::string& reason) {
     static const Hip lib;
     static const Functions api(lib);
     int count{};
-    if (api.count(&count) || count<=0) return;
+    check_native(api.count(&count),"HIP device count");
+    if (count<=0) return;
     static const HipCompiler compiler;
     for (int i=0; i<count; ++i) {
         try { result.push_back(std::make_unique<HipDriver>(api,i,compiler)); }
-        catch (const std::runtime_error&) {}
+        catch (const std::runtime_error& e) { reason += "device "+std::to_string(i)+": "+e.what()+"\n"; }
     }
 }
 }  // namespace radix::gpu

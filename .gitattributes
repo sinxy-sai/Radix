@@ -1,5 +1,7 @@
 * text=auto
 *.cpp text eol=lf
+*.cu text eol=lf
+*.mm text eol=lf
 *.hpp text eol=lf
 *.py text eol=lf
 *.toml text eol=lf

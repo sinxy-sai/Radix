@@ -4,14 +4,14 @@ from numpy.typing import ArrayLike
 
 from ._arrays import RealArray, binary, ternary, unary
 from ._core import arithmetic as _native
-from ._expression import Operators, _real, function as _function
+from ._expression import FRONTENDS as _frontends, Operators, _real, function as _function
 from ._core.core import on_gpu as _on_gpu
 
 BigInt = _native.BigInt
 FixedPoint = _native.FixedPoint
 
-__all__ = ["BigInt", "FixedPoint", "abs", "trunc", "floor", "ceil", "round",
-           "add", "subtract", "multiply", "divide", "fmod", "multiply_add"]
+__all__ = ["BigInt", "FixedPoint", *(op for op, (api, _, _) in _frontends.items()
+                                     if api == "arithmetic_real")]
 
 
 @_native._fast_abs
@@ -123,10 +123,7 @@ def multiply_add(x: ArrayLike, y: ArrayLike, z: ArrayLike, *, out: RealArray | N
 
 # The original MPFR harness has scalar real references for this subset.
 _REAL_KERNELS = tuple(n for n in __all__ if n not in ("BigInt", "FixedPoint"))
-_extra = ("negate", "rint", "copysign", "nextafter", "fma", "floor_divide", "remainder",
-          "ieee_remainder", "divmod", "minimum", "maximum", "fmin", "fmax", "clip", "isfinite",
-          "isnan", "isinf", "signbit", "equal", "not_equal", "less", "less_equal", "greater",
-          "greater_equal", "logical_and", "logical_or", "logical_xor", "logical_not", "where")
+_extra = (*(op for op, (api, _, _) in _frontends.items() if api == "arithmetic"), "divmod")
 for _op in _extra:
     globals()[_op] = _function(_op)
 __all__ += list(_extra)

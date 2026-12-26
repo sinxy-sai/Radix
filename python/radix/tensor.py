@@ -29,13 +29,18 @@ def _reduce(x, operation, axis, keepdims, out, device):
         a = gpu.asarray(x, device=None if target < 0 else target)
         if a.dtype.kind not in "fc":
             a = gpu._coerce(a, a.device, _result_type((a.dtype,)))
-        if operation == 0 and not isinstance(out, gpu.Array):
-            value = _native.gpu_sum(a._handle, axes, keepdims)
+        if isinstance(out, gpu.Array):
+            if not out.writeable:
+                raise ValueError("read-only output")
+            dtype = np.empty((), dtype=a.dtype).real.dtype if operation == 5 else a.dtype
+            if out.dtype != dtype:
+                raise TypeError("wrong output dtype")
+            _native.gpu_reduce_into(a._native_view, operation, axes, keepdims, out._native_view)
+            return out
+        if operation == 0:
+            value = _native.gpu_sum(a._native_view, axes, keepdims)
         else:
-            result = gpu.Array(_native.gpu_reduce(a._handle, operation, axes, keepdims))
-            if isinstance(out, gpu.Array):
-                return _write(result, out)
-            value = result.numpy()
+            value = gpu.Array(_native.gpu_reduce(a._native_view, operation, axes, keepdims)).numpy()
     else:
         a = np.asarray(x)
         dtype = _result_type((a.dtype,))
@@ -105,14 +110,7 @@ def _mask_reduce(x, axis, keepdims, out, device, every):
         v = _operand(x, device)
         a = gpu.asarray(v, device=None if target < 0 else target)
         axes = None if axis is None else axis if isinstance(axis, tuple) else (operator.index(axis),)
-        data = gpu._coerce(a, a.device, np.dtype("f4"))
-        # A product of zeros and ones is exact. Invert before and after for any.
-        if not every:
-            data = (np.float32(1)-data).eval()
-        p = gpu.Array(_native.gpu_reduce(data._handle, 2, axes, keepdims))
-        if not every:
-            p = (np.float32(1)-p).eval()
-        value = gpu._coerce(p, p.device, np.dtype(bool))
+        value = gpu.Array(_native.gpu_mask(a._native_view, axes, keepdims, every))
         if isinstance(out, gpu.Array):
             return _write(value, out)
         value = value.numpy()

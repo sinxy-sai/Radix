@@ -1,8 +1,43 @@
 #include <radix/core/program.hpp>
 #include <radix/core/error.hpp>
 #include <utility>
+#include <algorithm>
 
 namespace radix::tensor {
+
+namespace {
+bool register_type(DType t) {
+    return t == DType::boolean || t == DType::int32 || (t >= DType::float32 && t <= DType::complex128);
+}
+}
+
+TypedProgram::TypedProgram(std::vector<DType> inputs) : inputs_(inputs.size()), types_(std::move(inputs)) {
+    if (!inputs_ || inputs_ > 64 || !std::all_of(types_.begin(), types_.end(), register_type))
+        throw ShapeError("invalid typed program inputs");
+}
+
+std::size_t TypedProgram::append(Instruction ins, DType compute) {
+    if (code_.size() >= 256 || ins.left >= types_.size() || !register_type(compute))
+        throw ShapeError("invalid typed instruction");
+    DType result = compute;
+    if (ins.op != Operation::cast) {
+        if (ins.op < Operation::add || ins.op >= Operation::count) throw ShapeError("invalid opcode");
+        const auto spec = signature(ins.op, compute);
+        const std::array operands{ins.left, ins.right, ins.third};
+        for (unsigned i = 0; i < info(ins.op).arity; ++i)
+            if (operands[i] >= types_.size() || types_[operands[i]] != spec.operands[i])
+                throw ShapeError("invalid operand register or type");
+        result = spec.result;
+    }
+    code_.push_back({ins, compute});
+    types_.push_back(result);
+    return types_.size()-1;
+}
+
+void TypedProgram::output(std::size_t reg) {
+    if (reg >= types_.size() || outputs_.size() >= 64) throw ShapeError("invalid output register");
+    outputs_.push_back(reg);
+}
 
 Program::Program(std::size_t count, std::vector<Instruction> code)
     : inputs_(count), code_(std::move(code)) {
