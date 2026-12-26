@@ -3,6 +3,7 @@
 #include "dtypes.hpp"
 #include "strided.hpp"
 #include <pybind11/stl.h>
+#include <algorithm>
 #include <cstring>
 
 namespace {
@@ -99,10 +100,19 @@ void bind_gpu(py::module_ m) {
         else if (name=="matmul" && b)
             w = gpu::plan_matmul(a,*b,out);
         else if ((name=="dot" || name=="vdot") && b) {
-            w = gpu::plan_dot(a,*b,name=="vdot");
-            if (out && (out->dtype()!=a.dtype() || !out->writable() ||
+            // Python vdot enters through radix.complex, which promotes real
+            // arguments before submission. A native real dot stays real.
+            const auto type = name=="vdot" ? computation_type(a.dtype(),DType::complex64) : a.dtype();
+            w = gpu::plan_dot(a,*b,name=="vdot",type);
+            if (out && (out->dtype()!=type || !out->writable() ||
                         out->device()!=a.device() || !out->shape().empty()))
                 throw ShapeError("invalid dot output");
+            if (out) {
+                // The host scalar is uploaded after the partials are released.
+                w.staged = true;
+                w.temporary_bytes = std::max(w.temporary_bytes,
+                    static_cast<std::size_t>(binding::dtype(type).itemsize()));
+            }
         } else throw ShapeError("invalid GPU operation or operand count");
         return py::make_tuple(py::tuple(py::cast(w.shape)),w.temporary_bytes,w.read_bytes,
                               w.groups,w.staged,w.rows,w.route);

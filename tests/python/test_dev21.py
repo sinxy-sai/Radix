@@ -17,6 +17,82 @@ def host(a):
     return a.numpy() if isinstance(a, gpu.Array) else a
 
 
+def test_planning_validates_host_aliases():
+    a = np.arange(12, dtype="f4")
+    x = t.lazy(a[:-1])
+    for call in (t.plan, t.evaluate):
+        with pytest.raises(core.ShapeError, match="overlapping"):
+            call(-x, device="cpu", out=a[1:])
+    t.plan(-x, device="cpu", out=a[:-1])
+    np.testing.assert_equal(a, np.arange(12, dtype="f4"))
+
+
+@on_backend
+def test_bare_array_and_expressions_share_one_graph(d):
+    h = np.arange(16, dtype="f4")
+    a = array(h, d)
+    x = t.lazy(a) + a
+    roots = (a, x, x*x)
+    if d != "cpu":
+        before = gpu.statistics(d)
+    info = t.plan(roots)
+    assert info.operations == ("add", "multiply") and len(info.blocks) == 1
+    values = t.evaluate(roots)
+    if d != "cpu":
+        after = gpu.statistics(d)
+        assert after.launches-before.launches == 2  # one block and one input copy
+        assert after.copies-before.copies == 1
+    for v, expected in zip(values, (h, 2*h, 4*h*h)):
+        np.testing.assert_equal(host(v), expected)
+
+
+@on_device
+def test_planning_uses_bound_output_layout(d):
+    h = np.arange(16, dtype="f4")
+    a = gpu.asarray(h, device=d)
+    x = t.lazy(a) + a
+    dst = gpu.empty((32,), dtype="f4", device=d)[::2]
+    # Only the last target of a repeated output is bound to the kernel.
+    plan = t.plan((x, x), out=(dst, None))
+    assert plan.blocks[0].route == gpu.explain("add", device=d).route
+    values = t.evaluate((x, x), out=(dst, None))
+    for v in values:
+        np.testing.assert_equal(v.numpy(), h+h)
+    if d.fp64:
+        y = t.lazy(a).astype("f8")
+        dst = gpu.empty((32,), dtype="f8", device=d)[::2]
+        assert t.plan((y, y), out=(dst, None)).temporary_bytes == 0
+        assert t.plan((y, y), out=(None, dst)).temporary_bytes == dst.nbytes
+        plan = t.plan((y, y+y), out=(dst, None))
+        assert len(plan.blocks) == 2
+        assert plan.blocks[1].route == gpu.explain("add", "f8", device=d, layout="strided").route
+        before = gpu.statistics(d)
+        _, total = t.evaluate((y, y+y), out=(dst, None))
+        assert gpu.statistics(d).static_launches == before.static_launches
+        np.testing.assert_equal(total.numpy(), h+h)
+
+
+@on_device
+def test_vdot_plan_accounts_for_complex_promotion(d):
+    a = gpu.asarray(np.arange(16, dtype="f4"), device=d)
+    dst = gpu.empty((), dtype="c8", device=d)
+    before = gpu.statistics(d)
+    plan = gpu.plan("vdot", a, a, out=dst)
+    dot = gpu.plan("dot", a, a)
+    assert plan.staged and not dot.staged
+    assert plan.read_bytes == 2*dot.read_bytes
+    assert plan.temporary_bytes == plan.read_bytes + 2*a.size*dst.dtype.itemsize
+    assert plan.route == gpu.explain("vdot", device=d).route != "cuda_static"
+    with pytest.raises(core.ShapeError):
+        gpu.plan("vdot", a, a, out=a[0])
+    assert gpu.statistics(d) == before
+    assert cx.vdot(a, a, out=dst) is dst
+    after = gpu.statistics(d)
+    assert after.read_bytes-before.read_bytes == plan.read_bytes
+    assert after.static_launches == before.static_launches
+    assert dst.numpy()[()] == 1240+0j
+
+
 @on_backend
 def test_typed_round_trip(d):
     h = np.array([-0., 3., -.125, 5., -2., np.inf], "f4")

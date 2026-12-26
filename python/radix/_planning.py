@@ -4,7 +4,7 @@ from math import prod
 
 from . import core
 from ._core import core as _native
-from ._expression import _devices, _lower, _overlaps, lazy
+from ._expression import _check_host_aliases, _devices, _lower, _overlaps, lazy
 
 
 class Block(NamedTuple):
@@ -57,6 +57,8 @@ def plan(expr, *, device=None, out=None):
     inputs, p = _lower(roots, index, inspect=True)
     limit, steps, schedule, last, peak = _native.execution_plan(p, index)
     operations, types, outputs = p.operations, p.types, tuple(p.outputs)
+    if index < 0 and (isinstance(expr, tuple) or roots[0].op is not None):
+        _check_host_aliases(inputs, targets, p)
     blocks, active = [], {}
     staged = set()
     if index >= 0:
@@ -69,14 +71,26 @@ def plan(expr, *, device=None, out=None):
     extra = sum(types[outputs[i]].itemsize for i in staged)
     high = 0
 
-    def flat(a):
+    # execute_blocks binds the last destination for a repeated register.
+    # A later block reads this exact view, including its offset and strides.
+    final = {reg: i for i, reg in enumerate(outputs)}
+
+    def flat(reg):
+        if reg < len(inputs):
+            a = inputs[reg]
+            if a.shape != shape:
+                return False
+        else:
+            i = final.get(reg)
+            if i is None or i in staged:
+                return True
+            a = targets[i]
         return not isinstance(a, gpu.Array) or (a.is_contiguous and not a._origin)
 
     for begin, end, args, exported, conversion in schedule:
         route = "cpu"
         if index >= 0:
-            direct = all(i >= len(inputs) or inputs[i].shape == shape and flat(inputs[i]) for i in args)
-            direct &= all(i in staged or flat(dst) for i, dst in enumerate(targets) if outputs[i] in exported)
+            direct = all(map(flat, args)) and all(map(flat, exported))
             name = operations[begin] if end-begin == 1 else "program"
             route = _native.gpu_route(index, name, types[len(inputs)+begin], direct)[0]
         for i in exported:
@@ -85,10 +99,8 @@ def plan(expr, *, device=None, out=None):
         # The two-width converter has a flat destination. A strided final
         # target uses one additional dense result until the scatter completes.
         conversion_bytes = 0
-        if conversion:
-            for i, target in enumerate(targets):
-                if outputs[i] in exported and i not in staged and not flat(target):
-                    conversion_bytes = types[outputs[i]].itemsize
+        if conversion and not flat(exported[0]):
+            conversion_bytes = types[exported[0]].itemsize
         high = max(high, sum(active.values()) + conversion_bytes)
         release = tuple(i for i in args if i in active and last[i] < end)
         for i in release:

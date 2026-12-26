@@ -225,9 +225,9 @@ bool needs_reduction_buffer(const View& src, Reduction op, const View& dst) {
            (op!=Reduction::sum && src.overlaps(dst));
 }
 
-std::size_t partial_bytes(const View& src, std::size_t groups) {
-    return memory::checked_product(groups,(complex_type(src.dtype()) ? 8u : 4u)*
-        (driver(src.device()).desc.fp64 ? sizeof(double) : sizeof(float)));
+std::size_t partial_bytes(int device, DType type, std::size_t groups) {
+    return memory::checked_product(groups,(complex_type(type) ? 8u : 4u)*
+        (driver(device).desc.fp64 ? sizeof(double) : sizeof(float)));
 }
 }  // namespace
 
@@ -243,25 +243,35 @@ WorkPlan plan_sum(const View& a, const ReductionPlan& plan, const View* out) {
     }
     if (!plan.length()) return w;
     w.groups = std::min<std::size_t>(512,1+(plan.length()-1)/8192);
-    w.read_bytes = partial_bytes(a,memory::checked_product(plan.rows(),w.groups));
+    w.read_bytes = partial_bytes(a.device(),a.dtype(),memory::checked_product(plan.rows(),w.groups));
     w.temporary_bytes += w.read_bytes;
     w.route = route(a.device(),"sum",a.dtype(),false);
     return w;
 }
 
-WorkPlan plan_dot(const View& a, const View& b, bool conjugate) {
+WorkPlan plan_dot(const View& a, const View& b, bool conjugate, std::optional<DType> compute) {
     if (a.dtype()<DType::float32 || a.device()!=b.device() || a.dtype()!=b.dtype())
         throw std::invalid_argument("GPU dot requires one device and one dtype");
+    const auto type = compute.value_or(a.dtype());
+    if (!can_cast(a.dtype(),type) || (wide_type(type) && !driver(a.device()).desc.fp64))
+        throw std::invalid_argument("unsupported dot promotion");
     const auto k = element_count(a.shape());
     if ((!conjugate && (a.shape().size()!=1 || b.shape().size()!=1)) || k!=element_count(b.shape()))
         throw ShapeError("GPU dot requires equal lengths");
     WorkPlan w{};
     if (!k) return w;
-    const bool flat = !a.origin() && !b.origin() && is_contiguous(a.shape(),a.layout().strides) &&
-                      is_contiguous(b.shape(),b.layout().strides);
-    w.route = route(a.device(),conjugate ? "vdot" : "dot",a.dtype(),flat);
+    const bool promoted = type!=a.dtype();
+    const bool flat = promoted || (!a.origin() && !b.origin() && is_contiguous(a.shape(),a.layout().strides) &&
+                                  is_contiguous(b.shape(),b.layout().strides));
+    w.route = route(a.device(),conjugate ? "vdot" : "dot",type,flat);
     w.groups = std::min<std::size_t>(1024,1+(k-1)/1024);
-    w.temporary_bytes = w.read_bytes = partial_bytes(a,w.groups);
+    w.temporary_bytes = w.read_bytes = partial_bytes(a.device(),type,w.groups);
+    if (promoted) {
+        const auto bytes = memory::checked_product(k,2*width(type));
+        if (bytes>std::numeric_limits<std::size_t>::max()-w.read_bytes)
+            throw ShapeError("dot workspace size overflow");
+        w.temporary_bytes += bytes;
+    }
     return w;
 }
 

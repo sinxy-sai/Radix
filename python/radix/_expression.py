@@ -223,15 +223,24 @@ def _lower(roots, selected, *, inspect=False):
     return inputs, _native.TypedProgram(types, code, outputs)
 
 
+def _check_host_aliases(inputs, outputs, program):
+    if len(outputs) != 1 or outputs[0] is None:
+        return
+    dst = outputs[0]
+    for src, dtype in zip(inputs, program.types):
+        # Planning sees the original inputs. Alignment and dtype conversions
+        # create independent storage before the executor checks for aliases.
+        if not isinstance(src, np.ndarray) or src.dtype != dtype or not src.flags.aligned:
+            continue
+        if np.shares_memory(src, dst) and not (
+                src.ctypes.data == dst.ctypes.data and src.shape == dst.shape and
+                src.strides == dst.strides and src.dtype == dst.dtype):
+            raise core.ShapeError("overlapping array views")
+
+
 def _host_graph(roots, outputs):
     inputs, program = _lower(roots, -1)
-    if len(outputs)==1 and outputs[0] is not None:
-        dst = outputs[0]
-        for src in inputs:
-            if np.shares_memory(src, dst) and not (
-                    src.ctypes.data == dst.ctypes.data and src.shape == dst.shape and
-                    src.strides == dst.strides and src.dtype == dst.dtype):
-                raise core.ShapeError("overlapping array views")
+    _check_host_aliases(inputs, outputs, program)
     values = _native.evaluate(inputs, program)
     return tuple(v.item() if dst is None and not v.ndim else core._write(v, dst)
                  for v, dst in zip(values, outputs))
@@ -332,11 +341,12 @@ def evaluate(expr, *, out=None, device=None):
                 if _overlaps(dst, prev):
                     raise core.ShapeError("overlapping tuple outputs")
         selected = core._device(device)
-        if (expr and all(isinstance(x, Expression) and x.dtype in gpu._STORAGE for x in expr) and
+        if (expr and all(isinstance(x, (Expression, gpu.Array, np.ndarray)) and x.dtype in gpu._STORAGE for x in expr) and
                 len({x.shape for x in expr}) == 1):
+            roots = tuple(map(lazy, expr))
             if selected < 0:
-                return _host_graph(expr, outputs)
-            return _device_graph(expr, outputs, selected, False)
+                return _host_graph(roots, outputs)
+            return _device_graph(roots, outputs, selected, False)
         # Evaluate all regions before writing an output that may alias an input.
         values = [_evaluate(x, None, device, dst is not None) for x, dst in zip(expr, outputs)]
         # A leaf or no-op cast may return borrowed storage. Snapshot it before

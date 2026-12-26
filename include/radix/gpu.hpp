@@ -4,6 +4,7 @@
 #include <radix/core/program.hpp>
 #include <radix/core/reduction.hpp>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace radix::gpu {
@@ -102,7 +103,9 @@ struct WorkPlan {
     std::string_view route = "empty";
 };
 [[nodiscard]] WorkPlan plan_sum(const View&, const ReductionPlan&, const View* out=nullptr);
-[[nodiscard]] WorkPlan plan_dot(const View&, const View&, bool conjugate=false);
+// A frontend can request a lossless promotion of both operands before the dot.
+[[nodiscard]] WorkPlan plan_dot(const View&, const View&, bool conjugate=false,
+                                std::optional<DType> compute={});
 [[nodiscard]] WorkPlan plan_matmul(const View&, const View&, const View* out=nullptr);
 void evaluate_into(const tensor::TypedProgram&, std::span<const View> inputs, std::span<const View> outputs);
 void copy_into(const View& src, const View& dst);

@@ -12,8 +12,8 @@ int main() {
     using namespace radix;
     namespace gemm = linalg::detail::simd;
     constexpr auto slab = gemm::packing_plan(1024,4096,gemm::max_packed_depth);
-    static_assert(slab.rows && slab.cols && slab.stride*slab.rows + slab.cols*gemm::max_packed_depth
-                  <= gemm::packing_capacity);
+    static_assert(slab.rows > 0 && slab.cols > 0);
+    static_assert(slab.stride*slab.rows + slab.cols*gemm::max_packed_depth <= gemm::packing_capacity);
     static_assert(gemm::tile_plan<double>(1024,1024,512,false,true,3).participants == 3);
 
     using tensor::Operation;

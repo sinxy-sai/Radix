@@ -106,9 +106,9 @@ def explain(operation, dtype=np.float32, *, device=None, layout="contiguous"):
         if dt.kind == "c" and (namespace in ("elementary", "linalg") or
                                namespace == "arithmetic" and op in arithmetic._REAL_KERNELS):
             return no("real inputs required")
-        if namespace == "complex" and dt.kind in "fc":
-            # The complex frontend promotes real arguments before dispatch.
-            dt = np.dtype("c8" if dt in (np.dtype("f4"), np.dtype("c8")) else "c16")
+    if (namespace == "complex" or op == "vdot") and dt.kind in "fc":
+        # vdot has only a complex frontend, including for real operands.
+        dt = core.result_type(np.complex64, dt)
     parts = MULTI.get(op, (op,))
     for part in parts:
         status = Capability(*_native.gpu_capability(d.index, part, dt))
