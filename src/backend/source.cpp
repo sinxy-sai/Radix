@@ -4,6 +4,81 @@
 namespace radix::gpu::source {
 namespace {
 
+// MSL does not expose all the libm entry points used by the other generators.
+// Keep these local to elementwise and component kernels.
+constexpr auto metal_math = R"(
+FN float rdx_log1p(float x) {
+    if(fabs(x)<0x1p-24f) return x;
+    float s=1.0f+x;
+    if(!(s>0.0f) || !isfinite(s)) return log(s);
+    return log(s)+(x-(s-1.0f))/s;
+}
+FN float rdx_expm1(float x) {
+    if(fabs(x)<0x1p-24f) return x;
+    if(fabs(x)>0.5f) return exp(x)-1.0f;
+    // Degree 10 at zero, avoiding cancellation near zero.
+    float p=1.0f/3628800.0f;
+    p=fma(x,p,1.0f/362880.0f);
+    p=fma(x,p,1.0f/40320.0f);
+    p=fma(x,p,1.0f/5040.0f);
+    p=fma(x,p,1.0f/720.0f);
+    p=fma(x,p,1.0f/120.0f);
+    p=fma(x,p,1.0f/24.0f);
+    p=fma(x,p,1.0f/6.0f);
+    p=fma(x,p,0.5f);
+    return fma(x*x,p,x);
+}
+FN float rdx_hypot(float a,float b) {
+    float x=fabs(a),y=fabs(b);
+    if(isinf(x) || isinf(y)) return as_type<float>(0x7f800000u);
+    if(isnan(x) || isnan(y)) return x+y;
+    float s=max(x,y);
+    if(s==0.0f) return s;
+    float r=min(x,y)/s;
+    return s*sqrt(fma(r,r,1.0f));
+}
+#define log1p rdx_log1p
+#define expm1 rdx_expm1
+#define hypot rdx_hypot
+)";
+
+// Some Metal devices flush subnormals even with fast math disabled. For a
+// tiny input or result, form the exact 48-bit product and round once to
+// binary32, including the transition to the smallest normal.
+constexpr auto metal_arithmetic = R"(
+FN float rdx_mul(float a,float b) {
+    uint x=as_type<uint>(a), y=as_type<uint>(b), sign=(x^y)&0x80000000u;
+    x&=0x7fffffffu; y&=0x7fffffffu;
+    int ex=int(x>>23), ey=int(y>>23);
+    if(ex && ey && ex+ey>=128) return a*b;
+    if(ex==255 || ey==255) {
+        if(!x || !y || x>0x7f800000u || y>0x7f800000u) return a*b;
+        return as_type<float>(sign|0x7f800000u);
+    }
+    if(!x || !y) return as_type<float>(sign);
+    uint mx=(x&0x7fffffu)|(ex ? 0x800000u : 0u);
+    uint my=(y&0x7fffffu)|(ey ? 0x800000u : 0u);
+    ulong m=ulong(mx)*ulong(my);
+    int scale=max(ex,1)+max(ey,1)-300;
+    uint hi=uint(m>>32);
+    int top=hi ? 63-int(clz(hi)) : 31-int(clz(uint(m)));
+    int power=max(top+scale,-126);
+    int shift=power-23-scale;
+    if(shift>48) return as_type<float>(sign);
+    if(shift>0) {
+        ulong bias=(ulong(1)<<(shift-1))-ulong(1)+((m>>shift)&ulong(1));
+        m=(m+bias)>>shift;
+    }
+    return as_type<float>(sign|((uint(power+126)<<23)+uint(m)));
+}
+FN float rdx_add(float a,float b) {
+    uint x=as_type<uint>(a)&0x7fffffffu, y=as_type<uint>(b)&0x7fffffffu;
+    // Above 2^-100 even the smaller adjacent gap exceeds two subnormals.
+    if(max(x,y)>=0x0d800000u) return a+b;
+    return rdx_mul(rdx_mul(a,0x1p32f)+rdx_mul(b,0x1p32f),0x1p-32f);
+}
+)";
+
 // Kernels contain only library-defined operations and validated numeric
 // extents. No device name, pointer or user source is interpolated.
 std::string index(const Layout& layout, const char* variable) {
@@ -172,6 +247,12 @@ constexpr auto accumulator = R"(
 typedef struct { acc_t hi,lo,lost,pad; } partial_t;
 FN partial_t zero_acc(){partial_t v={0,0,0,0};return v;}
 FN partial_t add_term(partial_t a,acc_t b) {
+#ifdef __METAL_VERSION__
+    // Possible flush-to-zero in a sum or its residual. A non-finite bound
+    // requests replay from the original input bits on the host.
+    uint bits=as_type<uint>(b)&0x7fffffffu;
+    if(bits && bits<0x0d800000u) a.lost=as_type<float>(0x7f800000u);
+#endif
     acc_t s=a.hi+b,v=s-a.hi,t=(a.hi-(s-v))+(b-v);
     acc_t l=a.lo+t,u=l-a.lo;
     a.lost+=fabs((a.lo-(l-u))+(t-u));
@@ -186,6 +267,10 @@ std::string program(ApiKind api, const tensor::Program& p, std::span<const Array
     const auto type = arrays.front().dtype();
     const bool complex = complex_type(type);
     Kernel out(api, type);
+    if (api == ApiKind::metal) {
+        out << metal_math;
+        if (!complex) out << metal_arithmetic;
+    }
     if (complex) out << pair_type << complex_ops;
     out << "typedef " << (complex ? "pair_t" : "real") << " value_t;\n";
     out.begin();
@@ -205,10 +290,17 @@ std::string program(ApiKind api, const tensor::Program& p, std::span<const Array
         if (complex && ins.op > Operation::conj) throw std::invalid_argument("unsupported complex operation");
         out << "value_t v" << next++ << "=";
         const auto op = static_cast<unsigned>(ins.op);
-        if (!complex && ins.op <= Operation::divide) out << "v" << ins.left << "+-*/"[op] << "v" << ins.right;
+        if (!complex && api == ApiKind::metal && ins.op <= Operation::multiply) {
+            out << (ins.op == Operation::multiply ? "rdx_mul(" : "rdx_add(")
+                << "v" << ins.left << (ins.op == Operation::subtract ? ",-v" : ",v") << ins.right << ")";
+        }
+        else if (!complex && ins.op <= Operation::divide) out << "v" << ins.left << "+-*/"[op] << "v" << ins.right;
         else if (!complex && ins.op == Operation::negate) out << "-v" << ins.left;
         else if (!complex && ins.op == Operation::conj) out << "v" << ins.left;
         else {
+            // Some device libraries return +0 for a negative zero argument.
+            if (!complex && (ins.op == Operation::log1p || ins.op == Operation::expm1))
+                out << "v" << ins.left << "==(real)0?v" << ins.left << ":";
             if (complex) out << "cx_" << cx_names[op];
             else out << tensor::operation_names[op];
             out << "(v" << ins.left;
@@ -256,6 +348,7 @@ std::string reduction(ApiKind api, const ReductionPlan& plan, DType type, unsign
 
 std::string component(ApiKind api, DType type, bool phase, std::size_t count) {
     Kernel out(api,type);
+    if (api == ApiKind::metal && !phase) out << metal_math;
     out.begin();
     out.arg("const real* x");
     out.arg("real* y");
@@ -344,7 +437,14 @@ FN partial_t product(partial_t a, acc_t x, acc_t y) {
     } else {
         out << "    acc_t p=x*y;\n    a=add_term(a,p);\n";
         if (wide_type(p.type) || !p.fp64) {
-            out << "    if(x!=0 && y!=0 && fabs(p)<" << (p.fp64 ? "0x1p-969" : "0x1p-102f") << ")a.pad=1;\n";
+            if (out.kind == ApiKind::metal) {
+                out << R"(
+    uint ax=as_type<uint>(x)&0x7fffffffu, ay=as_type<uint>(y)&0x7fffffffu;
+    if(ax && ay && (ax<0x800000u || ay<0x800000u || fabs(p)<0x1p-102f)) a.pad=1;
+)";
+            } else {
+                out << "    if(x!=0 && y!=0 && fabs(p)<" << (p.fp64 ? "0x1p-969" : "0x1p-102f") << ")a.pad=1;\n";
+            }
             out << R"(
     acc_t t=fma(x,y,-p),l=a.lo+t,u=l-a.lo;
     a.lost+=fabs((a.lo-(l-u))+(t-u));
