@@ -76,7 +76,7 @@ inline auto segment(const Tuple& t, std::index_sequence<I...>) {
     return std::tie(std::get<Start + I>(t)...);
 }
 
-// The same typed nodes can run inline or be lowered to tensor::Program.
+// The same typed nodes can run inline or be lowered to tensor::TypedProgram.
 template<class T, class X, class Y, class Op, std::size_t na, std::size_t nb>
 struct BinaryNode {
     X x;

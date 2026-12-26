@@ -217,13 +217,35 @@ private:
     std::vector<std::size_t> outputs_;
 };
 
+// The IR is independent of kernel argument limits. A block includes only the
+// external operands and live results needed across its boundaries.
+struct Limits {
+    std::size_t buffers = 64, instructions = 256;
+    bool split_precision = true;
+};
+struct Block {
+    std::size_t begin{}, end{}; // half-open instruction indices
+    std::vector<std::size_t> inputs, outputs;
+    bool conversion{};
+};
+struct ExecutionPlan {
+    std::vector<Block> blocks;
+    std::vector<std::size_t> last_use; // instruction index, code.size() for outputs
+    std::vector<bool> needed;
+    std::size_t peak_intermediates{};
+};
+[[nodiscard]] ExecutionPlan plan(const TypedProgram&, Limits limits = {});
+[[nodiscard]] constexpr unsigned arity(Operation op) {
+    return conversion(op) ? 1u : info(op).arity;
+}
+
 // Inputs occupy [0, inputs); subsequent registers are assigned in program order.
 class Program {
 public:
     Program(std::size_t inputs, std::vector<Instruction> code);
     [[nodiscard]] const std::vector<Instruction>& code() const noexcept { return code_; }
     [[nodiscard]] std::size_t inputs() const noexcept { return inputs_; }
-    [[nodiscard]] bool multiply_add() const noexcept;
+    [[nodiscard]] TypedProgram typed(DType storage) const;
     void validate_domain(bool complex) const;
 private:
     std::size_t inputs_;

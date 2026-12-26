@@ -33,6 +33,8 @@ struct Capability {
 };
 [[nodiscard]] Capability capability(int device, tensor::Operation op, DType compute);
 [[nodiscard]] Capability capability(int device, std::string_view name, DType compute);
+// Eligible route before a possible driver rejection of the embedded PTX.
+[[nodiscard]] std::string_view route(int device, std::string_view name, DType compute, bool flat);
 struct Statistics {
     std::size_t launches{}, static_launches{}, compilations{}, synchronizations{};
     std::size_t copies{}, read_bytes{}, written_bytes{}, host_reviews{}, replayed{};
@@ -89,6 +91,19 @@ private:
     bool writable_;
 };
 
+[[nodiscard]] tensor::Limits limits(int device);
+[[nodiscard]] tensor::ExecutionPlan execution_plan(int device, const tensor::TypedProgram&);
+// Baseline storage and reads exclude inputs, final output and data-dependent
+// retry passes. Inspecting a plan never submits a kernel.
+struct WorkPlan {
+    Shape shape;
+    std::size_t temporary_bytes{}, read_bytes{}, groups{};
+    bool staged{}, rows{};
+    std::string_view route = "empty";
+};
+[[nodiscard]] WorkPlan plan_sum(const View&, const ReductionPlan&, const View* out=nullptr);
+[[nodiscard]] WorkPlan plan_dot(const View&, const View&, bool conjugate=false);
+[[nodiscard]] WorkPlan plan_matmul(const View&, const View&, const View* out=nullptr);
 void evaluate_into(const tensor::TypedProgram&, std::span<const View> inputs, std::span<const View> outputs);
 void copy_into(const View& src, const View& dst);
 [[nodiscard]] Array reduce_mask(const View&, const std::optional<Axes>& axes, bool keep, bool every);
@@ -105,6 +120,8 @@ void reduce_into(const View& src, Reduction op, const std::optional<Axes>& axes,
 // Explicit conversion for graph outputs and requested narrowing.
 [[nodiscard]] Array convert(const View& a, DType target);
 // Both vectors must have matching storage. Returns one host scalar.
+void dot(const View& a, const View& b, std::span<std::byte> dst, bool conjugate=false);
+void matmul_into(const View& a, const View& b, const View& result);
 void dot(const Array& a, const Array& b, std::span<std::byte> dst);
 [[nodiscard]] Array matmul(const Array& a, const Array& b);
 // Compensated partials on device, with final rounding and exceptional

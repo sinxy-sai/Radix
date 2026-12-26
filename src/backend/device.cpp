@@ -213,27 +213,102 @@ void submit(Driver& d, const std::string& code, std::span<void* const> args,
     d.launch(code, args, count, block);
 }
 
-void dot(const Array& a, const Array& b, std::span<std::byte> dst) {
+namespace {
+void check_destination(const View& a, const Shape& shape, const View* out) {
+    if (out && (out->device()!=a.device() || !out->writable() || out->dtype()!=a.dtype() || out->shape()!=shape))
+        throw ShapeError("invalid GPU destination");
+}
+
+bool needs_reduction_buffer(const View& src, Reduction op, const View& dst) {
+    return dst.origin() || !is_contiguous(dst.shape(),dst.layout().strides) ||
+           element_count(dst.storage().shape())!=element_count(dst.shape()) ||
+           (op!=Reduction::sum && src.overlaps(dst));
+}
+
+std::size_t partial_bytes(const View& src, std::size_t groups) {
+    return memory::checked_product(groups,(complex_type(src.dtype()) ? 8u : 4u)*
+        (driver(src.device()).desc.fp64 ? sizeof(double) : sizeof(float)));
+}
+}  // namespace
+
+WorkPlan plan_sum(const View& a, const ReductionPlan& plan, const View* out) {
+    if (a.dtype()<DType::float32 || plan.input().shape!=a.shape() || plan.input().strides!=a.layout().strides)
+        throw ShapeError("invalid sum layout or dtype");
+    check_destination(a,plan.shape(),out);
+    WorkPlan w{plan.shape()};
+    if (!plan.rows()) return w;
+    if (out && needs_reduction_buffer(a,Reduction::sum,*out)) {
+        w.staged = true;
+        w.temporary_bytes = memory::checked_product(plan.rows(),width(a.dtype()));
+    }
+    if (!plan.length()) return w;
+    w.groups = std::min<std::size_t>(512,1+(plan.length()-1)/8192);
+    w.read_bytes = partial_bytes(a,memory::checked_product(plan.rows(),w.groups));
+    w.temporary_bytes += w.read_bytes;
+    w.route = route(a.device(),"sum",a.dtype(),false);
+    return w;
+}
+
+WorkPlan plan_dot(const View& a, const View& b, bool conjugate) {
     if (a.dtype()<DType::float32 || a.device()!=b.device() || a.dtype()!=b.dtype())
         throw std::invalid_argument("GPU dot requires one device and one dtype");
-    if (a.shape().size()!=1 || a.shape()!=b.shape() || dst.size()!=width(a.dtype()))
-        throw ShapeError("GPU dot requires equal vectors and a scalar output");
-    const auto k=a.shape()[0];
+    const auto k = element_count(a.shape());
+    if ((!conjugate && (a.shape().size()!=1 || b.shape().size()!=1)) || k!=element_count(b.shape()))
+        throw ShapeError("GPU dot requires equal lengths");
+    WorkPlan w{};
+    if (!k) return w;
+    const bool flat = !a.origin() && !b.origin() && is_contiguous(a.shape(),a.layout().strides) &&
+                      is_contiguous(b.shape(),b.layout().strides);
+    w.route = route(a.device(),conjugate ? "vdot" : "dot",a.dtype(),flat);
+    w.groups = std::min<std::size_t>(1024,1+(k-1)/1024);
+    w.temporary_bytes = w.read_bytes = partial_bytes(a,w.groups);
+    return w;
+}
+
+WorkPlan plan_matmul(const View& a, const View& b, const View* out) {
+    if (a.dtype()<DType::float32 || a.device()!=b.device() || a.dtype()!=b.dtype())
+        throw std::invalid_argument("GPU matmul requires one device and one dtype");
+    if (a.shape().size()!=2 || b.shape().size()!=2 || a.shape()[1]!=b.shape()[0])
+        throw ShapeError("matmul requires (m,k) and (k,n)");
+    const auto m = a.shape()[0], k = a.shape()[1], n = b.shape()[1];
+    WorkPlan w{{m,n}};
+    check_destination(a,w.shape,out);
+    const auto cells = element_count(w.shape);
+    if (!cells) return w;
+    if (!k) { w.route = "zero"; w.temporary_bytes = width(a.dtype()); return w; }
+    if (cells>std::numeric_limits<unsigned>::max())
+        throw ShapeError("GPU product exceeds compact index range");
+    w.route = route(a.device(),"matmul",a.dtype(),false);
+    w.staged = out && (out->overlaps(a) || out->overlaps(b));
+    w.rows = n==1 || (cells<=128 && k>=128);
+    w.read_bytes = sizeof(unsigned);
+    w.temporary_bytes = sizeof(unsigned)*(cells+1) + (w.staged ? cells*width(a.dtype()) : 0);
+    return w;
+}
+
+void dot(const Array& a, const Array& b, std::span<std::byte> dst) {
+    dot(View(a),View(b),dst);
+}
+
+void dot(const View& a, const View& b, std::span<std::byte> dst, bool conjugate) {
+    const auto work = plan_dot(a,b,conjugate);
+    const auto k = element_count(a.shape());
+    if (dst.size()!=width(a.dtype())) throw ShapeError("invalid dot output size");
     if (!k) { std::fill(dst.begin(),dst.end(),std::byte{}); return; }
     auto& d=driver(a.device());
-    const auto groups=std::min<std::size_t>(1024,1+(k-1)/1024);
-    const Product plan{a.dtype(),1,k,1,d.desc.fp64};
+    const auto groups=work.groups;
+    const Product plan{a.dtype(),1,k,1,d.desc.fp64,a,b,{},conjugate};
     Array parts(a.device(),plan.fp64 ? DType::float64 : DType::float32,
                 {groups,complex_type(plan.type) ? 8u : 4u});
-    void* args[]{Access::get(a),Access::get(b),Access::get(parts)};
+    void* args[]{Access::get(a.storage()),Access::get(b.storage()),Access::get(parts)};
     bool submitted = false;
-    if (d.api_kind==ApiKind::cuda && !complex_type(plan.type)) {
+    if (work.route=="cuda_static") {
         std::lock_guard lock(d.mutex);
         submitted = d.fixed(wide_type(plan.type) ? "dot_f64" : "dot_f32",args,groups*plan.lanes,k);
     }
     if (!submitted)
         submit(d,source::product(d.api_kind,plan,Pass::dot,groups),args,groups*plan.lanes,plan.lanes);
-    review::dot(a,b,parts,dst);
+    review::dot(a,b,parts,dst,conjugate);
 }
 
 void sum(const Array& src, const std::optional<Axes>& axes, bool keepdims, std::span<std::byte> dst) {
@@ -249,7 +324,7 @@ void sum(const View& src, const std::optional<Axes>& axes, bool keepdims, std::s
     if (!plan.length()) { std::fill(dst.begin(), dst.end(), std::byte{}); return; }
     auto& d = driver(src.device());
     const auto block = std::bit_ceil(static_cast<unsigned>(std::min<std::size_t>(128, plan.length())));
-    const auto groups = std::min<std::size_t>(512, 1 + (plan.length()-1)/8192);
+    const auto groups = plan_sum(src,plan).groups;
     const auto count = memory::checked_product(plan.rows(), groups*(complex_type(src.dtype()) ? 2 : 1));
     const auto n = memory::checked_product(count, block);
     Array temp(src.device(), d.desc.fp64 ? DType::float64 : DType::float32, {count,4});
@@ -299,8 +374,7 @@ void reduce_into(const View& a, Reduction op, const std::optional<Axes>& axes, b
         if (!plan.length() && plan.rows()) throw ShapeError("empty extrema reduction");
     }
     if (!plan.rows()) return;
-    if (dst.origin() || !is_contiguous(dst.shape(),dst.layout().strides) ||
-        element_count(dst.storage().shape())!=plan.rows() || (op!=Reduction::sum && a.overlaps(dst))) {
+    if (needs_reduction_buffer(a,op,dst)) {
         copy_into(View(reduce(a,op,axes,keep)),dst);
         return;
     }
@@ -329,35 +403,38 @@ Array reduce(const Array& a, Reduction op, const std::optional<Axes>& axes, bool
 }
 
 Array matmul(const Array& a, const Array& b) {
-    if (a.dtype()<DType::float32 || a.device() != b.device() || a.dtype() != b.dtype())
-        throw std::invalid_argument("GPU matmul requires one device and one dtype");
     if (a.shape().size()!=2 || b.shape().size()!=2 || a.shape()[1]!=b.shape()[0])
         throw ShapeError("matmul requires (m,k) and (k,n)");
+    Array result(a.device(),a.dtype(),{a.shape()[0],b.shape()[1]});
+    matmul_into(View(a),View(b),View(result));
+    return result;
+}
+
+void matmul_into(const View& a, const View& b, const View& result) {
+    const auto work = plan_matmul(a,b,&result);
     const auto m = a.shape()[0], k = a.shape()[1], n = b.shape()[1];
-    Array result(a.device(), a.dtype(), {m,n});
-    if (!result.bytes()) return result;
-    if (!k) {
-        result.upload(std::vector<std::byte>(result.bytes()));
-        return result;
+    if (!m || !n) return;
+    if (work.staged) {
+        const View tmp(Array(a.device(),a.dtype(),{m,n}));
+        matmul_into(a,b,tmp);
+        copy_into(tmp,result);
+        return;
     }
-    if (m==1 && n==1) {
-        std::array<std::byte,16> scalar;
-        auto bytes=std::span{scalar}.first(result.bytes());
-        dot(a.reshape({k}),b.reshape({k}),bytes);
-        result.upload(bytes);
-        return result;
+    if (!k) {
+        Array zero(a.device(),a.dtype(),{});
+        zero.upload(std::vector<std::byte>(zero.bytes()));
+        copy_into(View(zero,{{m,n},{0,0}},0,false),result);
+        return;
     }
     const auto cells = m*n; // validated by the output allocation
-    if (cells > std::numeric_limits<unsigned>::max())
-        throw ShapeError("GPU product exceeds compact index range");
     auto& d = driver(a.device());
-    const Product p{a.dtype(),m,k,n,d.desc.fp64};
+    const Product p{a.dtype(),m,k,n,d.desc.fp64,a,b,result};
     Array ids(a.device(),DType::float32,{cells});
     Array counter(a.device(),DType::float32,{1});
     auto run = [&](Pass pass, std::size_t blocks, const Array* previous = nullptr) {
         unsigned count = 0;
         counter.upload(std::as_bytes(std::span{&count,1}));
-        void* args[]{Access::get(a),Access::get(b),Access::get(result),Access::get(ids),
+        void* args[]{Access::get(a.storage()),Access::get(b.storage()),Access::get(result.storage()),Access::get(ids),
                      Access::get(counter),previous ? Access::get(*previous) : nullptr};
         submit(d,source::product(d.api_kind,p,pass),std::span{args}.first(previous ? 6 : 5),
                memory::checked_product(blocks,p.lanes),p.lanes);
@@ -366,7 +443,7 @@ Array matmul(const Array& a, const Array& b) {
         if (count>cells) throw std::runtime_error("invalid GPU replay count");
         return count;
     };
-    const bool rows = n==1 || (cells<=128 && k>=128);
+    const bool rows = work.rows;
     const auto tiles = ((m+p.rows()-1)/p.rows())*((n+p.cols()-1)/p.cols());
     auto count = rows ? run(Pass::row,cells) : run(Pass::tiled,tiles);
     if (count && !rows && p.screen()) {
@@ -375,7 +452,6 @@ Array matmul(const Array& a, const Array& b) {
         count = run(Pass::refine,count,&previous);
     }
     if (count) review::matrix(a,b,result,ids,p,count);
-    return result;
 }
 
 }  // namespace radix::gpu

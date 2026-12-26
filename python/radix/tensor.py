@@ -7,9 +7,10 @@ import numpy as np
 
 from ._core import core as _native, linalg as _linalg
 from ._expression import Expression, _evaluate, _resident, evaluate, fuse, lazy
+from ._planning import ExecutionPlan, plan
 from .core import ShapeError, _device, _result_type, _validate_out, _write
 
-__all__ = ["Expression", "lazy", "evaluate", "fuse", "sum", "mean", "prod", "min", "max", "norm", "all", "any", "where", "matmul"]
+__all__ = ["ExecutionPlan", "plan", "Expression", "lazy", "evaluate", "fuse", "sum", "mean", "prod", "min", "max", "norm", "all", "any", "where", "matmul"]
 
 
 def _reduce(x, operation, axis, keepdims, out, device):
@@ -159,12 +160,11 @@ def _inner(a, b, *, device=None, out=None, conjugate=False, matvec=False):
     a, b = _operand(a, device), _operand(b, device)
     target = _product_device((a, b, out), target, device)
     if conjugate:
-        if isinstance(a, gpu.Array):
-            a = a.contiguous()
-        if isinstance(b, gpu.Array):
-            b = b.contiguous()
-        a, b = a.reshape((math.prod(a.shape),)), b.reshape((math.prod(b.shape),))
-    if len(a.shape) != (2 if matvec else 1) or len(b.shape) != 1 or a.shape[-1] != b.shape[0]:
+        if math.prod(a.shape) != math.prod(b.shape):
+            raise ShapeError("incorrect vector dimensions")
+        if target < 0:
+            a, b = a.reshape((-1,)), b.reshape((-1,))
+    elif len(a.shape) != (2 if matvec else 1) or len(b.shape) != 1 or a.shape[-1] != b.shape[0]:
         raise ShapeError("incorrect vector dimensions")
     dtype = _result_type((a.dtype, b.dtype))
     if out is not None:
@@ -172,14 +172,14 @@ def _inner(a, b, *, device=None, out=None, conjugate=False, matvec=False):
     if target >= 0:
         left, right = (gpu.asarray(x, device=target, dtype=dtype) for x in (a, b))
         if matvec:
-            column = right.contiguous().reshape((b.shape[0], 1))
-            result = matmul(left, column, device=target).reshape((a.shape[0],))
+            if isinstance(out, gpu.Array):
+                matmul(left, right[:, None], device=target, out=out[:, None])
+                return out
+            result = matmul(left, right[:, None], device=target)[:, 0]
             if not resident and out is None:
                 return result.numpy()
             return _write(result, out)
-        if conjugate:
-            left = _operand(np.conj(left), device)
-        value = _native.gpu_dot(left._handle, right._handle)[()]
+        value = _native.gpu_dot(left._native_view, right._native_view, conjugate)[()]
     elif matvec:
         return _write(_linalg.matvec(a, b, linalg._pair), out)
     elif dtype.kind == "c":
@@ -208,9 +208,8 @@ def matmul(a, b, *, device=None, out=None):
             return _write(_native.complex_matmul(*cx._inputs(a,b)), out)
         return _write(_linalg.matmul(a,b,linalg._pair), out)
     left, right = (gpu.asarray(x, device=target, dtype=dtype) for x in values)
-    result = gpu.Array(_native.gpu_matmul(left._handle, right._handle))
-    if isinstance(out, gpu.Array):
-        return _write(result, out)
-    if keep_resident and out is None:
+    result = out if isinstance(out, gpu.Array) else gpu.empty((a.shape[0], b.shape[1]), dtype, device=target)
+    _native.gpu_matmul(left._native_view, right._native_view, result._native_view)
+    if isinstance(out, gpu.Array) or keep_resident and out is None:
         return result
     return _write(result.numpy(), out)

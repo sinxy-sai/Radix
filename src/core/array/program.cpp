@@ -12,12 +12,12 @@ bool register_type(DType t) {
 }
 
 TypedProgram::TypedProgram(std::vector<DType> inputs) : inputs_(inputs.size()), types_(std::move(inputs)) {
-    if (!inputs_ || inputs_ > 64 || !std::all_of(types_.begin(), types_.end(), register_type))
+    if (!inputs_ || !std::all_of(types_.begin(), types_.end(), register_type))
         throw ShapeError("invalid typed program inputs");
 }
 
 std::size_t TypedProgram::append(Instruction ins, DType compute) {
-    if (code_.size() >= 256 || ins.left >= types_.size() || !register_type(compute))
+    if (ins.left >= types_.size() || !register_type(compute))
         throw ShapeError("invalid typed instruction");
     DType result = compute;
     if (ins.op == Operation::scale_exponent) {
@@ -38,14 +38,14 @@ std::size_t TypedProgram::append(Instruction ins, DType compute) {
 }
 
 void TypedProgram::output(std::size_t reg) {
-    if (reg >= types_.size() || outputs_.size() >= 64) throw ShapeError("invalid output register");
+    if (reg >= types_.size()) throw ShapeError("invalid output register");
     outputs_.push_back(reg);
 }
 
 Program::Program(std::size_t count, std::vector<Instruction> code)
     : inputs_(count), code_(std::move(code)) {
-    if (!count || count > 64 || code_.empty() || code_.size() > 256)
-        throw ShapeError("expression requires 1..64 inputs and 1..256 operations");
+    if (!count || code_.empty())
+        throw ShapeError("expression requires inputs and operations");
     for (auto op : code_) {
         if (op.op < Operation::add || op.op >= Operation::count || op.left >= count ||
             op.right >= count || op.third >= count)
@@ -62,9 +62,38 @@ void Program::validate_domain(bool complex) const {
     }
 }
 
-bool Program::multiply_add() const noexcept {
-    return code_.size() == 2 && code_[0].op == Operation::multiply && code_[1].op == Operation::add &&
-           code_[1].left == inputs_ && code_[1].right < inputs_;
+// The original homogeneous bytecode is now only a frontend. Both backends
+// consume exactly the same explicit conversions, including wide exponents.
+TypedProgram Program::typed(DType type) const {
+    if (type<DType::float32 || type>DType::complex128)
+        throw std::invalid_argument("invalid expression computation type");
+    validate_domain(type>=DType::complex64);
+    TypedProgram plan(std::vector<DType>(inputs_,type));
+    std::vector<std::size_t> regs;
+    for (std::size_t i=0; i<inputs_; ++i) regs.push_back(i);
+    auto cast = [&](std::size_t reg,DType t) {
+        return plan.types()[reg]==t ? reg : plan.append({Operation::cast,reg,0},t);
+    };
+    for (const auto& ins : code_) {
+        const auto& spec = info(ins.op);
+        const auto compute = spec.rule==ResultRule::logical ? DType::boolean : type;
+        const auto sig = signature(ins.op,compute);
+        const auto x = cast(regs[ins.left],sig.operands[0]);
+        auto y = x;
+        if (spec.arity>1) {
+            const auto rhs = regs[ins.right];
+            const auto t = plan.types()[rhs];
+            // The homogeneous API stores even integer exponents in floating
+            // registers. A normal cast can turn a large positive power negative.
+            y = spec.rule==ResultRule::scale && (t==DType::float32 || t==DType::float64)
+                ? plan.append({Operation::scale_exponent,rhs,0},DType::int32)
+                : cast(rhs,sig.operands[1]);
+        }
+        const auto z = spec.arity>2 ? cast(regs[ins.third],sig.operands[2]) : x;
+        regs.push_back(plan.append({ins.op,x,y,z},compute));
+    }
+    plan.output(cast(regs.back(),type));
+    return plan;
 }
 
 }  // namespace radix::tensor

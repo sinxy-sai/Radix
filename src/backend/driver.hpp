@@ -48,10 +48,20 @@ namespace source {
 // All product kernels use a one-dimensional grid, including on Metal.
 // Tiled blocks compute 16x32 real or 8x16 complex outputs. A reduction
 // block instead owns one output (or one slice of a long dot).
+struct Operand {
+    Layout layout;
+    std::size_t origin{};
+    bool flat = true;
+    Operand() = default;
+    Operand(const View& v) : layout(v.layout()), origin(v.origin()),
+                             flat(is_contiguous(v.shape(),v.layout().strides)) {}
+};
 struct Product {
     DType type;
     std::size_t m, k, n;
     bool fp64;
+    Operand left{}, right{}, output{};
+    bool conjugate{};
     static constexpr unsigned lanes = 128;
     unsigned rows() const { return complex_type(type) ? 8 : 16; }
     unsigned cols() const { return complex_type(type) ? 16 : 32; }
@@ -60,9 +70,10 @@ struct Product {
 enum class Pass { tiled, row, refine, dot };
 std::string product(ApiKind, const Product&, Pass, std::size_t groups = 1);
 std::string gather(ApiKind, const Product&, std::size_t count);
-std::string scatter(ApiKind, DType, std::size_t count);
+std::string scatter(ApiKind, const Product&, std::size_t count);
 std::string program(ApiKind, const tensor::TypedProgram&, std::span<const View>, std::span<const View>);
 std::string mask(ApiKind, const ReductionPlan&, std::size_t origin, bool every);
+std::string gather_terms(ApiKind, const ReductionPlan&, const View&, std::size_t count);
 std::string reduction(ApiKind, const ReductionPlan&, DType, unsigned block, std::size_t groups, bool fp64, std::size_t origin);
 std::string copy(ApiKind, DType, const Layout&, std::size_t, const Layout&, std::size_t);
 std::string reduce(ApiKind, DType, const ReductionPlan&, Reduction, bool, std::size_t origin);

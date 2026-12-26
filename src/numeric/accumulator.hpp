@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <utility>
+#include <optional>
 
 namespace radix::numeric {
 
@@ -101,8 +102,9 @@ public:
 
     [[nodiscard]] double approximate() const noexcept { return hi_ + lo_; }
 
-    template<class Terms>
-    T finish(std::size_t count, const Terms& terms) const {
+    // The device reviewer can batch all unresolved components without
+    // speculatively reading their terms. Keep a single rounding test.
+    [[nodiscard]] std::optional<T> certified(std::size_t count) const {
         const auto value = numeric::sum(hi_, lo_);
         const T rounded = static_cast<T>(value.hi);
         if (!retry_ && std::isfinite(rounded)) {
@@ -119,6 +121,13 @@ public:
                 if (distance + 4 * lost_ < half) return rounded;
             }
         }
+        return std::nullopt;
+    }
+
+    template<class Terms>
+    T finish(std::size_t count, const Terms& terms) const {
+        if (auto rounded = certified(count)) return *rounded;
+        const auto value = numeric::sum(hi_,lo_);
         // A bound can straddle a midpoint even when no bits were lost.
         // Replay the scalar compensation before paying for integer arithmetic.
         if (bounded_ && !retry_ && std::isfinite(value.hi)) {

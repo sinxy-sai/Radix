@@ -27,27 +27,66 @@ std::vector<T> host_copy(const Array& array) {
 }
 
 
+// A retry must never turn a small view into a full allocation download.
+// Pack in logical order only when the storage itself is not that sequence.
+template<Real T>
+std::vector<T> host_copy(const View& view) {
+    if (!view.origin() && is_contiguous(view.shape(),view.layout().strides) &&
+        element_count(view.shape())==element_count(view.storage().shape()))
+        return host_copy<T>(view.storage());
+    Array packed(view.device(),view.dtype(),view.shape());
+    copy_into(view,View(packed));
+    return host_copy<T>(packed);
+}
+
 template<Real T, Real Partial>
 void finish_sum(const View& src, const ReductionPlan& plan, std::size_t groups,
                 const std::vector<std::array<Partial,4>>& partials, std::span<std::byte> dst) {
-    std::size_t replayed = 0;
-    std::vector<T> host;
+    using Acc = numeric::Accumulator<T>;
+    struct Pending { std::size_t component; Acc accumulator; };
     const auto channels = complex_type(src.dtype()) ? 2u : 1u;
-    for (std::size_t row = 0; row < plan.rows()*channels; ++row) {
-        using Acc = numeric::Accumulator<T>;
-        Acc value;
-        for (auto i = row*groups; i < (row+1)*groups; ++i) {
-            const auto& v = partials[i];
-            value.merge(Acc::bounded(v[0], v[1], v[2]));
+    const auto limit = std::max<std::size_t>(1,(8u<<20)/sizeof(T)/plan.length());
+    std::vector<Pending> pending;
+    std::size_t replayed = 0;
+    auto replay = [&] {
+        if (pending.empty()) return;
+        std::vector<std::array<std::uint32_t,2>> ids;
+        for (const auto& v : pending) {
+            const auto id = static_cast<std::uint64_t>(v.component);
+            ids.push_back({static_cast<std::uint32_t>(id),static_cast<std::uint32_t>(id>>32)});
         }
-        const auto result = value.finish(plan.length(), [&](std::size_t i) {
-            if (!i) ++replayed;
-            if (host.empty()) host = host_copy<T>(src.storage());
-            const auto index = src.origin() + plan.base(row/channels) + plan.offset(i);
-            return std::pair{host[channels*index + row%channels], T{1}};
-        });
-        std::memcpy(dst.data()+row*sizeof(T), &result, sizeof(T));
+        const auto n = memory::checked_product(pending.size(),plan.length());
+        Array indices(src.device(),DType::int32,{ids.size(),2});
+        indices.upload(std::as_bytes(std::span{ids}));
+        Array batch(src.device(),dtype_of<T>,{n});
+        auto& d = driver(src.device());
+        void* args[]{Access::get(src.storage()),Access::get(indices),Access::get(batch)};
+        submit(d,source::gather_terms(d.api_kind,plan,src,n),args,n);
+        const auto terms = host_copy<T>(batch);
+        for (std::size_t j=0; j<pending.size(); ++j) {
+            const auto& item = pending[j];
+            const auto result = item.accumulator.finish(plan.length(), [&](std::size_t i) {
+                return std::pair{terms[j*plan.length()+i],T{1}};
+            });
+            std::memcpy(dst.data()+item.component*sizeof(T),&result,sizeof(T));
+        }
+        replayed += pending.size();
+        pending.clear();
+    };
+    for (std::size_t row=0; row<plan.rows()*channels; ++row) {
+        Acc value;
+        for (auto i=row*groups; i<(row+1)*groups; ++i) {
+            const auto& v = partials[i];
+            value.merge(Acc::bounded(v[0],v[1],v[2]));
+        }
+        if (auto rounded = value.certified(plan.length()))
+            std::memcpy(dst.data()+row*sizeof(T),&*rounded,sizeof(T));
+        else {
+            pending.push_back({row,value});
+            if (pending.size()==limit) replay();
+        }
     }
+    replay();
     record(src.device(),replayed);
 }
 
@@ -64,7 +103,7 @@ T channel_product(std::size_t k, unsigned channels, unsigned ch, const Pair& pai
 // dense replay it is cheaper to download each input once. Neither path
 // needs the old output, even if only one component was ambiguous.
 template<Real T>
-void repair(const Array& left, const Array& right, Array& dst, const Array& ids,
+void repair(const View& left, const View& right, const View& dst, const Array& ids,
             const Product& p, std::size_t count) {
     const unsigned channels = complex_type(p.type) ? 2 : 1;
     const auto device = left.device();
@@ -73,7 +112,7 @@ void repair(const Array& left, const Array& right, Array& dst, const Array& ids,
     std::vector<unsigned> cells;
     if (count < (p.m + p.n)/2 && count <= (8u << 20)/width(p.type)/p.k) {
         Array packed(device, p.type, {count, p.k, 2});
-        void* args[]{Access::get(left), Access::get(right), Access::get(ids), Access::get(packed)};
+        void* args[]{Access::get(left.storage()), Access::get(right.storage()), Access::get(ids), Access::get(packed)};
         submit(d,source::gather(d.api_kind,p,count),args,count*p.k);
         pairs = host_copy<T>(packed);
     } else {
@@ -104,14 +143,14 @@ void repair(const Array& left, const Array& right, Array& dst, const Array& ids,
     });
     Array patch(device,p.type,{count});
     patch.upload(std::as_bytes(std::span{corrected}));
-    void* args[]{Access::get(ids),Access::get(patch),Access::get(dst)};
-    submit(d,source::scatter(d.api_kind,p.type,count),args,count);
+    void* args[]{Access::get(ids),Access::get(patch),Access::get(dst.storage())};
+    submit(d,source::scatter(d.api_kind,p,count),args,count);
 }
 
 template<Real T, Real Partial>
-void finish_dot(const Array& left, const Array& right, const Array& parts, std::span<std::byte> dst) {
+void finish_dot(const View& left, const View& right, const Array& parts, std::span<std::byte> dst, bool conjugate) {
     const auto channels = complex_type(left.dtype()) ? 2u : 1u;
-    const auto k = left.shape()[0];
+    const auto k = element_count(left.shape());
     std::vector<std::array<Partial,4>> sums(parts.bytes()/(4*sizeof(Partial)));
     parts.download(std::as_writable_bytes(std::span{sums}));
     std::size_t replayed = 0;
@@ -125,14 +164,16 @@ void finish_dot(const Array& left, const Array& right, const Array& parts, std::
             total.merge(Acc::bounded(v[0],v[1],v[2]));
             underflow |= v[3]!=0;
         }
+        bool retried = false;
         auto terms = [&](std::size_t term) {
-            if (!term) ++replayed;
+            retried = true;
             if (x.empty()) { x=host_copy<T>(left); y=host_copy<T>(right); }
             const auto part = term%channels;
-            return std::pair{part && !ch ? -x[term] : x[term], y[term-part+(part^ch)]};
+            return std::pair{part && (conjugate!=(!ch)) ? -x[term] : x[term], y[term-part+(part^ch)]};
         };
         const T result = underflow ? numeric::exact<T>(k*channels,terms)
                                    : total.finish(k*channels,terms);
+        replayed += retried;
         std::memcpy(dst.data()+ch*sizeof(T),&result,sizeof(T));
     }
     record(left.device(),replayed);
@@ -140,10 +181,10 @@ void finish_dot(const Array& left, const Array& right, const Array& parts, std::
 
 }  // namespace
 
-void dot(const Array& a, const Array& b, const Array& parts, std::span<std::byte> dst) {
-    if (parts.dtype()==DType::float32) finish_dot<float,float>(a,b,parts,dst);
-    else if (wide_type(a.dtype())) finish_dot<double,double>(a,b,parts,dst);
-    else finish_dot<float,double>(a,b,parts,dst);
+void dot(const View& a, const View& b, const Array& parts, std::span<std::byte> dst, bool conjugate) {
+    if (parts.dtype()==DType::float32) finish_dot<float,float>(a,b,parts,dst,conjugate);
+    else if (wide_type(a.dtype())) finish_dot<double,double>(a,b,parts,dst,conjugate);
+    else finish_dot<float,double>(a,b,parts,dst,conjugate);
 }
 
 void sum(const View& src, const ReductionPlan& plan, std::size_t groups, const Array& temp,
@@ -162,7 +203,7 @@ void sum(const View& src, const ReductionPlan& plan, std::size_t groups, const A
     else finish_sum<float>(src, plan, groups, partials, dst);
 }
 
-void matrix(const Array& a, const Array& b, Array& result, const Array& ids, const Product& p, std::size_t count) {
+void matrix(const View& a, const View& b, const View& result, const Array& ids, const Product& p, std::size_t count) {
     if (wide_type(a.dtype())) repair<double>(a,b,result,ids,p,count);
     else repair<float>(a,b,result,ids,p,count);
     record(a.device(),count*(complex_type(a.dtype()) ? 2u : 1u));
