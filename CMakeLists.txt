@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev20")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev21")
 
 option(RADIX_ENABLE_OPENCL "Build the optional dynamically loaded OpenCL GPU backend" ON)
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
@@ -32,7 +32,7 @@ endfunction()
 find_package(Threads REQUIRED)
 radix_module(core
     src/core/memory/aligned.cpp src/core/memory/allocator.cpp src/core/memory/pool.cpp src/core/memory/workspace.cpp
-    src/core/array/program.cpp src/core/array/shape.cpp src/core/array/strides.cpp src/core/array/broadcast.cpp
+    src/core/array/program.cpp src/core/array/plan.cpp src/core/array/shape.cpp src/core/array/strides.cpp src/core/array/broadcast.cpp
     src/core/array/iterator.cpp src/core/array/overlap.cpp src/core/array/reduction.cpp
     src/core/execution/executor.cpp src/core/execution/scheduler.cpp src/core/execution/thread_pool.cpp
     src/core/numeric/conversion.cpp src/core/numeric/promotion.cpp src/core/numeric/precision.cpp
@@ -85,7 +85,7 @@ radix_module(backend src/backend/execute.cpp src/backend/review.cpp src/backend/
 target_link_libraries(radix_backend PRIVATE radix::arithmetic ${CMAKE_DL_LIBS})
 include(cmake/Devices.cmake)
 
-radix_module(tensor src/tensor/reduce.cpp src/tensor/program.cpp src/tensor/complex.cpp)
+radix_module(tensor src/tensor/reduce.cpp src/tensor/program.cpp src/tensor/typed.cpp src/tensor/complex.cpp)
 target_link_libraries(radix_tensor PUBLIC radix::backend radix::linalg radix::elementary radix::arithmetic)
 radix_register_kernels(tensor src/tensor/kernels/extrema.cpp)
 add_library(radix INTERFACE)

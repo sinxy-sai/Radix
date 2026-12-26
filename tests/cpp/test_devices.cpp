@@ -12,8 +12,8 @@ int main() {
     using namespace radix;
     namespace gemm = linalg::detail::simd;
     constexpr auto slab = gemm::packing_plan(1024,4096,gemm::max_packed_depth);
-    static_assert(slab.rows && slab.cols && slab.stride*slab.rows + slab.cols*gemm::max_packed_depth
-                  <= gemm::packing_capacity);
+    static_assert(slab.rows > 0 && slab.cols > 0);
+    static_assert(slab.stride*slab.rows + slab.cols*gemm::max_packed_depth <= gemm::packing_capacity);
     static_assert(gemm::tile_plan<double>(1024,1024,512,false,true,3).participants == 3);
 
     using tensor::Operation;
@@ -43,7 +43,31 @@ int main() {
         check(text.find(gpu::source::dialect(api).entry)!=std::string::npos,"backend entry point");
         if (!wide) check(text.find("ULL")==std::string::npos && text.find("double")==std::string::npos,
                          "Metal must not emit 64-bit float or CUDA literals");
+        if (api==gpu::ApiKind::opencl || api==gpu::ApiKind::metal) {
+            const ReductionPlan broadcast({{2097153},{0}},std::nullopt,false);
+            const auto sum = gpu::source::reduction(api,broadcast,DType::float32,128,257,wide,0);
+            check(sum.find("typedef ulong idx_t;")!=std::string::npos &&
+                  sum.find("2097153UL")!=std::string::npos && sum.find("ULL")==std::string::npos,
+                  "large broadcast reduction requires 64-bit ulong indices and literals");
+        }
     }
+
+    // Exercise the Metal binding budget on hosts without a Metal driver.
+    tensor::TypedProgram many(std::vector<DType>(65,DType::float32));
+    for (std::size_t j=0; j<many.inputs(); ++j)
+        many.output(many.append({Operation::negate,j,0},DType::float32));
+    const auto blocks = tensor::plan(many,{31,256});
+    check(blocks.blocks.size()==5 && !blocks.peak_intermediates,"split independent outputs");
+    for (const auto& block : blocks.blocks)
+        check(block.inputs.size()+block.outputs.size()<=31,"per-kernel argument limit");
+    tensor::TypedProgram chain({DType::float32});
+    auto reg = chain.append({Operation::negate,0,0},DType::float32);
+    chain.append({Operation::cast,0,0},DType::float64); // unreachable
+    for (unsigned j=0; j<20; ++j) reg = chain.append({Operation::add,reg,reg},DType::float32);
+    chain.output(reg);
+    const auto chunks = tensor::plan(chain,{4,3});
+    check(!chunks.needed[2] && chunks.peak_intermediates==2,"dead nodes and last use");
+    expect_error<ShapeError>([&]{ (void)tensor::plan(chain,{3,2}); },"invalid plan limits");
 
     auto devices = gpu::devices();
     expect_error<std::invalid_argument>([&] {
@@ -67,6 +91,10 @@ int main() {
         check(std::isinf(r[0]) && r[0]>0 && r[1]==0 && std::signbit(r[1]) &&
               std::isinf(r[2]) && r[2]>0 && r[3]==8,"ldexp saturates before narrowing");
     }
+    const std::array host_inputs{tensor::HostView(base.view())};
+    const auto host = tensor::execute(program,host_inputs);
+    check(std::get<Array<Mask>>(host[0]).data()[0]==Mask::yes &&
+          std::get<Array<std::int32_t>>(host[1]).data()[1]==1,"typed host outputs");
     for (std::size_t i=0; i<devices.size(); ++i) {
         std::cout << devices[i].backend << " " << devices[i].name << std::endl;
         const int index = static_cast<int>(i);

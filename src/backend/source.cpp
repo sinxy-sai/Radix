@@ -34,8 +34,9 @@ struct Kernel : std::ostringstream {
 
     std::string finish() const {
         auto src = str();
-        // Metal uses unsigned long for its 64-bit index literals.
-        if (lang.buffer_attributes)
+        // Match the literal width to idx_t. Both OpenCL C and Metal use
+        // ulong for 64-bit indices, including wrapped negative strides.
+        if (std::string_view(lang.index_type) == "ulong")
             for (auto i = src.find("ULL"); i != std::string::npos; i = src.find("ULL",i+2)) src.erase(i+2,1);
         return src;
     }
@@ -292,6 +293,23 @@ std::string mask(ApiKind api, const ReductionPlan& plan, std::size_t origin, boo
     return out.finish();
 }
 
+// The list of uncertain components is data, not part of the program text.
+// Decode explicit low/high words to avoid backend-dependent index storage.
+std::string gather_terms(ApiKind api, const ReductionPlan& plan, const View& src, std::size_t count) {
+    Kernel out(api,src.dtype());
+    out << "#define N " << plan.length() << "ULL\n#define C " << (complex_type(src.dtype()) ? 2 : 1) << "\n";
+    out.begin();
+    out.arg("const real* x");
+    out.arg("const unsigned* ids");
+    out.arg("real* terms");
+    out.body(count);
+    out << "idx_t j=i/N,k=i%N,r=((idx_t)ids[2*j+1]<<32)|ids[2*j];\n"
+        << "idx_t row=r/C, pos=" << src.origin() << "ULL+" << index(plan.outer(),"row")
+        << "+" << index(plan.inner(),"k") << ";\n"
+        << "terms[i]=x[pos*C+r%C];}";
+    return out.finish();
+}
+
 std::string reduction(ApiKind api, const ReductionPlan& plan, DType type, unsigned block, std::size_t groups, bool fp64, std::size_t origin) {
     Kernel out(api,type,fp64);
     out << "#define LANES " << block << "\n#define GROUPS " << groups << "ULL\n#define N "
@@ -361,15 +379,17 @@ std::string copy(ApiKind api, DType type, const Layout& from, std::size_t start,
     Kernel out(api,type);
     out.begin();
     // Copy storage bits, including signed zeros, subnormals and NaN payloads.
-    const unsigned words=complex_type(type) ? 2 : 1;
-    const auto word=type==DType::boolean ? "unsigned char" : wide_type(type) ? "idx_t" : "unsigned";
+    // Address arithmetic and the physical word size are independent. In
+    // particular OpenCL does not promise that long long is a 64-bit word.
+    const unsigned words=type==DType::boolean ? 1u : static_cast<unsigned>(width(type)/4);
+    const auto word=type==DType::boolean ? "unsigned char" : "unsigned";
     out.arg(std::string("const ")+word+"* x");
     out.arg(std::string(word)+"* y");
     out.body(element_count(from.shape));
     out << "idx_t src=(" << start << "ULL+" << index(from,"i") << ")*" << words
         << ",dst=(" << origin << "ULL+" << index(to,"i") << ")*" << words << ";\n"
         << "y[dst]=x[src];";
-    if (words==2) out << "y[dst+1]=x[src+1];";
+    for (unsigned j=1; j<words; ++j) out << "y[dst+" << j << "]=x[src+" << j << "];";
     out << "}";
     return out.finish();
 }
@@ -483,6 +503,21 @@ FN int retry(partial_t a,real rounded) {
 )";
 }
 
+// Map flat logical indices in all passes, including exception repair.
+// Parenthesize the macro argument before decomposing a composite index.
+void mappings(Kernel& out, const Product& p) {
+    auto emit = [&](const char* name, const Operand& v) {
+        out << "#define " << name << "(j) (" << v.origin << "ULL+"
+            << (v.flat ? "(j)" : index(v.layout,"(j)")) << ")\n";
+    };
+    emit("RDX_A",p.left);
+    emit("RDX_B",p.right);
+    emit("RDX_C",p.output);
+    if (p.conjugate && complex_type(p.type))
+        out << "FN value_t rdx_left(value_t u){return pair_make(u.x,-u.y);}\n";
+    else out << "#define rdx_left(u) (u)\n";
+}
+
 void product_ops(Kernel& out, const Product& p, bool screen) {
     out << accumulator << R"(
 FN partial_t product(partial_t a, acc_t x, acc_t y) {
@@ -550,12 +585,12 @@ void store_result(Kernel& out, const Product& p, bool screen) {
 )";
     if (complex_type(p.type)) out << R"(
     pair_t z=pair_make((real)(a.x.hi+a.x.lo),(real)(a.y.hi+a.y.lo));
-    c[i]=z;
+    c[RDX_C(i)]=z;
     int bad=retry(a.x,z.x)||retry(a.y,z.y);
 )";
     else out << R"(
     real z=(real)(a.hi+a.lo);
-    c[i]=z;
+    c[RDX_C(i)]=z;
     int bad=retry(a,z);
 )";
     out << "    if(bad)ids[TICKET(pending)]=(unsigned)i;\n}\n";
@@ -580,11 +615,11 @@ void tiled(Kernel& out, const Product& p) {
     for(idx_t base=0;base<K;base+=16){
         for(unsigned t=lane;t<TM*16;t+=128){
             idx_t row=r+t/16, k=base+t%16;
-            left[t/16][t%16]=(row<M && k<K)?a[row*K+k]:zero;
+            left[t/16][t%16]=(row<M && k<K)?a[RDX_A(row*K+k)]:zero;
         }
         for(unsigned t=lane;t<16*TN;t+=128){
             idx_t k=base+t/TN, col=c+t%TN;
-            right[t/TN][t%TN]=(col<N && k<K)?b[k*N+col]:zero;
+            right[t/TN][t%TN]=(col<N && k<K)?b[RDX_B(k*N+col)]:zero;
         }
         SYNC;
         for(unsigned j=0;j<16;j++){
@@ -619,7 +654,7 @@ void parallel_inner(Kernel& out, const Product& p, Pass pass, std::size_t groups
     else out << "    idx_t i=g;\n";
     out << "    idx_t row=i/N,col=i%N;\n    SHARED total_t tile[128];\n    total_t s=init_total();\n"
         << "    for(idx_t j=" << (pass==Pass::dot ? "g*128+" : "") << "lane;j<K;j+=" << groups*128 << "ULL)\n"
-        << "        s=step_product(s,a[row*K+j],b[j*N+col]);\n";
+        << "        s=step_product(s,rdx_left(a[RDX_A(row*K+j)]),b[RDX_B(j*N+col)]);\n";
     out << R"(
     tile[lane]=s;
     SYNC;
@@ -643,6 +678,7 @@ void parallel_inner(Kernel& out, const Product& p, Pass pass, std::size_t groups
 std::string product(ApiKind api, const Product& p, Pass pass, std::size_t groups) {
     Kernel out(api,p.type,p.fp64);
     values(out,p.type);
+    mappings(out,p);
     out << "#define M " << p.m << "ULL\n#define K " << p.k << "ULL\n#define N " << p.n << "ULL\n";
     const bool screen = pass == Pass::tiled && p.screen();
     product_ops(out,p,screen);
@@ -678,6 +714,7 @@ FN partial_t merge_acc(partial_t a,partial_t b) {
 std::string gather(ApiKind api, const Product& p, std::size_t count) {
     Kernel out(api,p.type);
     values(out,p.type);
+    mappings(out,p);
     out.begin();
     out.arg("const value_t* a");
     out.arg("const value_t* b");
@@ -685,20 +722,21 @@ std::string gather(ApiKind api, const Product& p, std::size_t count) {
     out.arg("value_t* pairs");
     out.body(count*p.k);
     out << "idx_t cell=ids[i/" << p.k << "ULL], j=i%" << p.k << "ULL;\n"
-        << "pairs[2*i]=a[(cell/" << p.n << "ULL)*" << p.k << "ULL+j];\n"
-        << "pairs[2*i+1]=b[j*" << p.n << "ULL+cell%" << p.n << "ULL];}";
+        << "pairs[2*i]=a[RDX_A((cell/" << p.n << "ULL)*" << p.k << "ULL+j)];\n"
+        << "pairs[2*i+1]=b[RDX_B(j*" << p.n << "ULL+cell%" << p.n << "ULL)];}";
     return out.finish();
 }
 
-std::string scatter(ApiKind api, DType type, std::size_t count) {
-    Kernel out(api,type);
-    values(out,type);
+std::string scatter(ApiKind api, const Product& p, std::size_t count) {
+    Kernel out(api,p.type);
+    values(out,p.type);
+    mappings(out,p);
     out.begin();
     out.arg("const unsigned* ids");
     out.arg("const value_t* corrected");
     out.arg("value_t* result");
     out.body(count);
-    out << "result[ids[i]]=corrected[i];}";
+    out << "result[RDX_C(ids[i])]=corrected[i];}";
     return out.finish();
 }
 

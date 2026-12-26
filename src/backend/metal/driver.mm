@@ -52,7 +52,14 @@ struct MetalDriver final : Driver {
         if (auto existing = pipelines[key]) return existing;
         ++stats.compilations;
         MTLCompileOptions* options = [MTLCompileOptions new];
+        // Select equivalent settings at the deployment target. A build for
+        // macOS 15 or later must not reference the deprecated setter.
+#if __MAC_OS_X_VERSION_MIN_REQUIRED >= 150000 || __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000
+        options.mathMode = MTLMathModeSafe;
+        options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+#else
         options.fastMathEnabled = NO;
+#endif
         NSError* error = nil;
         id<MTLLibrary> library = [device newLibraryWithSource:key options:options error:&error];
         if (!library) fail(@"compile",error);

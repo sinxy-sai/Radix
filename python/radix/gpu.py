@@ -45,6 +45,11 @@ class Capability(NamedTuple):
     result: str
     implementation: str = ""
     review: str = "none"
+    route: str = ""
+    buffer_limit: int = 0
+    instruction_limit: int = 0
+    packing: str = "none"
+    readback: str = "none"
 
 
 class Statistics(NamedTuple):
@@ -101,15 +106,69 @@ def explain(operation, dtype=np.float32, *, device=None, layout="contiguous"):
         if dt.kind == "c" and (namespace in ("elementary", "linalg") or
                                namespace == "arithmetic" and op in arithmetic._REAL_KERNELS):
             return no("real inputs required")
-        if namespace == "complex" and dt.kind in "fc":
-            # The complex frontend promotes real arguments before dispatch.
-            dt = np.dtype("c8" if dt in (np.dtype("f4"), np.dtype("c8")) else "c16")
+    if (namespace == "complex" or op == "vdot") and dt.kind in "fc":
+        # vdot has only a complex frontend, including for real operands.
+        dt = core.result_type(np.complex64, dt)
     parts = MULTI.get(op, (op,))
     for part in parts:
         status = Capability(*_native.gpu_capability(d.index, part, dt))
         if not status.supported:
             return no(status.reason)
-    return status
+    route, buffers, instructions = _native.gpu_route(d.index, parts[0], dt, layout == "contiguous")
+    if status.implementation == "storage":
+        route = "storage"
+    readback = {"finalize": "partials", "conditional": "counter"}.get(status.review, "none")
+    if readback == "none" and status.result == "host":
+        readback = "result"
+    return status._replace(route=route, buffer_limit=buffers, instruction_limit=instructions,
+                           readback=readback)
+
+
+class WorkPlan(NamedTuple):
+    """Device workspace and readback before any data-dependent precision replay."""
+    shape: tuple
+    temporary_bytes: int
+    read_bytes: int
+    groups: int
+    staged: bool
+    route: str
+    algorithm: str
+    review: str
+
+
+def plan(operation, *inputs, out=None, axis=None, keepdims=False):
+    """Inspect a same-dtype resident sum or product without launching or packing."""
+    if operation not in ("sum", "dot", "vdot", "matmul", "matvec"):
+        raise ValueError("use tensor.plan for elementwise graphs")
+    if len(inputs) != (1 if operation == "sum" else 2):
+        raise TypeError("incorrect operand count")
+    if not all(isinstance(x, Array) for x in inputs) or out is not None and not isinstance(out, Array):
+        raise TypeError("expected resident operands and destination")
+    a, *rest = inputs
+    status = explain(operation, a.dtype, device=a.device)
+    if not status.supported:
+        raise ValueError(status.reason)
+    if operation != "sum" and (axis is not None or keepdims):
+        raise TypeError("axis and keepdims apply only to sum")
+    axes = (None if axis is None else tuple(map(operator.index, axis))
+            if isinstance(axis, tuple) else (operator.index(axis),))
+    name = operation
+    if name == "matvec":
+        if rest[0].ndim != 1 or out is not None and out.ndim != 1:
+            raise core.ShapeError("expected vector operand and destination")
+        rest[0] = rest[0][:, None]
+        if out is not None:
+            out = out[:, None]
+        name = "matmul"
+    shape, temporary, read, groups, staged, rows, route = _native.gpu_work_plan(
+        name, a._native_view, rest[0]._native_view if rest else None, axes, keepdims,
+        out._native_view if out is not None else None)
+    if operation == "matvec":
+        shape = shape[:1]
+    algorithm = ("row" if rows else "tiled") if name == "matmul" else "partials"
+    if route in ("zero", "empty"):
+        algorithm = route
+    return WorkPlan(shape, temporary, read, groups, staged, route, algorithm, status.review)
 
 
 def supports(operation, dtype=np.float32, *, device=None, layout="contiguous"):

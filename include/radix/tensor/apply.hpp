@@ -4,52 +4,42 @@
 
 namespace radix::tensor {
 namespace lowering {
+template<DType Type>
+using register_t = std::conditional_t<Type==DType::boolean,Mask,
+                   std::conditional_t<Type==DType::int32,std::int32_t,computation_t<Type>>>;
 
-template<Scalar T, class U>
-Array<T> pack(const ArrayView<U>& input) {
-    Array<T> a(input.shape());
-    transform_into(a.view(), [](auto v) -> T {
-        if constexpr (std::same_as<decltype(v),Mask>) return T(v==Mask::yes ? 1 : 0);
-        else if constexpr (Real<T> && Scalar<decltype(v)> && !Real<decltype(v)>)
-            throw std::invalid_argument("complex input for real computation");
-        else return static_cast<T>(v);
+// Only the storage boundary converts unsupported input types. In particular,
+// scale operands are bounded while still integers, before any narrowing.
+template<DType Type, class U>
+auto argument(ArrayView<U> input) {
+    using T = register_t<Type>;
+    Array<T> result(input.shape());
+    transform_into(result.view(), [](auto x) -> T {
+        if constexpr (std::same_as<T,Mask>) return x;
+        else if constexpr (std::same_as<T,std::int32_t>) {
+            if (std::cmp_greater(x,4096)) return 4096;
+            if (std::cmp_less(x,-4096)) return -4096;
+            return static_cast<T>(x);
+        } else if constexpr (std::same_as<decltype(x),Mask>) return T(x==Mask::yes);
+        else return static_cast<T>(x);
     },input);
-    return a;
-}
-
-template<Storage R, Scalar T>
-Array<R> unpack(Array<T> a) {
-    Array<R> result(a.shape());
-    transform_into(result.view(), [](T v) {
-        auto component=std::real(v);
-        if constexpr (std::same_as<R,Mask>) return component!=0 ? Mask::yes : Mask::no;
-        else return static_cast<R>(component);
-    },a.view());
     return result;
 }
 } // namespace lowering
 
-// Public, typed entry for any operation in the catalogue. The low-level
-// Program uses homogeneous registers; masks and exponents have typed storage
-// at the array boundary, independently of the selected execution device.
 template<Operation Op, class... U>
 [[nodiscard]] auto apply(execution::Context ctx, const ArrayView<U>&... inputs) {
-    constexpr auto meta=info(Op);
     constexpr std::array types{dtype_of<std::remove_const_t<U>>...};
     constexpr auto sig=resolve(Op,types);
-    using T=computation_t<sig.compute==DType::boolean ? DType::float32 : sig.compute>;
-    std::array arrays{lowering::pack<T>(inputs)...};
-    std::vector<ArrayView<const T>> views;
-    for (const auto& a:arrays) views.push_back(a.view());
-    Program p(meta.arity,{{Op,0,meta.arity>=2 ? 1u : 0u,meta.arity==3 ? 2u : 0u}});
-    auto result=execute<T>(p,views,ctx);
-    if constexpr (sig.result==DType::boolean)
-        return lowering::unpack<Mask>(std::move(result));
-    else if constexpr (sig.result==DType::int32)
-        return lowering::unpack<std::int32_t>(std::move(result));
-    else if constexpr (meta.rule==ResultRule::component)
-        return lowering::unpack<typename T::value_type>(std::move(result));
-    else return result;
+    using R=lowering::register_t<sig.result>;
+    auto packed = [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return std::tuple{lowering::argument<sig.operands[I]>(inputs)...};
+    }(std::index_sequence_for<U...>{});
+    auto views = std::apply([](auto&... a) { return std::array{HostView(a.view())...}; },packed);
+    TypedProgram p(std::vector<DType>(sig.operands.begin(),sig.operands.begin()+sizeof...(U)));
+    p.output(p.append({Op,0,sizeof...(U)>=2 ? 1u : 0u,sizeof...(U)==3 ? 2u : 0u},sig.compute));
+    auto result = execute(p,views,ctx);
+    return std::get<Array<R>>(std::move(result.front()));
 }
 
 template<Operation Op, class... U>
