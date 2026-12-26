@@ -19,6 +19,14 @@ struct Device {
 // Discovery and initialization are lazy. A CPU-only installation returns
 // no devices, and an explicit request for an unavailable GPU raises.
 [[nodiscard]] std::vector<Device> devices();
+struct BackendStatus {
+    std::string backend;
+    bool built;
+    std::size_t available;
+    std::string reason;
+};
+[[nodiscard]] std::vector<BackendStatus> backend_status();
+[[nodiscard]] bool supports(int device, tensor::Operation op, DType compute);
 void synchronize(int device);
 
 struct PoolInfo {
@@ -48,9 +56,16 @@ private:
 };
 
 [[nodiscard]] Array evaluate(const tensor::Program& program, std::span<const Array> inputs);
+// Origins and strides are in elements. Source and destination allocations
+// must be distinct, so even reversed or transposed copies are race-free.
+void copy_into(const Array& src, const Layout& from, std::size_t start,
+               Array& dst, const Layout& to, std::size_t origin);
+[[nodiscard]] Array reduce(const Array& src, Reduction op, const std::optional<Axes>& axes, bool keepdims);
 [[nodiscard]] Array component(const Array& a, bool phase);
 // Widen components or add a zero imaginary component on the same device.
 [[nodiscard]] Array cast(const Array& a, DType target);
+// Explicit conversion for graph outputs and requested narrowing.
+[[nodiscard]] Array convert(const Array& a, DType target);
 // Both vectors must have matching storage. Returns one host scalar.
 void dot(const Array& a, const Array& b, std::span<std::byte> dst);
 [[nodiscard]] Array matmul(const Array& a, const Array& b);

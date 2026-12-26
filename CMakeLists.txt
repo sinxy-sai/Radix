@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev18")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev19")
 
 option(RADIX_ENABLE_OPENCL "Build the optional dynamically loaded OpenCL GPU backend" ON)
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)

@@ -30,6 +30,8 @@ inline DType code(const py::dtype& t) {
 
 inline py::dtype dtype(DType type) {
     switch (type) {
+        case DType::boolean: return py::dtype::of<bool>();
+        case DType::int32: return py::dtype::of<std::int32_t>();
         case DType::float32: return py::dtype::of<float>();
         case DType::float64: return py::dtype::of<double>();
         case DType::complex64: return py::dtype::of<radix::Complex<float>>();

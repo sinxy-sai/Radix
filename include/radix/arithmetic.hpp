@@ -1,6 +1,7 @@
 #pragma once
 
 #include <radix/arithmetic/big_int.hpp>
+#include <radix/arithmetic/extended.hpp>
 #include <radix/arithmetic/dispatch.hpp>
 #include <radix/arithmetic/fixed_point.hpp>
 #include <radix/core/buffer.hpp>
@@ -58,6 +59,12 @@ template<Real T> [[nodiscard]] Buffer<T> fmod(VectorView<T> x, VectorView<T> y);
 template<Real T> void fmod_into(VectorView<T> x, VectorView<T> y, std::span<T> out);
 
 // One pass, with the same two roundings as add(multiply(x, y), z).
+template<Real X, Real Y, Real Z>
+[[nodiscard]] inline auto multiply_add(X x, Y y, Z z) noexcept {
+    using T = std::common_type_t<X,Y,Z>;
+    volatile T p = static_cast<T>(x)*static_cast<T>(y);
+    return p+static_cast<T>(z);
+}
 template<Real T> [[nodiscard]] Buffer<T> multiply_add(VectorView<T> x, VectorView<T> y, VectorView<T> z);
 template<Real T> void multiply_add_into(VectorView<T> x, VectorView<T> y, VectorView<T> z, std::span<T> out);
 

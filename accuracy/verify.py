@@ -37,7 +37,7 @@ def verify(tier, build, out, group):
         run("ctest", "--test-dir", build, "-C", "Release", "--no-tests=error", "--output-on-failure")
         tests = ["tests/python"]
         if tier == "full":
-            tests.append("accuracy/test_check.py")
+            tests.extend(["accuracy/test_check.py", "accuracy/test_extended.py"])
         run(python, "-m", "pytest", "-q", *tests)
         if tier == "full":
             run(python, "-m", "accuracy.installed", "--build", build)

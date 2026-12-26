@@ -21,7 +21,7 @@ BUILTINS = dict(add=operator.add, subtract=operator.sub, multiply=operator.mul,
 
 def cases(radix):
     for module in (radix.arithmetic, radix.elementary):
-        for op in module.__all__:
+        for op in getattr(module, "_REAL_KERNELS", module.__all__):
             if op in ("BigInt", "FixedPoint"):
                 continue
             for kind, dtype, n in [("python", float, 0)] + [

@@ -8,15 +8,15 @@ namespace {
 
 using namespace radix;
 
-using Steps = std::vector<std::tuple<std::string, std::size_t, std::size_t>>;
+using Steps = std::vector<std::tuple<std::string, std::size_t, std::size_t, std::size_t>>;
 
 tensor::Program program(std::size_t inputs, const Steps& steps) {
     const auto& names = tensor::operation_names;
     std::vector<tensor::Instruction> code;
-    for (const auto& [name, i, j] : steps) {
+    for (const auto& [name, i, j, k] : steps) {
         const auto p = std::find(std::begin(names), std::end(names), name);
         if (p == std::end(names)) throw py::value_error("unknown expression operation");
-        code.push_back({static_cast<tensor::Operation>(p - names.begin()), i, j});
+        code.push_back({static_cast<tensor::Operation>(p - names.begin()), i, j, k});
     }
     return tensor::Program(inputs, std::move(code));
 }
@@ -54,6 +54,32 @@ void bind_gpu(py::module_ m) {
             }
             return out;
         });
+    m.def("gpu_empty", [](int device, const py::dtype& dt, Shape shape) {
+        return DeviceArray(device,binding::code(dt),std::move(shape));
+    });
+    m.def("gpu_copy", [](const DeviceArray& src, const Shape& shape, const Strides& from,
+                         std::size_t start, DeviceArray& dst, const Strides& to, std::size_t origin) {
+        gpu::copy_into(src,{shape,from},start,dst,{shape,to},origin);
+    }, py::call_guard<py::gil_scoped_release>());
+    m.def("gpu_reduce", [](const DeviceArray& a, int op, const std::optional<Axes>& axes, bool keep) {
+        return gpu::reduce(a,static_cast<Reduction>(op),axes,keep);
+    }, py::call_guard<py::gil_scoped_release>());
+    m.def("gpu_convert", [](const DeviceArray& a, const py::dtype& dt) {
+        const auto target=binding::code(dt);
+        py::gil_scoped_release release;
+        return gpu::convert(a,target);
+    });
+    m.def("gpu_supports", [](int device, const std::string& name, const py::dtype& dt) {
+        const auto& names=tensor::operation_names;
+        auto it=std::find(names.begin(),names.end(),name);
+        return it!=names.end() && gpu::supports(device,static_cast<tensor::Operation>(it-names.begin()),binding::code(dt));
+    });
+    m.def("backend_status", [] {
+        py::list out;
+        for (const auto& s: gpu::backend_status())
+            out.append(py::make_tuple(s.backend,s.built,s.available,s.reason));
+        return out;
+    });
     m.def("devices", [] {
         py::list result;
         for (auto& d : gpu::devices()) result.append(py::make_tuple(d.name,d.vendor,d.bytes,d.compute_units,
@@ -62,8 +88,9 @@ void bind_gpu(py::module_ m) {
     });
     m.def("upload", [](int device, py::array x) {
         if (!binding::ready<float>(x) && !binding::ready<double>(x) &&
+            !binding::Array<bool>::check_(x) && !binding::Array<std::int32_t>::check_(x) &&
             !binding::Array<Complex<float>>::check_(x) && !binding::Array<Complex<double>>::check_(x))
-            throw py::type_error("GPU upload requires contiguous real or complex input");
+            throw py::type_error("GPU upload requires contiguous supported storage");
         Shape shape;
         for (py::ssize_t i=0; i<x.ndim(); ++i) shape.push_back(x.shape(i));
         const auto bytes = std::span(static_cast<const std::byte*>(x.data()), static_cast<std::size_t>(x.nbytes()));
@@ -100,6 +127,7 @@ void bind_gpu(py::module_ m) {
     });
     m.def("gpu_matmul", &gpu::matmul, py::call_guard<py::gil_scoped_release>());
     m.def("gpu_sum", [](const DeviceArray& a, const std::optional<Axes>& axes, bool keepdims) {
+        if (a.dtype()<DType::float32) throw py::type_error("sum requires floating inputs");
         ReductionPlan plan({a.shape(), contiguous_strides(a.shape())}, axes, keepdims);
         auto fn = [&](auto dst) { gpu::sum(a, axes, keepdims,
                                            std::as_writable_bytes(std::span{dst.data(),dst.size()})); };
@@ -114,6 +142,15 @@ void bind_gpu(py::module_ m) {
 void bind_tensor(py::module_ m) {
     using namespace radix;
     bind_gpu(m);
+    m.def("operation_info", [] {
+        py::dict result;
+        constexpr const char* domains[]{"real","complex","both"};
+        constexpr const char* rules[]{"value","predicate","logical","select","component","exponent","scale"};
+        for (const auto& op : tensor::operations)
+            result[py::str(op.name)] = py::make_tuple(op.arity, domains[static_cast<int>(op.domain)],
+                                                       rules[static_cast<int>(op.rule)]);
+        return result;
+    });
     m.def("evaluate", [](py::tuple args, const Steps& steps, py::handle out) {
         const auto p = program(args.size(), steps);
         return binding::visit_type(args[0], [&]<class T>() -> py::object {

@@ -9,8 +9,8 @@ import pytest
 from radix import _arrays, arithmetic as ar, core, elementary as el, linalg
 
 BINARY = {"add", "subtract", "multiply", "divide", "fmod", "pow", "atan2"}
-OPS = [getattr(ar, n) for n in ar.__all__ if n not in ("BigInt", "FixedPoint")]
-OPS += [getattr(el, n) for n in el.__all__]
+OPS = [getattr(ar, n) for n in ar._REAL_KERNELS]
+OPS += [getattr(el, n) for n in el._REAL_KERNELS]
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

@@ -17,10 +17,10 @@
 
 Radix 用同一套 C++ 内核计算标量和数组。你可以直接链接原生库，也可以在 Python 中传入数值、列表或 NumPy 数组。CPU 路径无需第三方数学库。[执行后端](docs/backends.md)涵盖 x86-64、AArch64 和 OpenCL、CUDA、HIP、Metal 设备。
 
-- **浮点运算**　26 个实数函数支持 `float32` 和 `float64`。其中 15 个双精度初等函数采用自适应舍入，在结果接近舍入中点时按需提高计算精度。
+- **浮点运算**　实数基础运算和初等函数支持 `float32` 和 `float64`。其中 15 个双精度初等函数采用自适应舍入，在结果接近舍入中点时按需提高计算精度。
 - **线性代数**　开发版 `0.5.0.dev12` 加速双精度求和、点积、二范数和矩阵向量乘法。[矩阵乘法](docs/linalg.md)保留自适应分块补偿和双段整数点积，打包内核支持的内维上限为 16,384。
 - **数组计算**　逐元素 Python 接口支持 NumPy 广播。在 x86-64 上，Radix 按处理器能力、运算和输入规模选择 AVX2、FMA3 和 AVX-512 内核。其他平台使用标量实现。
-- **多维计算**　[Core](docs/core.md) 支持表达式自动融合、任意轴归约、复数运算和按缓存容量分块。GPU 支持实数与复数表达式、初等函数、补偿求和和二维矩阵乘法。
+- **多维计算**　[Core](docs/core.md) 支持带类型的表达式、布尔掩码、条件选择和任意轴归约。GPU 支持实数与复数运算、驻留视图、复用输出和二维矩阵乘法。
 - **整数与定点数**　`BigInt` 提供任意精度整数运算，`FixedPoint` 用 32 位有符号整数表示二进制定点数。
 
 ## Python 快速上手
@@ -46,7 +46,7 @@ print(arithmetic.add(elementary.sqrt(x), offset))
 #  [5. 7. 9.]]
 ```
 
-逐元素运算中，标量和零维数组返回 Python `float`。其他输入返回 NumPy 数组。只有所有输入都是 `float16` 或 `float32` 时，结果才使用单精度。例如，给 `float32` 数组加上 Python 整数会得到 `float64` 数组。形状无法广播时会抛出 `radix.core.ShapeError`。
+对主机输入，实数逐元素运算默认将标量和零维结果返回为 Python `float`，其他形状返回 NumPy 数组。实数值输入都是 `float16` 或 `float32` 时，结果使用单精度。掩码和指数不参与数值提升。例如，给 `float32` 数组加上 Python 整数会得到 `float64` 数组。形状无法广播时会抛出 `radix.core.ShapeError`。
 
 ### 向量与矩阵
 
@@ -139,21 +139,26 @@ int main() {
 | [`core`](docs/core.md) | 对齐数组、形状与类型 | `empty`、`zeros`、`ones`、`full`、`broadcast_shape`、`result_type` |
 | `core` | 数值特征、硬件与执行策略 | `finfo`、`constants`、`kernel_for`、`cpu_profile`、`cpu_info`、`thread_limit`、`execution` |
 | `core` | 提升、精度与分块 | `precision`、`can_cast`、`astype`、`schedule` |
-| `tensor` | 表达式、矩阵乘法与归约 | `matmul`、`lazy`、`evaluate`、`fuse`、`sum`、`mean`、`prod`、`min`、`max`、`norm` |
-| `complex` | 复数运算 | 四则、共轭、模、相角、开方、指数、对数、正弦、余弦、点积和矩阵乘法 |
-| `gpu` | 设备和驻留数组 | `devices`、`asarray`、`Array.numpy`、`Array.sum`、`synchronize` |
+| `tensor` | 表达式、矩阵乘法与归约 | `matmul`、`lazy`、`evaluate`、`fuse`、`where`、`sum`、`mean`、`prod`、`min`、`max`、`norm`、`all`、`any` |
+| `complex` | 复数运算 | 四则、实部、虚部、共轭、模、相角、开方、幂、指数、对数、三角、双曲及其反函数、点积和矩阵乘法 |
+| `gpu` | 设备查询 | `backend_status`、`devices`、`supports`、`explain`、`capabilities` |
+| `gpu` | 驻留数组 | `empty`、`zeros`、`ones`、`full`、`asarray`、切片、转置、广播、复制、`Array.numpy`、`synchronize` |
 | `core` | 空闲内存 | `cached_bytes`、`clear_cache` |
 | `arithmetic` | 整数与定点数 | `BigInt`、`FixedPoint` |
-| `arithmetic` | 四则运算、乘后加与余数 | `add`、`subtract`、`multiply`、`divide`、`multiply_add`、`fmod` |
-| `arithmetic` | 绝对值与取整 | `abs`、`trunc`、`floor`、`ceil`、`round` |
-| `elementary` | 平方根与幂 | `sqrt`、`pow` |
+| `arithmetic` | 四则运算、乘后加与余数 | `add`、`subtract`、`multiply`、`divide`、`multiply_add`、`fma`、`fmod`、`floor_divide`、`remainder`、`ieee_remainder`、`divmod` |
+| `arithmetic` | 绝对值与取整 | `abs`、`trunc`、`floor`、`ceil`、`round`、`rint` |
+| `arithmetic` | 符号、极值与限制范围 | `negate`、`copysign`、`nextafter`、`minimum`、`maximum`、`fmin`、`fmax`、`clip` |
+| `arithmetic` | 掩码与选择 | `isfinite`、`isinf`、`isnan`、`signbit`、六种比较、逻辑运算和 `where` |
+| `elementary` | 平方根与幂 | `sqrt`、`pow`、`cbrt`、`hypot` |
+| `elementary` | 分解与缩放 | `frexp`、`ldexp`、`scalbn`、`modf` |
 | `elementary` | 指数与对数 | `exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p` |
-| `elementary` | 三角与反三角 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2` |
+| `elementary` | 三角与反三角 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2`、`sincos`、`sinpi`、`cospi` |
+| `elementary` | 双曲函数和反函数 | `sinh`、`cosh`、`tanh`、`asinh`、`acosh`、`atanh` |
 | [`linalg`](docs/linalg.md) | 向量归约、矩阵与向量乘法 | `sum`、`dot`、`norm`、`matvec`、`matmul` |
 
 角度使用弧度，`atan2(y, x)` 先传纵坐标。`round` 在半整数处向远离零的方向舍入。`fmod` 使用向零截断的商，例如 `fmod(-7, 3)` 返回 `-1.0`。
 
-基础浮点运算和初等函数支持复用输出。Python 的 `out=` 接受与结果形状和类型相同、可写、自然对齐的 NumPy 数组，包括转置、反向和带间隔的切片，并返回同一对象。C++ 的 `*_into` 接受对应长度的 `std::span<T>`。输入与输出可以完全重合，无法证明安全的重叠会报错。类型匹配且自然对齐的多维输入可以直接广播。C++ 可用 [`map_into` 和 `transform_into`](docs/core.md) 处理带步长的视图和融合表达式。
+基础浮点运算和初等函数支持复用输出。驻留数组和多输出调用见 [dev19 使用说明](docs/dev19.md)。Python 的 `out=` 接受与结果形状和类型相同、可写、自然对齐的 NumPy 数组，包括转置、反向和带间隔的切片，并返回同一对象。C++ 的 `*_into` 接受对应长度的 `std::span<T>`。输入与输出可以完全重合，无法证明安全的重叠会报错。类型匹配且自然对齐的多维输入可以直接广播。C++ 可用 [`map_into` 和 `transform_into`](docs/core.md) 处理带步长的视图和融合表达式。
 
 ```python
 import numpy as np
@@ -171,6 +176,8 @@ print(core.cpu_profile, core.kernel_for("log", x.dtype, x.size))
 ## 精度与性能
 
 启用自适应舍入的初等函数先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
+
+**0.5.0.dev19** 修复混合精度乘后加、延迟表达式的复数类型和复数极值计算，扩展基础运算、实数与复数初等函数以及设备数组。见[调用约定与精度验证](docs/dev19.md)。
 
 **0.5.0.dev18** 引入[设备内存池](docs/backends.md#设备内存池)、分块矩阵乘法、并行点积和设备端舍入复核。Python 标量、连续短数组和 `out=` 可直接进入原生内核。详见[与 dev17、NumPy、CPU 和 GPU 数学库的对照](docs/performance-dev18.md)。
 
