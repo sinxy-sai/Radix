@@ -1,4 +1,4 @@
-"""Explicit OpenCL devices, resident arrays and synchronization."""
+"""Explicit GPU devices, resident arrays and synchronization."""
 from typing import NamedTuple
 import operator
 
@@ -17,10 +17,11 @@ class Device(NamedTuple):
     compute_units: int
     fp64: bool
     accurate_divide: bool
+    backend: str
 
 
 def devices() -> tuple[Device, ...]:
-    """Available OpenCL GPUs. Empty on CPU-only builds."""
+    """Available GPU drivers. A physical GPU can have several entries. Empty on CPU-only builds."""
     return tuple(Device(i, *row) for i, row in enumerate(_native.devices()))
 
 
@@ -35,6 +36,10 @@ class Array(Operators):
         self.dtype = handle.dtype
         self.nbytes = handle.nbytes
 
+    def reshape(self, shape):
+        """Share this contiguous allocation using a new, equal-sized shape."""
+        return Array(self._handle.reshape(tuple(map(operator.index,shape))))
+
     def numpy(self):
         """Wait for the producing kernel and return an independent host copy."""
         return self._handle.numpy()
@@ -46,24 +51,33 @@ class Array(Operators):
 def _index(value):
     if value is None:
         return max(0, _native.context()[3])
-    index = operator.index(value)
+    if isinstance(value, Device):
+        return value.index
+    index = core._device(value) if isinstance(value, str) else operator.index(value)
     if index < 0:
         raise ValueError("negative GPU index")
     return index
 
 
 def asarray(x, *, device=None, dtype=None):
-    """Upload to a GPU. No implicit cross-device movement or precision change."""
+    """Upload to a GPU. Resident inputs permit only same-device lossless conversions."""
     if isinstance(x, Array):
-        if (device is not None and x.device != _index(device)) or (dtype is not None and x.dtype != np.dtype(dtype)):
-            raise ValueError("resident array conversion requires an explicit host copy")
-        return x
+        if device is not None and x.device != _index(device):
+            raise ValueError("cross-device conversion requires an explicit host copy")
+        if dtype is None or x.dtype == np.dtype(dtype):
+            return x
+        dtype = np.dtype(dtype)
+        if dtype not in (np.dtype("f4"), np.dtype("f8"), np.dtype("c8"), np.dtype("c16")):
+            raise TypeError("unsupported GPU storage type")
+        return Array(_native.gpu_cast(x._handle, dtype))
     a = np.asarray(x)
-    if a.dtype.kind not in "biuf":
-        raise TypeError("OpenCL requires real data")
+    if a.dtype.kind not in "biufc":
+        raise TypeError("GPU input must be numeric")
     dt = core.result_type(a.dtype) if dtype is None else np.dtype(dtype)
-    if dt not in (np.dtype("f4"), np.dtype("f8")):
-        raise TypeError("GPU storage must be float32 or float64")
+    if dt not in (np.dtype("f4"), np.dtype("f8"), np.dtype("c8"), np.dtype("c16")):
+        raise TypeError("unsupported GPU storage type")
+    if a.dtype.kind == "c" and dt.kind != "c":
+        raise TypeError("GPU upload would discard imaginary components")
     return Array(_native.upload(_index(device), np.require(a, dtype=dt, requirements=["C", "A"])))
 
 

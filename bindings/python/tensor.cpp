@@ -1,4 +1,5 @@
 #include <radix/gpu.hpp>
+#include <radix/tensor.hpp>
 #include "dtypes.hpp"
 #include "strided.hpp"
 #include <pybind11/stl.h>
@@ -10,13 +11,12 @@ using namespace radix;
 using Steps = std::vector<std::tuple<std::string, std::size_t, std::size_t>>;
 
 tensor::Program program(std::size_t inputs, const Steps& steps) {
-    static constexpr std::string_view names[]{"add","subtract","multiply","divide","negate",
-                                              "sqrt","exp","log","sin","cos","conj"};
+    const auto& names = tensor::operation_names;
     std::vector<tensor::Instruction> code;
     for (const auto& [name, i, j] : steps) {
         const auto p = std::find(std::begin(names), std::end(names), name);
         if (p == std::end(names)) throw py::value_error("unknown expression operation");
-        code.push_back({static_cast<tensor::Operation>(p - names), i, j});
+        code.push_back({static_cast<tensor::Operation>(p - names.begin()), i, j});
     }
     return tensor::Program(inputs, std::move(code));
 }
@@ -43,6 +43,7 @@ void bind_gpu(py::module_ m) {
         .def_property_readonly("shape", [](const DeviceArray& a) { return py::tuple(py::cast(a.shape())); })
         .def_property_readonly("dtype", [](const DeviceArray& a) { return binding::dtype(a.dtype()); })
         .def_property_readonly("nbytes", &DeviceArray::bytes)
+        .def("reshape", &DeviceArray::reshape)
         .def("numpy", [](const DeviceArray& a) {
             auto shape = a.shape();
             py::array out(binding::dtype(a.dtype()), std::vector<py::ssize_t>(shape.begin(), shape.end()));
@@ -56,12 +57,13 @@ void bind_gpu(py::module_ m) {
     m.def("devices", [] {
         py::list result;
         for (auto& d : gpu::devices()) result.append(py::make_tuple(d.name,d.vendor,d.bytes,d.compute_units,
-                                                                     d.fp64,d.accurate_divide));
+                                                                     d.fp64,d.accurate_divide,d.backend));
         return result;
     });
     m.def("upload", [](int device, py::array x) {
-        if (!binding::ready<float>(x) && !binding::ready<double>(x))
-            throw py::type_error("GPU upload requires contiguous FP32 or FP64 input");
+        if (!binding::ready<float>(x) && !binding::ready<double>(x) &&
+            !binding::Array<Complex<float>>::check_(x) && !binding::Array<Complex<double>>::check_(x))
+            throw py::type_error("GPU upload requires contiguous real or complex input");
         Shape shape;
         for (py::ssize_t i=0; i<x.ndim(); ++i) shape.push_back(x.shape(i));
         const auto bytes = std::span(static_cast<const std::byte*>(x.data()), static_cast<std::size_t>(x.nbytes()));
@@ -77,10 +79,19 @@ void bind_gpu(py::module_ m) {
         py::gil_scoped_release release;
         return gpu::evaluate(p, data);
     });
+    m.def("gpu_component", &gpu::component, py::call_guard<py::gil_scoped_release>());
+    m.def("gpu_cast", [](const DeviceArray& a, const py::dtype& t) {
+        auto target = binding::code(t);
+        py::gil_scoped_release release;
+        return gpu::cast(a,target);
+    });
+    m.def("gpu_matmul", &gpu::matmul, py::call_guard<py::gil_scoped_release>());
     m.def("gpu_sum", [](const DeviceArray& a, const std::optional<Axes>& axes, bool keepdims) {
         ReductionPlan plan({a.shape(), contiguous_strides(a.shape())}, axes, keepdims);
         auto fn = [&](auto dst) { gpu::sum(a, axes, keepdims,
                                            std::as_writable_bytes(std::span{dst.data(),dst.size()})); };
+        if (a.dtype() == DType::complex64) return output<Complex<float>>(plan.shape(), fn);
+        if (a.dtype() == DType::complex128) return output<Complex<double>>(plan.shape(), fn);
         return a.dtype() == DType::float32 ? output<float>(plan.shape(), fn) : output<double>(plan.shape(), fn);
     });
 }

@@ -109,3 +109,26 @@ jobs:
       - name: Benchmark smoke test (Windows)
         if: runner.os == 'Windows'
         run: python benchmarks/run.py --quick --native build/ci/benchmarks/Release/radix_bench.exe --json build/reports/benchmark.json
+
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build NEON and Metal
+        run: |
+          cmake -S . -B build/apple -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DRADIX_ENABLE_METAL=ON
+          cmake --build build/apple --parallel 3 --target test_backend test_tensor test_devices
+      - name: Check CPU dispatch and available Metal devices
+        run: |
+          build/apple/tests/cpp/test_backend neon
+          build/apple/tests/cpp/test_tensor
+          build/apple/tests/cpp/test_devices
+          python -m pip install ".[test]"
+          python -c "from radix import gpu; print(gpu.devices())"
+          python -m pytest -q -rs tests/python/test_devices.py tests/python/test_gpu.py

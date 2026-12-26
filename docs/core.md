@@ -10,7 +10,7 @@ Core 提供数组存储、视图、遍历、数值类型和执行策略。C++ �
 | 数组 | [array](../include/radix/core/array.hpp)、[view](../include/radix/core/view.hpp)、[matrix](../include/radix/core/matrix.hpp) | [array](../src/core/array) 校验形状、步长、偏移和重叠 |
 | 遍历 | [shape](../include/radix/core/shape.hpp)、[strides](../include/radix/core/strides.hpp)、[broadcast](../include/radix/core/broadcast.hpp)、[iterator](../include/radix/core/iterator.hpp) | [iterator.cpp](../src/core/array/iterator.cpp) 合并相邻轴、划分任务和整理分块 |
 | 表达式与归约 | [expression](../include/radix/core/expression.hpp)、[reduction](../include/radix/core/reduction.hpp)、[tensor](../include/radix/tensor.hpp) | [reduction.cpp](../src/core/array/reduction.cpp) 规划分组，[tensor](../src/tensor) 执行分块、补偿和复数内核 |
-| GPU | [gpu.hpp](../include/radix/gpu.hpp) | [OpenCL](../src/backend/opencl) 管理设备、显存和内核编译 |
+| GPU | [gpu.hpp](../include/radix/gpu.hpp) | [Backend](backends.md) 管理设备、显存和内核编译 |
 | 执行 | [execution](../include/radix/core/execution.hpp)、[backend](../include/radix/core/backend.hpp) | [execution](../src/core/execution) 管理线程预算与任务，[backend](../src/backend) 检测 CPU 并分派内核 |
 | 类型 | [types](../include/radix/core/types.hpp)、[traits](../include/radix/core/traits.hpp)、[precision](../include/radix/core/precision.hpp)、[constants](../include/radix/core/constants.hpp)、[error](../include/radix/core/error.hpp) | [numeric](../src/core/numeric) 处理提升、累加精度和实数转换 |
 
@@ -123,7 +123,7 @@ d = cx.vdot(x + 1j, x + 1j)
 
 `core.schedule(elements, tasks=..., bytes_per_element=..., work=...)` 查询当前作用域的 CPU 线程数、每线程工作量阈值和分块大小。默认按 L2 容量和每元素流量估计 `streaming`、`arithmetic`、`reduction` 三种工作量的并行门槛。检测到物理核数时限制默认并行度，较小的流式任务还参考 L3 容量。Windows 上同时查询 NUMA 节点和共享 L3 的缓存组数量。无法检测时退回到保守的缓存预算。显式设置 `threads` 和 `grain` 可覆盖自动策略，仍受进程上限约束。
 
-配置阶段在系统搜索目录、`CUDA_PATH/include`、`OPENCL_ROOT/include` 中查找 `CL/cl.h`。也可指定 `-DRADIX_OPENCL_INCLUDE_DIR=...` 或以 `-DRADIX_ENABLE_OPENCL=OFF` 禁用。在 Windows 或 Linux 上运行时加载系统 OpenCL 驱动。没有可用设备时 `gpu.devices()` 返回空元组。
+`gpu.devices()` 枚举可用驱动入口。可通过 `device="cuda:0"`、`"hip:0"`、`"opencl:0"`、`"metal:0"` 选择各后端的第一块卡，或用 `"gpu:0"` 选择全局索引。无设备返回空元组。[后端说明](backends.md)列出了依赖、构建开关和完整运算范围。
 
 ```python
 from radix import core, gpu
@@ -139,8 +139,6 @@ for device in gpu.devices():
             rows = b.sum(axis=1)    # 主机结果
 ```
 
-- 默认使用 CPU。显式 `device="gpu:0"` 可让主机表达式在设备上运行并下载结果。含驻留数组的图默认返回驻留数组，显式 `gpu.synchronize(index)` 等待队列。不同设备或不同计算精度的驻留数组需要调用者先转换，FP32 标量可用 `np.float32` 保持类型。
-- GPU 支持 FP32、FP64 四则、取负和广播。设备缺少对应精度、非正规数支持或正确舍入的 FP32 除法时拒绝相关请求。生成内核关闭收缩，每台设备最多缓存 64 个编译结果。初次编译可能明显慢于预热后的执行。
-- GPU 的 `sum` 支持多轴，要求 FP64。设备以双精度累计高位、补偿项和误差界，主机合并部分和并决定舍入。遇到不确定区间或非有限输入时可回读原数组重算。其余归约、复数、原有实数初等函数和矩阵乘法使用 CPU。设备选择只影响 Core 表达式和归约，显式请求不支持的设备运算会报错。调度器不会自动上传普通 NumPy 数组。
-
-见[验证步骤](validation.md)和[跨版本对照](performance-dev16.md)。
+- 默认使用 CPU。主机输入默认返回主机数组，含驻留输入的表达式和矩阵乘法默认保留在原设备。`sum` 和向量点积返回主机结果。`gpu.synchronize(index)` 等待设备队列。
+- [Tensor](../python/radix/tensor.py) 提供 `lazy`、`evaluate`、`fuse`、归约和 `matmul`。`core` 中同名的表达式和归约函数引用相同实现。同一设备的驻留数组可以无损提升，跨设备与有损转换需要调用者显式处理。
+- GPU 初等函数采用各设备的数学实现。CPU 的逐位精度验证范围、设备补偿策略与已知限制见[执行后端](backends.md)和[验证步骤](validation.md)。

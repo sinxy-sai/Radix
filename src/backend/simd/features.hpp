@@ -8,5 +8,7 @@ namespace radix::backend {
 bool avx2_enabled() noexcept;
 bool avx512_enabled() noexcept;
 bool vnni_enabled() noexcept;
+bool neon_enabled() noexcept;
+bool sve_enabled() noexcept;
 
 }  // namespace radix::backend

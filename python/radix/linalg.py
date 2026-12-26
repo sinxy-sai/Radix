@@ -4,6 +4,8 @@ from numpy.typing import ArrayLike
 
 from ._arrays import RealArray, _buffer, _read
 from .core import _result_type
+from ._core.core import on_gpu as _on_gpu
+from ._expression import Operators
 from ._core import linalg as _native
 
 __all__ = ["sum", "dot", "norm", "matvec", "matmul", "thread_limit", "gemm_backend"]
@@ -35,8 +37,11 @@ def sum(x: ArrayLike) -> float:
     return _native.sum(x, _vector)
 
 
-def dot(a: ArrayLike, b: ArrayLike) -> float:
+def dot(a: ArrayLike, b: ArrayLike, *, device=None) -> float:
     """Inner product of two vectors of equal length."""
+    if device is not None or _on_gpu() or isinstance(a, Operators) or isinstance(b, Operators):
+        from .tensor import _inner
+        return _inner(a, b, device=device)
     return _native.dot(a, b, _pair)
 
 
@@ -45,11 +50,17 @@ def norm(x: ArrayLike) -> float:
     return _native.norm(x, _vector)
 
 
-def matvec(a: ArrayLike, x: ArrayLike) -> RealArray:
+def matvec(a: ArrayLike, x: ArrayLike, *, device=None) -> RealArray:
     """Multiply an (m, k) matrix and a length-k vector, returning a length-m vector."""
+    if device is not None or _on_gpu() or isinstance(a, Operators) or isinstance(x, Operators):
+        from .tensor import _inner
+        return _inner(a, x, device=device, matvec=True)
     return _native.matvec(a, x, _pair)
 
 
-def matmul(a: ArrayLike, b: ArrayLike) -> RealArray:
+def matmul(a: ArrayLike, b: ArrayLike, *, device=None) -> RealArray:
     """Multiply two matrices of shapes (m, k) and (k, n), returning shape (m, n)."""
+    if device is not None or _on_gpu() or isinstance(a, Operators) or isinstance(b, Operators):
+        from .tensor import matmul as execute
+        return execute(a, b, device=device)
     return _native.matmul(a, b, _pair)

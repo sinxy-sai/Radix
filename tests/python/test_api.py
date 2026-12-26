@@ -10,12 +10,12 @@ from radix import arithmetic as ar, core, elementary as el
 
 
 def test_public_api():
-    assert version("radix-math") == radix.__version__ == "0.5.0.dev16"
+    assert version("radix-math") == radix.__version__ == "0.5.0.dev17"
     assert isinstance(core.fma_enabled, bool)
     assert not core.fma_enabled or core.backend in ("avx2", "avx512")
     if os.getenv("RADIX_DISABLE_FMA") == "1" or os.getenv("RADIX_DISABLE_SIMD") == "1":
         assert not core.fma_enabled
-    assert set(radix.__all__) == {"__version__", "core", "arithmetic", "elementary", "linalg", "gpu", "complex"}
+    assert set(radix.__all__) == {"__version__", "core", "tensor", "arithmetic", "elementary", "linalg", "gpu", "complex"}
     assert not hasattr(radix, "sqrt")
     assert not hasattr(radix, "signal")
 

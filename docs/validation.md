@@ -196,9 +196,16 @@ python -m benchmarks.regression build/reports/paired --out build/reports/paired-
 
 `vs_before` 是候选版本除以基线的逐轮耗时比中位数，`vs_std` 使用同轮的标准库时间作分母。数值小于 1 表示候选更快。`vs_min` 使用每轮最快一批，`std_control` 反映相同标准库循环的波动。汇总对各函数等权使用几何平均。耗时受机器状态影响，先复测异常项并检查对照，再判断是否回退。
 
+## dev17 设备与分派验证
+
+- `ctest --test-dir build/native -C Release -R "radix[.](devices|backend|tensor)" --output-on-failure` 检查受支持的 SIMD 路由、分块上限、跨类型舍入及模板表达式在各设备上的执行。
+- `python -m pytest -v tests/python/test_devices.py tests/python/test_gpu.py` 枚举本机设备，执行实数与复数、跨精度、矩阵、广播、空输入和异常样例。用 `gpu.devices()` 确认本次运行包含哪些后端。
+- `python -m accuracy.tensor --csv build/accuracy-tensor.csv` 对同一批输入使用 4352 位 MPFR 参照，分别记录后端、计算精度及不一致的分量数。此项覆盖求和、矩阵和点积，不对 GPU 超越函数作正确舍入保证。
+- [后端清单与验证范围](backends.md)列出独立的构建开关和设备限制。无 GPU 构建可同时关闭 `RADIX_ENABLE_OPENCL`、`RADIX_ENABLE_CUDA`、`RADIX_ENABLE_HIP` 和 `RADIX_ENABLE_METAL`。
+
 ## dev16 表达式、归约和 GPU
 
-[原生测试](../tests/cpp/test_tensor.cpp)验证 C++ 表达式、视图寿命约束、轴规范化、自定义折叠和复数内积。[Python 测试](../tests/python/test_tensor.py)检查 14 种格式的两两提升、类型转换、分步舍入、空维度、带步长的输出和线程一致性。[设备测试](../tests/python/test_gpu.py)按本机可用的 OpenCL GPU 和精度参数化。未发现设备时跳过设备计算，仍检查非法设备选择。
+[原生测试](../tests/cpp/test_tensor.cpp)验证 C++ 表达式、视图寿命约束、轴规范化、自定义折叠和复数内积。[Python 测试](../tests/python/test_tensor.py)检查 14 种格式的两两提升、类型转换、分步舍入、空维度、带步长的输出和线程一致性。[设备测试](../tests/python/test_gpu.py)按本机可用的 GPU 驱动和精度参数化。未发现设备时跳过设备计算，仍检查非法设备选择。
 
 在已安装当前候选包的环境中运行以下命令。基线目录应含 dev15 的独立包与扩展。GPU 测量在计时前编译内核、校验结果，计时区间包含显式同步或主机读取。详见 [dev16 报告](performance-dev16.md)。
 

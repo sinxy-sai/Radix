@@ -39,8 +39,7 @@ def test_device(device, dtype):
         np.testing.assert_array_equal((core.lazy(x)*y + z).eval(), x*y + z)
         if dtype is np.float64 or device.accurate_divide:
             np.testing.assert_array_equal((-(a-c)/b).eval().numpy(), -(x-z)/y)
-        with pytest.raises(ValueError):
-            np.sqrt(a).eval()
+        np.testing.assert_allclose(np.sqrt(b).eval().numpy(), np.sqrt(y), rtol=4*np.finfo(dtype).eps)
         with pytest.raises(ValueError):
             (a*b).eval(device="cpu")
         e = np.finfo(dtype).eps

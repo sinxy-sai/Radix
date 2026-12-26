@@ -34,14 +34,33 @@ class Operators:
     def __rtruediv__(self, other):
         return Expression("divide", other, self)
 
+    def __pow__(self, other):
+        return Expression("pow", self, other)
+
+    def __rpow__(self, other):
+        return Expression("pow", other, self)
+
+    def __matmul__(self, other):
+        from .tensor import matmul
+        return matmul(self, other)
+
+    def __rmatmul__(self, other):
+        from .tensor import matmul
+        return matmul(other, self)
+
     def __neg__(self):
         return Expression("negate", self)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         if method != "__call__" or kwargs:
             return NotImplemented
-        op = {"negative": "negate", "conjugate": "conj"}.get(ufunc.__name__, ufunc.__name__)
-        if op not in ("add", "subtract", "multiply", "divide", "negate", "sqrt", "exp", "log", "sin", "cos", "conj"):
+        if ufunc is np.matmul:
+            from .tensor import matmul
+            return matmul(*inputs)
+        op = {"negative": "negate", "conjugate": "conj", "power": "pow", "arcsin": "asin",
+              "arccos": "acos", "arctan": "atan", "arctan2": "atan2"}.get(ufunc.__name__, ufunc.__name__)
+        if op not in ("add", "subtract", "multiply", "divide", "negate", "sqrt", "exp", "log", "sin", "cos", "conj",
+                      "exp2", "expm1", "log2", "log10", "log1p", "tan", "asin", "acos", "atan", "pow", "atan2"):
             return NotImplemented
         return Expression(op, *inputs)
 
@@ -96,6 +115,20 @@ def _lower(root, device):
         return i if i >= 0 else n - i - 1
 
     return inputs, [(op, register(a), register(b)) for op, a, b in steps]
+
+
+def _resident(value):
+    from .gpu import Array
+    if isinstance(value, Expression):
+        return any(_resident(v) for v in value.args)
+    return isinstance(value, Array)
+
+
+def _apply(expr, *, out, device):
+    # Keep an explicitly lazy input inside the surrounding fused graph.
+    if out is None and device is None and any(isinstance(a, Expression) for a in expr.args):
+        return expr
+    return evaluate(expr, out=out, device=device)
 
 
 def evaluate(expr, *, out=None, device=None):

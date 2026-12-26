@@ -2,6 +2,10 @@
 #include "features.hpp"
 
 #include <cstdlib>
+#ifdef RADIX_HAS_SVE
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
+#endif
 #include <string_view>
 #if defined(RADIX_HAS_AVX2) && defined(_MSC_VER)
 #include <intrin.h>
@@ -79,7 +83,38 @@ bool vnni_enabled() noexcept {
 #endif
 }
 
-const char* name() noexcept { return avx512_enabled() ? "avx512" : avx2_enabled() ? "avx2" : "scalar"; }
+bool neon_enabled() noexcept {
+#ifdef RADIX_HAS_NEON
+    static const bool enabled = [] {
+        const char* disabled = std::getenv("RADIX_DISABLE_SIMD");
+        return !disabled || std::string_view(disabled) != "1";
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+}
+
+bool sve_enabled() noexcept {
+#ifdef RADIX_HAS_SVE
+    static const bool enabled = [] {
+        for (auto key : {"RADIX_DISABLE_SIMD", "RADIX_DISABLE_SVE"}) {
+            const char* flag = std::getenv(key);
+            if (flag && std::string_view(flag) == "1") return false;
+        }
+        return (getauxval(AT_HWCAP) & HWCAP_SVE) != 0;
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+}
+
+const char* name() noexcept {
+    if (sve_enabled()) return "sve";
+    if (neon_enabled()) return "neon";
+    return avx512_enabled() ? "avx512" : avx2_enabled() ? "avx2" : "scalar";
+}
 
 bool fma_enabled() noexcept {
 #if defined(RADIX_HAS_FMA)

@@ -2,7 +2,7 @@
 
 ## 依赖关系
 
-C++ 和 Python 共享五个原生模块。`radix::radix` 汇总公共目标。Python 负责输入整理和表达式记录，C++ 负责类型规则、调度与计算。下图的箭头表示链接依赖。
+C++ 和 Python 共享六个原生模块。`radix::radix` 汇总公共目标。Python 负责输入整理和表达式记录，C++ 负责类型规则、调度与计算。下图的箭头表示链接依赖。
 
 ```mermaid
 graph LR
@@ -10,6 +10,9 @@ graph LR
     T --> E
     T --> A
     T --> C
+    T --> B[backend]
+    B --> C
+    B --> A
     L[linalg] --> E[elementary]
     L --> A[arithmetic]
     E --> A
@@ -24,14 +27,17 @@ graph LR
 | `radix::arithmetic` | [arithmetic.hpp](../include/radix/arithmetic.hpp) · [src/arithmetic](../src/arithmetic) | 任意精度整数、定点数、浮点四则运算、绝对值、取整、余数 |
 | `radix::elementary` | [elementary.hpp](../include/radix/elementary.hpp) · [src/elementary](../src/elementary) | 自研开方、幂、指数、对数、三角和反三角内核 |
 | `radix::linalg` | [linalg.hpp](../include/radix/linalg.hpp) · [src/linalg](../src/linalg) | 归约、二范数、矩阵乘积、SIMD、面板打包与线程调度 |
-| `radix::tensor` | [tensor.hpp](../include/radix/tensor.hpp) · [src/tensor](../src/tensor) · [gpu.hpp](../include/radix/gpu.hpp) | 逐块表达式执行、补偿归约、复数内积与 [OpenCL](../src/backend/opencl) |
+| `radix::backend` | [gpu.hpp](../include/radix/gpu.hpp) · [src/backend](../src/backend) | 设备发现、驻留存储、运行时编译、队列与内核缓存 |
+| `radix::tensor` | [tensor.hpp](../include/radix/tensor.hpp) · [src/tensor](../src/tensor) | 表达式执行、按轴归约、复数内积及矩阵乘法 |
 | `radix::radix` | [radix.hpp](../include/radix/radix.hpp) | 聚合公共接口及链接依赖 |
 
-四个运算模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[逐元素遍历后端](../src/backend/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
+五个上层模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[逐元素遍历后端](../src/backend/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
 
-Core 提供[表达式模板](../include/radix/core/expression.hpp)和[按轴遍历计划](../src/core/array/reduction.cpp)，独立链接 Core 可使用自定义 `fold_into`。依赖已有数学内核的计算放在 `tensor` 层，避免 Core 反向依赖上层运算。[Python 图转换](../python/radix/_expression.py)以对象身份复用公共节点，在类型变化处保留舍入边界。CPU 按缓存分块执行，GPU 根据经验证的指令和数值形状生成 OpenCL C，使用每设备独立的队列与内核缓存。接口和限制见 [Core](core.md)。
+Core 提供[表达式模板](../include/radix/core/expression.hpp)、[指令与寄存器校验](../src/core/array/program.cpp)和[按轴遍历计划](../src/core/array/reduction.cpp)。独立链接 Core 可用内联表达式和 `fold_into`。链接 Tensor 后，[C++ 的 `tensor::execute`](../include/radix/tensor/execute.hpp) 与 [Python 表达式](../python/radix/_expression.py) 都把运算转换为 `tensor::Program`。两者在类型提升前先完成较低精度子树的舍入。CPU 按缓存分块执行，GPU 从同一份指令生成设备代码。Python 的公开运算放在 [tensor.py](../python/radix/tensor.py)，Core 负责类型、布局、内存和执行配置。
 
-[线性代数](linalg.md) 使用独立的[补偿累加器](../src/linalg/reduction.hpp)，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
+[设备层](../src/backend/device.cpp)负责输入校验、广播、存储、编译请求与补偿结果的舍入。[驱动接口](../src/backend/driver.hpp)隔离 OpenCL、CUDA、HIP、Metal 的上下文、缓冲区和命令提交。CPU 保留原生数组、视图和 SIMD 分派。显式设备选择、传输边界及各后端的覆盖范围见[执行后端](backends.md)。
+
+[线性代数](linalg.md)、Tensor 与设备层共用[补偿累加器](../src/numeric/accumulator.hpp)及[误差自由变换](../src/numeric/compensated.hpp)。线性代数将 CPU 矩阵乘法的容量、分块与并行预算集中在[打包和调度计划](../src/linalg/kernels/plan.hpp)中，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
 
 [向量内核](../src/linalg/kernels/avx2_fma.cpp)沿向量方向或输出列计算多个部分和。[矩阵乘法](../src/linalg/kernels/gemm.cpp)按临时空间预算划分输出区域，负责打包、分块、输入精度检查、舍入判断及按元素重算。[面板检查](../src/linalg/kernels/panel.hpp)确定能否直接读取左矩阵，是否需要[行列修正](../src/linalg/kernels/pairs.hpp)。[误差界](../src/linalg/kernels/guard.hpp)根据内维和有效位数决定分块方式。[寄存器微内核](../src/linalg/kernels/registers.hpp)在段内或合并时恢复舍入残差。若整个内积可精确累加且整数系数足够小，可将已打包的面板[原地转换](../src/linalg/kernels/fixed.hpp)，用独立编译的[整数点积内核](../src/linalg/kernels/fixed512.cpp)分别累加高、低位。
 
@@ -41,7 +47,7 @@ Core 提供[表达式模板](../include/radix/core/expression.hpp)和[按轴遍�
 
 ### 内核归属
 
-- [公共后端](../src/backend)包含[运算标识](../include/radix/core/backend.hpp)、[内核注册表](../src/backend/registry.cpp)、[补偿原语](../src/backend/compensated.hpp)和[逐元素遍历](../src/backend/elementwise.hpp)。[Core 遍历器](../src/core/array/iterator.cpp)处理多维布局，后端模板负责一维长度检查、单元素广播、输出分配和调用向量前缀，余下元素交给[标量循环](../src/backend/scalar/elementwise.hpp)。
+- [公共后端](../src/backend)包含[运算标识](../include/radix/core/backend.hpp)、[内核注册表](../src/backend/registry.cpp)、[补偿运算适配](../src/backend/compensated.hpp)和[逐元素遍历](../src/backend/elementwise.hpp)。[Core 遍历器](../src/core/array/iterator.cpp)处理多维布局，后端模板负责一维长度检查、单元素广播、输出分配和调用向量前缀，余下元素交给[标量循环](../src/backend/scalar/elementwise.hpp)。
 - [共享 SIMD 层](../src/backend/simd)提供[硬件检测](../src/backend/simd/features.cpp)和[双精度向量操作](../src/backend/simd/fp64.hpp)。各模块的 `kernels/` 保留专用算法和入口，按指令集单独编译。这样仅使用算术库的程序无需链接矩阵或初等函数内核。
 - [公开头文件](../include/radix)按模块归类。初等函数内联入口所需的[分派声明](../include/radix/elementary/dispatch.hpp)随模块安装。应用直接包含 `<radix/elementary.hpp>` 即可。仅库内部和绑定使用的[输出存储访问](../src/core/memory/buffer_access.hpp)位于 `src/core/memory/`。
 - [算术内核](../src/arithmetic/kernels)在循环外选择广播方向，每次处理四组向量，再处理剩余完整向量。仅链接算术库时不需要初等函数的查找表。

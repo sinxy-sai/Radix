@@ -9,7 +9,7 @@ enum class Op { none, abs, trunc, floor, ceil, round, add, subtract, multiply, d
                 sqrt, exp, exp2, expm1, log, log2, log10, log1p, pow,
                 sin, cos, tan, asin, acos, atan, atan2, multiply_add, count };
 
-enum class Kernel { scalar, avx2, avx2_fma, short_fma, avx512 };
+enum class Kernel { scalar, avx2, avx2_fma, short_fma, avx512, neon, sve };
 
 // Query the planned contiguous, disjoint array path. Exceptional lanes and
 // incomplete vector groups can still use the scalar implementation.
@@ -25,6 +25,7 @@ struct CpuInfo {
     std::size_t l1_data_bytes, l2_bytes, l3_bytes;  // zero when unknown
     bool avx2, fma, avx512, vnni;  // enabled capabilities
     unsigned physical_cores{}, numa_nodes{}, shared_l3_groups{}; // 0 if unavailable
+    bool neon{}, sve{};
 };
 [[nodiscard]] const CpuInfo& cpu_info() noexcept;
 

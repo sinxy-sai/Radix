@@ -47,6 +47,10 @@ def check(name, backend, bits, result, reference):
     return name, backend, bits, b.size, count
 
 
+def label(d):
+    return f"gpu:{d.index} {d.backend} {d.name}"
+
+
 def rows(dtype, devices):
     bits = np.finfo(dtype).bits
     rng = np.random.default_rng(1605)
@@ -70,7 +74,7 @@ def rows(dtype, devices):
             with core.execution(threads=threads):
                 yield check(name, f"CPU-{threads}", bits, core.sum(data, axis), expected)
         for d in devices:
-            yield check(name, d.name, bits, gpu.asarray(data, device=d.index).sum(axis), expected)
+            yield check(name, label(d), bits, gpu.asarray(data, device=d.index).sum(axis), expected)
         yield check(name, "NumPy", bits, np.sum(data, axis=axis), expected)
 
     mat = random((129, 385))
@@ -78,7 +82,22 @@ def rows(dtype, devices):
     expected = np.array([rounded(g.fsum([g.mpfr(float(a))*float(b) for a, b in zip(row, vector)]), bits)
                          for row in mat], dtype)
     yield check("matvec", "CPU", bits, linalg.matvec(mat, vector), expected)
+    for d in devices:
+        result = linalg.matvec(gpu.asarray(mat, device=d), gpu.asarray(vector, device=d))
+        yield check("matvec", label(d), bits, result.numpy(), expected)
     yield check("matvec", "NumPy", bits, mat @ vector, expected)
+
+    # A rectangular, multi-column product exercises row/column indexing,
+    # cancellation, exceptional exponent ranges and scalar replay.
+    lhs, rhs = x[:17], random((x.shape[1],11))
+    rhs[:,0] = 1
+    expected = np.array([[rounded(g.fsum([g.mpfr(float(a))*float(b) for a,b in zip(row,col)]), bits)
+                          for col in rhs.T] for row in lhs],dtype)
+    yield check("matmul","CPU",bits,linalg.matmul(lhs,rhs),expected)
+    for d in devices:
+        result = gpu.asarray(lhs,device=d) @ gpu.asarray(rhs,device=d)
+        yield check("matmul",label(d),bits,result.numpy(),expected)
+    yield check("matmul","NumPy",bits,lhs@rhs,expected)
 
     shape = (64, 257)
     u = random(shape) + 1j*random(shape)
@@ -88,6 +107,14 @@ def rows(dtype, devices):
         for backend, library in (("CPU", cx), ("NumPy", np)):
             op = getattr(library, name)
             yield check("complex_" + name, backend, bits, [op(x, y) for x, y in zip(u, v)], expected)
+        for d in devices:
+            op = getattr(cx,name)
+            result = [op(gpu.asarray(x,device=d),gpu.asarray(y,device=d)) for x,y in zip(u,v)]
+            yield check("complex_"+name,label(d),bits,result,expected)
+    expected = [[exact_dot(x,y,bits) for y in v[:9]] for x in u[:13]]
+    for d in devices:
+        result = gpu.asarray(u[:13],device=d) @ gpu.asarray(v[:9].T,device=d)
+        yield check("complex_matmul",label(d),bits,result.numpy(),expected)
 
 
 def main():

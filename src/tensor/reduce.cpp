@@ -3,7 +3,7 @@
 #include <radix/core/workspace.hpp>
 #include <radix/core/backend.hpp>
 #include "kernels/extrema.hpp"
-#include "linalg/reduction.hpp"
+#include "numeric/accumulator.hpp"
 #include <cmath>
 #include <limits>
 
@@ -15,7 +15,7 @@ T total(std::size_t n, Load load, bool mean) {
     using A = typename NumericTraits<T>::accumulator_type;
     if (!n) return mean ? std::numeric_limits<T>::quiet_NaN() : T{};
     if (!mean) {
-        linalg::detail::Accumulator<T> acc;
+        numeric::Accumulator<T> acc;
         for (std::size_t i = 0; i < n; ++i) acc.add(load(i));
         return acc.finish(n, [&](auto i) { return std::pair{load(i), T{1}}; });
     }
@@ -26,7 +26,7 @@ T total(std::size_t n, Load load, bool mean) {
             const auto x = static_cast<A>(load(i));
             return exponent ? std::scalbn(x, -exponent) : x;
         };
-        linalg::detail::Accumulator<A> acc;
+        numeric::Accumulator<A> acc;
         for (std::size_t i = 0; i < n; ++i) acc.add(get(i));
         return acc.finish(n, [&](auto i) { return std::pair{get(i), A{1}}; });
     };
@@ -103,7 +103,7 @@ T row_result(const ReductionPlan& plan, const T* data, Reduction op) {
             if (nan) return std::numeric_limits<T>::quiet_NaN();
             if (!scale) return T{};
             const int exponent = std::ilogb(scale);
-            linalg::detail::Accumulator<double> sum;
+            numeric::Accumulator<double> sum;
             for (std::size_t i = 0; i < n; ++i) {
                 const double v = std::scalbn(static_cast<double>(get(i)), -exponent);
                 sum.product(v, v);

@@ -1,5 +1,6 @@
 #include "dispatch.hpp"
 #include "registers.hpp"
+#include "plan.hpp"
 #include "guard.hpp"
 #include "pairs.hpp"
 #include "panel.hpp"
@@ -19,10 +20,6 @@
 
 namespace radix::linalg::detail::simd {
 namespace {
-
-constexpr std::size_t round_up(std::size_t n, std::size_t multiple) noexcept {
-    return (n + multiple - 1) / multiple * multiple;
-}
 
 // Convert a row or row fragment once, detecting NaNs before max can hide
 // them. All panel storage is private to this call and shared read-only
@@ -577,23 +574,8 @@ bool packed_product(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result,
     };
     // A full single-precision tile fits at depth 64. Avoid splitting
     // the same panels across extra tasks on small square products.
-    const bool compact = std::same_as<T, float> && k <= 128;
-    const auto height = m < 64 || (m == 64 && !compact) ? 16u : mc;
-    const auto width = n < 64 || (n == 64 && !compact) ? panel_cols : nc;
-    const auto across = (n + width - 1) / width;
-    const auto down = (m + height - 1) / height;
-    constexpr std::size_t grain = std::same_as<T, float> ? 196608 : 147456;
-    const auto threads = m * n / std::max<std::size_t>(1, grain / k);
-    const auto tiles = across * down;
-    const auto participants = std::min({threads, tiles, thread_limit()});
-    // Keep full cache tiles in the bulk. As the queue drains, give a
-    // delayed worker fewer rows and, for long reductions, fewer panels.
-    const auto split = participants > 1 && height == mc && (tiles >= 2 * participants || eligible || borrow)
-        ? tiles - participants : tiles;
-    const auto tail_width = (eligible || borrow) && k >= 512 ?
-        std::min(width, k >= 1024 ? panel_cols : 2 * panel_cols) : width;
-    const auto groups = width / tail_width;
-    const auto tasks = split + 4 * groups * (tiles - split);
+    const auto [height, width, across, down, participants, split, tail_width, groups, tasks] =
+        tile_plan<T>(m, n, k, eligible, borrow, thread_limit());
     const auto compute = [&](std::size_t ticket) {
         const auto tail = ticket < split ? 0 : ticket - split;
         const auto index = ticket < split ? ticket : split + tail / (4 * groups);
@@ -706,19 +688,8 @@ template<Real T>
 bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
     const auto m = a.rows(), n = b.cols(), k = a.cols();
     if (m <= 8 && n <= panel_cols && k <= 16) return small_product(a, b, result);
-    constexpr std::size_t max_depth = 16384;
-    if (k > max_depth) return false;
-
-    // Budget in doubles, including row padding. Round slab limits down to
-    // whole tiles. Give any space saved on a narrow axis to the other one.
-    constexpr std::size_t capacity = 3 * 1024 * 1024;
-    static_assert(mc * (max_depth + 8) <= capacity / 2 && nc * max_depth <= capacity / 2);
-    const auto stride = round_up(k, 8) + 8;
-    const auto initial = capacity / 2 / stride / mc * mc;
-    const auto max_cols = (capacity - round_up(std::min(m, initial), mc) * stride) / k / nc * nc;
-    const auto cols = std::min(n, max_cols);
-    const auto max_rows = (capacity - round_up(cols, panel_cols) * k) / stride / mc * mc;
-    const auto rows = std::min(m, max_rows);
+    if (k > max_packed_depth) return false;
+    const auto [stride, rows, cols] = packing_plan(m, n, k);
     auto& cache = workspace_cache();
     Workspace local;
     std::unique_lock lock(cache.mutex, std::try_to_lock);
@@ -752,7 +723,7 @@ bool gemm(MatrixView<T> a, MatrixView<T> b, Matrix<T>& result) {
         // Without row padding or scaling, all the workspace can go to
         // B. A short probe only decides which full check to try first.
         if (m % 8 == 0 && m >= 96 && n >= 96 && k >= 256) {
-            const auto extent = capacity / k / nc * nc;
+            const auto extent = packing_capacity / k / nc * nc;
             LeftMode source = LeftMode::pack;
             const auto* first = a.row(0).data();
             if ((panel::irregular(first, true) || panel::irregular(a.row(1).data(), true)) &&

@@ -36,6 +36,8 @@ Registers query(unsigned leaf, unsigned index = 0) noexcept {
 CpuInfo detect() noexcept {
     CpuInfo info{std::max(1u, std::thread::hardware_concurrency()), 0, 0, 0,
                  avx2_enabled(), fma_enabled(), avx512_enabled(), vnni_enabled()};
+    info.neon = neon_enabled();
+    info.sve = sve_enabled();
 #ifdef _WIN32
     DWORD record_bytes = 0;
     GetLogicalProcessorInformation(nullptr, &record_bytes);

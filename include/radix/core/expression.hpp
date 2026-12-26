@@ -45,10 +45,20 @@ template<class T> struct IsOperand<ArrayView<T>> : std::true_type {};
 template<class T, class L, class F> struct IsOperand<Expression<T,L,F>> : std::true_type {};
 template<class A> concept Operand = IsOperand<std::remove_cvref_t<A>>::value;
 
+struct Leaf {
+    auto operator()(const auto& args) const { return std::get<0>(args); }
+};
+
+template<Storage T>
+struct Literal {
+    T value;
+    T operator()(const auto&) const { return value; }
+};
+
 template<class T>
 auto operand(const ArrayView<T>& a) {
     auto leaves = std::make_tuple(a);
-    auto fn = [](const auto& args) { return std::get<0>(args); };
+    Leaf fn{};
     return Expression<std::remove_const_t<T>, decltype(leaves), decltype(fn)>{std::move(leaves), fn};
 }
 
@@ -57,7 +67,7 @@ template<Storage T> auto operand(Array<T>&&) = delete;
 template<Storage T> auto operand(const Array<T>&&) = delete;
 template<class T, class L, class F> auto operand(Expression<T,L,F> e) { return e; }
 template<Storage T> auto operand(T a) {
-    auto fn = [a](const auto&) { return a; };
+    Literal<T> fn{a};
     return Expression<T, std::tuple<>, decltype(fn)>{{}, fn};
 }
 
@@ -66,13 +76,13 @@ inline auto segment(const Tuple& t, std::index_sequence<I...>) {
     return std::tie(std::get<Start + I>(t)...);
 }
 
-template<class A, class B, class Op>
-auto compose(A a, B b, Op op) {
-    using T = promote_t<typename A::value_type, typename B::value_type>;
-    constexpr auto na = std::tuple_size_v<decltype(a.inputs)>;
-    constexpr auto nb = std::tuple_size_v<decltype(b.inputs)>;
-    auto leaves = std::tuple_cat(std::move(a.inputs), std::move(b.inputs));
-    auto calculate = [x = a.compute, y = b.compute, op](const auto& args) -> T {
+// The same typed nodes can run inline or be lowered to tensor::Program.
+template<class T, class X, class Y, class Op, std::size_t na, std::size_t nb>
+struct BinaryNode {
+    X x;
+    Y y;
+    Op op;
+    T operator()(const auto& args) const {
         const T left = static_cast<T>(x(segment<0>(args, std::make_index_sequence<na>{})));
         const T right = static_cast<T>(y(segment<na>(args, std::make_index_sequence<nb>{})));
         // Materialize a rounded product even for a consumer that enables contraction.
@@ -80,8 +90,17 @@ auto compose(A a, B b, Op op) {
             volatile T product = left * right;
             return product;
         } else return op(left, right);
-    };
-    return Expression<T, decltype(leaves), decltype(calculate)>{std::move(leaves), calculate};
+    }
+};
+
+template<class A, class B, class Op>
+auto compose(A a, B b, Op op) {
+    using T = promote_t<typename A::value_type, typename B::value_type>;
+    constexpr auto na = std::tuple_size_v<decltype(a.inputs)>;
+    constexpr auto nb = std::tuple_size_v<decltype(b.inputs)>;
+    auto leaves = std::tuple_cat(std::move(a.inputs), std::move(b.inputs));
+    using Compute = BinaryNode<T, decltype(a.compute), decltype(b.compute), Op, na, nb>;
+    return Expression<T, decltype(leaves), Compute>{std::move(leaves), {a.compute,b.compute,op}};
 }
 
 template<class A, class B>

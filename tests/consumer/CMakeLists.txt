@@ -4,7 +4,7 @@ find_package(Radix 0.5 CONFIG REQUIRED)
 enable_testing()
 
 # Each consumer sees only the installed headers and its requested target.
-foreach(module IN ITEMS core arithmetic elementary linalg tensor radix)
+foreach(module IN ITEMS core arithmetic elementary linalg backend tensor radix)
     if(module STREQUAL "radix")
         set(source ../../examples/cpp/main.cpp)
     else()

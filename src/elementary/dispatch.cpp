@@ -1,4 +1,7 @@
 #include "kernels/dispatch.hpp"
+#if defined(RADIX_HAS_SVE) || defined(RADIX_HAS_NEON)
+#include "backend/simd/arm.hpp"
+#endif
 #include "scalar_math.hpp"
 #include <radix/core/backend.hpp>
 
@@ -45,7 +48,16 @@ void short_prefix(Op op, VectorView<T> x, std::span<T> out, Unary<T> fallback) n
 template<Real T, bool LocalRepair>
 std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
                    Unary<T> fallback, Binary<T> binary) noexcept {
-#ifdef RADIX_HAS_AVX2
+#if defined(RADIX_HAS_SVE) || defined(RADIX_HAS_NEON)
+    (void)fallback; (void)binary;
+    const auto path = select(op, sizeof(T)*8, out.size());
+#ifdef RADIX_HAS_SVE
+    if (path == Kernel::sve) return arm::sve<T>(op, a, b, {}, out);
+#endif
+#ifdef RADIX_HAS_NEON
+    if (path == Kernel::neon) return arm::neon<T>(op, a, b, {}, out);
+#endif
+#elif defined(RADIX_HAS_AVX2)
     const auto path = select(op, sizeof(T) * 8, out.size(), a.size() == 1 || b.size() == 1);
 #ifdef RADIX_HAS_AVX512
     if constexpr (std::same_as<T, float>) {

@@ -3,6 +3,9 @@
 #include <radix/core/traits.hpp>
 #include "backend/elementwise.hpp"
 #include "kernels/dispatch.hpp"
+#if defined(RADIX_HAS_SVE) || defined(RADIX_HAS_NEON)
+#include "backend/simd/arm.hpp"
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -17,7 +20,15 @@ namespace detail {
 template<Real T>
 std::size_t prefix(backend::Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
                    backend::Unary<T>, backend::Binary<T>) noexcept {
-#ifdef RADIX_HAS_AVX2
+#if defined(RADIX_HAS_SVE) || defined(RADIX_HAS_NEON)
+    const auto path = backend::select(op, sizeof(T)*8, out.size());
+#ifdef RADIX_HAS_SVE
+    if (path == backend::Kernel::sve) return backend::arm::sve<T>(op, a, b, {}, out);
+#endif
+#ifdef RADIX_HAS_NEON
+    if (path == backend::Kernel::neon) return backend::arm::neon<T>(op, a, b, {}, out);
+#endif
+#elif defined(RADIX_HAS_AVX2)
     const auto path = backend::select(op, sizeof(T) * 8, out.size(), a.size() == 1 || b.size() == 1);
 #ifdef RADIX_HAS_FMA
     if (path == backend::Kernel::avx2_fma) return backend::avx2::remainder_prefix(a, b, out);
@@ -185,6 +196,14 @@ void multiply_add_into(VectorView<T> x, VectorView<T> y, VectorView<T> z, std::s
     backend::alias(y, out);
     backend::alias(z, out);
     std::size_t i = 0;
+#ifdef RADIX_HAS_SVE
+    if (backend::select(backend::Op::multiply_add, sizeof(T)*8, n) == backend::Kernel::sve)
+        i = backend::arm::sve(backend::Op::multiply_add, x, y, z, out);
+#endif
+#ifdef RADIX_HAS_NEON
+    if (backend::select(backend::Op::multiply_add, sizeof(T)*8, n) == backend::Kernel::neon)
+        i = backend::arm::neon(backend::Op::multiply_add, x, y, z, out);
+#endif
 #ifdef RADIX_HAS_AVX2
     if (backend::select(backend::Op::multiply_add, sizeof(T) * 8, n) == backend::Kernel::avx2)
         i = backend::avx2::multiply_add_prefix(x, y, z, out);

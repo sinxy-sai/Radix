@@ -10,7 +10,7 @@ from typing import NamedTuple, SupportsIndex
 import numpy as np
 from numpy.typing import DTypeLike
 
-from ._core import core as _native, linalg as _linalg
+from ._core import core as _native
 
 ShapeError = _native.ShapeError
 SizeOverflowError = _native.SizeOverflowError
@@ -187,6 +187,8 @@ class CpuInfo(NamedTuple):
     physical_cores: int
     numa_nodes: int
     shared_l3_groups: int
+    neon: bool
+    sve: bool
 
 
 def cpu_info() -> CpuInfo:
@@ -216,7 +218,8 @@ def execution(*, threads: int | None = None, grain: int | None = None, simd: str
     threads=0 uses the process limit. The thread cap also applies to linear
     algebra. A contiguous single block stays serial.
     Scalar math and linear algebra keep their own ISA policy. Device selection
-    applies to Core expression evaluation and reduction, not legacy CPU kernels.
+    applies to tensor expressions, sums, matrix products, the four basic
+    arithmetic operators, multiply_add and elementary functions.
     """
     previous = _native.context()
     count = previous[0] if threads is None else operator.index(threads)
@@ -287,12 +290,13 @@ def _device(name):
         return _native.context()[3]
     if name == "cpu":
         return -1
-    if name == "gpu":
-        name = "gpu:0"
-    if isinstance(name, str) and name.startswith("gpu:") and name[4:].isdigit():
-        index = int(name[4:])
-        if index < len(_native.devices()):
-            return index
+    if isinstance(name, str):
+        backend, sep, number = name.partition(":")
+        if not sep or number.isdecimal():
+            ordinal = int(number or "0")
+            available = [i for i, row in enumerate(_native.devices()) if backend in ("gpu", row[-1])]
+            if ordinal < len(available):
+                return available[ordinal]
     raise ValueError(f"unknown or unavailable device {name}")
 
 
@@ -319,58 +323,8 @@ def _write(result, out):
     return out
 
 
-def _reduce(x, operation, axis, keepdims, out, device):
-    from . import gpu
-    axes = None if axis is None else tuple(map(operator.index, axis)) if isinstance(axis, tuple) else (operator.index(axis),)
-    if isinstance(x, Expression):
-        x = _evaluate(x, None, device, keep_on_device=True)
-    target = _device(device)
-    if isinstance(x, gpu.Array) or target >= 0:
-        if operation != 0 or device == "cpu":
-            raise ValueError("device reduction supports sum; download explicitly for other reductions")
-        a = gpu.asarray(x, device=None if target < 0 else target)
-        value = _native.gpu_sum(a._handle, axes, keepdims)
-    else:
-        a = np.asarray(x)
-        dtype = _result_type((a.dtype,))
-        if a.dtype != dtype or not a.flags.aligned:
-            a = np.require(a, dtype=dtype, requirements=["A"])
-        # A single contiguous real sum is already a complete vector
-        # reduction. Keep the native vector scheduler and scalar output.
-        if (operation == 0 and axes is None and not keepdims and out is None
-                and a.flags.c_contiguous and dtype.kind == "f"):
-            return dtype.type(_linalg.sum(a.ravel()))
-        value = _native.reduce(a, operation, axes, keepdims)
-    if out is None and not value.ndim:
-        return value[()]
-    return _write(value, out)
-
-
-def sum(x, axis=None, *, keepdims=False, out=None, device=None):
-    return _reduce(x, 0, axis, keepdims, out, device)
-
-
-def mean(x, axis=None, *, keepdims=False, out=None):
-    return _reduce(x, 1, axis, keepdims, out, None)
-
-
-def prod(x, axis=None, *, keepdims=False, out=None):
-    return _reduce(x, 2, axis, keepdims, out, None)
-
-
-def min(x, axis=None, *, keepdims=False, out=None):
-    return _reduce(x, 3, axis, keepdims, out, None)
-
-
-def max(x, axis=None, *, keepdims=False, out=None):
-    return _reduce(x, 4, axis, keepdims, out, None)
-
-
-def norm(x, axis=None, *, keepdims=False, out=None):
-    return _reduce(x, 5, axis, keepdims, out, None)
-
-
-from ._expression import Expression, _evaluate, evaluate, fuse, lazy
+# Existing core imports remain aliases to the tensor implementation.
+from .tensor import Expression, evaluate, fuse, lazy, sum, mean, prod, min, max, norm
 
 __all__ += ["Precision", "precision", "can_cast", "astype", "Schedule", "schedule", "Expression",
             "lazy", "evaluate", "fuse", "sum", "mean", "prod", "min", "max", "norm"]

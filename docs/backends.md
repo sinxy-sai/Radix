@@ -1,0 +1,88 @@
+# 执行后端
+
+Radix 0.5.0.dev17 默认在 CPU 运行。选择设备会改变表达式和支持该选项的运算的执行位置。未安装 GPU 驱动或运行时编译器时，可以继续使用 CPU。
+
+## 设备选择
+
+```python
+import numpy as np
+from radix import core, elementary, gpu, tensor
+
+x = np.linspace(0.1, 1, 256, dtype=np.float32).reshape(16, 16)
+for d in gpu.devices():
+    print(d.index, d.backend, d.name, d.fp64)
+    with core.execution(device=f"gpu:{d.index}"):
+        a = gpu.asarray(x)
+        b = (np.sin(a) + a * a).eval()
+        c = b @ a
+        rows = c.sum(axis=1)
+        host = c.numpy()
+        np.testing.assert_allclose(host, (np.sin(x) + x * x) @ x, rtol=2e-5)
+```
+
+- `gpu:0` 表示全局编号。分别使用 `cuda:0`、`hip:0`、`opencl:0`、`metal:0` 选择某种驱动下的第一台设备。单独写后端名也会选择第一台。不同驱动可能列出同一块物理卡，显存不能直接混用。
+- `gpu.asarray(x, device=d)` 接受设备描述、编号或名称。驻留输入的安全提升和实数转复数由设备内核执行。`reshape((m, n))` 只改变连续数组的形状并共享分配。跨设备搬运需要显式下载再上传。
+- 主机输入在显式设备作用域内默认返回主机结果。含驻留输入的表达式、初等函数和矩阵乘法默认返回驻留数组。传入 NumPy `out=`、调用 `.numpy()`、求和和向量点积都会返回主机结果。`gpu.synchronize(d)` 等待已提交的工作。
+- `tensor.lazy`、`tensor.fuse` 和 NumPy 的对应 ufunc 可以组合成一份程序。先组图再调用一次 `.eval()` 可以复用中间寄存器。不同精度的子表达式在提升前完成舍入。
+- 同一进程内，每个设备最多缓存 64 份编译结果。首次执行和形状变化可能触发编译。计时时应分开报告编译、数据传输与重复执行，等待队列完成。
+
+## 原生接口
+
+```cpp
+#include <radix/tensor.hpp>
+
+radix::Array<float> run(const radix::Array<float>& a, int device) {
+    return radix::tensor::execute(a * a + 1.f, {.device = device});
+}
+```
+
+`device=-1` 表示 CPU。设备编号来自 `radix::gpu::devices()`。上述接口接收主机视图并返回主机数组。希望保持驻留时，使用 `radix::gpu::Array`、`gpu::evaluate`、`gpu::matmul` 和 `gpu::sum`。仅依赖 Core 的代码仍可使用成本较低的内联 `expr.eval()`。通用执行器和直接内联求值共用同一份 C++ 节点定义。
+
+[程序校验](../src/core/array/program.cpp)要求 1–64 个输入和 1–256 条指令，只能引用已定义寄存器。Metal 额外限制每个内核最多 31 个缓冲区参数。指令和数值布局经[代码生成器](../src/backend/source.cpp)转换为设备内核，不插入用户提供的源代码。
+
+## 覆盖范围
+
+| 路径 | 计算能力及限制 |
+| --- | --- |
+| CPU | 保留标量、AVX2、FMA3、AVX-512 和 VNNI。可用 `core.kernel_for` 查询具体运算的分派 |
+| AArch64 NEON、Linux SVE | FP32 和 FP64 的加、减、乘、除、乘后加、绝对值、向上取整、向下取整、截断、半整数远离零取整及开方。其余运算继续使用已支持的通用内核 |
+| GPU 实数 | 广播四则、取负、独立舍入的乘后加，以及 `elementary` 下全部 16 个函数。设备缺少可正确舍入的 FP32 除法时，实数 FP32 除法请求报错 |
+| GPU 复数 | 四则、取负、共轭、模、相角、开方、指数、对数、正弦、余弦、点积、共轭点积和矩阵乘法 |
+| GPU 归约与线性代数 | 任意轴 `tensor.sum`、实数向量点积、实数矩阵向量乘法、实数与复数二维矩阵乘法。矩阵乘法暂不支持批量维度 |
+| CPU 专用 | 大整数、定点数、实数取整与余数、`linalg.norm`、`linalg.sum` 和自定义折叠等。GPU 作用域内的 `tensor.mean/prod/min/max/norm` 会明确报错 |
+
+GPU 上的实数分量可用 FP32，具备 FP64 能力时还可使用 FP64。Metal 不接受 FP64 或 complex128，需在调用前明确选择 FP32 或 complex64。设备选择仅应用于已接入该入口的运算。CPU 和 GPU 保留各自的存储类型，默认不会依据输入大小自动迁移。
+
+### 精度边界
+
+- 设备代码关闭隐式乘加收缩。乘后加保留独立的乘法舍入。GPU 初等函数、复数除法和复数初等函数依赖设备数学实现，极端输入、非有限值、次正规数和分支切线附近的结果可能与 CPU 不同。未给出全域正确舍入保证。
+- 多轴求和在设备分组累加高位、低位和绝对误差界，由主机合并。FP64 可用时使用双精度部分和。只有 FP32 的设备使用单精度部分和，再由主机以双精度合并。
+- 矩阵乘法在每个输出单元累加乘积与残差，并检查舍入边界。每次乘法会同步读取一个状态字。如果存在不确定单元，主机取回标志、输入和结果，通过[公共补偿算法](../src/numeric/accumulator.hpp)重算标记的单元，必要时使用精确整数运算。最终结果写回原设备。该实现以验证精度为主，尚未使用厂商 BLAS 或矩阵专用指令。
+
+## 构建与发现
+
+| CMake 开关 | 运行条件 |
+| --- | --- |
+| `RADIX_ENABLE_NEON` | AArch64 目标，默认可使用 Advanced SIMD |
+| `RADIX_ENABLE_SVE` | Linux AArch64，编译器支持 SVE，操作系统报告 HWCAP_SVE。仅 SVE 源文件使用 `-march=armv8-a+sve` |
+| `RADIX_ENABLE_OPENCL` | 构建时找到 `CL/cl.h`，可指定 `RADIX_OPENCL_INCLUDE_DIR`。运行时加载系统 OpenCL 驱动并筛选 GPU |
+| `RADIX_ENABLE_CUDA` | 64 位 Windows 或 Linux，CUDA Driver 与 NVRTC 均可加载。Windows 按 `CUDA_PATH` 查找工具包 |
+| `RADIX_ENABLE_HIP` | 64 位 Windows 或 Linux，AMD HIP 6/7 运行时和 COMGR。通过 [HIP R0600 设备属性](https://github.com/ROCm/HIP/blob/rocm-6.4.0/include/hip/hip_runtime_api.h)选择架构，使用 [COMGR](https://github.com/ROCm/llvm-project/blob/amd-staging/amd/comgr/include/amd_comgr.h.in) 编译、链接设备代码，再用 HIP Module API 启动 |
+| `RADIX_ENABLE_METAL` | Apple 平台上用 Objective-C++ 编译，链接 Foundation 和 Metal，运行时编译 MSL |
+
+这些开关默认开启，仅在适用平台构建。可用 `RADIX_ENABLE_SIMD=OFF` 关闭 CPU 向量内核，或在启动进程前设置环境变量 `RADIX_DISABLE_SIMD=1`、`RADIX_DISABLE_SVE=1` 控制分派。驱动不可用时会略过该入口，显式选择不可用设备将报错。
+
+## 验证范围
+
+本次在 Windows 的 NVIDIA GeForce RTX 4050 Laptop GPU 和 AMD Radeon Graphics 上运行。两块卡分别测试 OpenCL，并额外测试 CUDA 与 HIP。下表统计 [MPFR 脚本](../accuracy/tensor.py) 的结果，复数实部和虚部分别计数。样本包括 FP32、FP64、跨量级与强消去输入，覆盖两个方向的归约、矩阵向量乘法、二维矩阵乘法、复数点积、共轭点积和复数矩阵乘法。
+
+| 真机路径 | 核对分量 | 与 MPFR 不同的分量 |
+| --- | ---: | ---: |
+| NVIDIA OpenCL | 3,664 | 0 |
+| AMD OpenCL | 3,664 | 0 |
+| NVIDIA CUDA | 3,664 | 0 |
+| AMD HIP | 3,664 | 0 |
+
+独立的 [CPU 对照](../benchmarks/core_accuracy.py)检查了 dev16 和 dev17 的 542,086 个共同样本，未发现输出变化。设备初等函数另用 [NumPy 容差测试](../tests/python/test_devices.py)检查。上述数字不代表吞吐量或所有输入的误差上限。
+
+AArch64 使用 GCC 15 交叉构建，在 QEMU 上验证 Cortex-A72 的 NEON、128/256/512/1024 位 SVE 和禁用指令集后的分派。未进行 ARM 真机性能测量。Metal 加入了 [macOS 构建与测试任务](../.github/workflows/ci.yml)，本次 Windows 环境无法编译或运行 Metal。无 GPU 的 CI 环境只执行构建与可用性检查。

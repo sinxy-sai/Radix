@@ -5,22 +5,6 @@
 
 namespace radix::tensor {
 
-Program::Program(std::size_t count, std::vector<Instruction> code)
-    : inputs_(count), code_(std::move(code)) {
-    if (!count || count > 64 || code_.empty() || code_.size() > 256)
-        throw ShapeError("expression requires 1..64 inputs and 1..256 operations");
-    for (auto op : code_) {
-        if (op.op < Operation::add || op.op > Operation::conj || op.left >= count || op.right >= count)
-            throw ShapeError("invalid expression instruction");
-        ++count;
-    }
-}
-
-bool Program::multiply_add() const noexcept {
-    return code_.size() == 2 && code_[0].op == Operation::multiply && code_[1].op == Operation::add &&
-           code_[1].left == inputs_ && code_[1].right < inputs_;
-}
-
 namespace {
 template<Real T>
 void step(Operation op, VectorView<T> x, VectorView<T> y, std::span<T> z) {
@@ -29,6 +13,17 @@ void step(Operation op, VectorView<T> x, VectorView<T> y, std::span<T> z) {
         case Operation::subtract: return arithmetic::subtract_into<T>(x, y, z);
         case Operation::multiply: return arithmetic::multiply_into<T>(x, y, z);
         case Operation::divide: return arithmetic::divide_into<T>(x, y, z);
+        case Operation::exp2: return elementary::exp2_into<T>(x, z);
+        case Operation::expm1: return elementary::expm1_into<T>(x, z);
+        case Operation::log2: return elementary::log2_into<T>(x, z);
+        case Operation::log10: return elementary::log10_into<T>(x, z);
+        case Operation::log1p: return elementary::log1p_into<T>(x, z);
+        case Operation::tan: return elementary::tan_into<T>(x, z);
+        case Operation::asin: return elementary::asin_into<T>(x, z);
+        case Operation::acos: return elementary::acos_into<T>(x, z);
+        case Operation::atan: return elementary::atan_into<T>(x, z);
+        case Operation::pow: return elementary::pow_into<T>(x, y, z);
+        case Operation::atan2: return elementary::atan2_into<T>(x, y, z);
         case Operation::sqrt: return elementary::sqrt_into<T>(x, z);
         case Operation::exp: return elementary::exp_into<T>(x, z);
         case Operation::log: return elementary::log_into<T>(x, z);
@@ -69,6 +64,10 @@ void step(Operation op, VectorView<Complex<T>> x, VectorView<Complex<T>> y, std:
 template<Scalar T>
 void evaluate(const Program& p, std::span<const ArrayView<const T>> src, ArrayView<T> dst) {
     if (src.size() != p.inputs()) throw ShapeError("expression input count mismatch");
+    if constexpr (!Real<T>) {
+        for (const auto& ins : p.code())
+            if (ins.op > Operation::conj) throw std::invalid_argument("unsupported complex operation");
+    }
     std::vector<const Layout*> layouts;
     for (const auto& s : src) {
         layouts.push_back(&s.layout());

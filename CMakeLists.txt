@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev16")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev17")
 
 option(RADIX_ENABLE_OPENCL "Build the optional dynamically loaded OpenCL GPU backend" ON)
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
@@ -32,7 +32,7 @@ endfunction()
 find_package(Threads REQUIRED)
 radix_module(core
     src/core/memory/aligned.cpp src/core/memory/allocator.cpp src/core/memory/pool.cpp src/core/memory/workspace.cpp
-    src/core/array/shape.cpp src/core/array/strides.cpp src/core/array/broadcast.cpp
+    src/core/array/program.cpp src/core/array/shape.cpp src/core/array/strides.cpp src/core/array/broadcast.cpp
     src/core/array/iterator.cpp src/core/array/overlap.cpp src/core/array/reduction.cpp
     src/core/execution/executor.cpp src/core/execution/scheduler.cpp src/core/execution/thread_pool.cpp
     src/core/numeric/conversion.cpp src/core/numeric/promotion.cpp src/core/numeric/precision.cpp
@@ -52,6 +52,8 @@ target_include_directories(radix_core PUBLIC
 
 radix_module(arithmetic src/arithmetic/arithmetic.cpp src/arithmetic/big_int.cpp
     src/arithmetic/fixed_point.cpp)
+option(RADIX_ENABLE_NEON "Compile AArch64 Advanced SIMD kernels" ON)
+option(RADIX_ENABLE_SVE "Compile optional Linux AArch64 SVE kernels" ON)
 radix_register_kernels(arithmetic src/arithmetic/kernels/avx2.cpp)
 radix_register_fma(arithmetic src/arithmetic/kernels/remainder.cpp)
 radix_register_avx512(arithmetic src/arithmetic/kernels/avx512.cpp)
@@ -60,6 +62,7 @@ radix_module(elementary src/elementary/sqrt.cpp src/elementary/exponential.cpp
     src/elementary/trigonometry.cpp src/elementary/dispatch.cpp src/elementary/reduction.cpp src/elementary/adaptive.cpp
     src/elementary/wide.cpp)
 target_link_libraries(radix_elementary PRIVATE radix::arithmetic)
+radix_register_arm()
 radix_register_kernels(elementary src/elementary/kernels/avx2.cpp)
 radix_register_avx512(elementary src/elementary/kernels/float512.cpp)
 if(radix_fma_flags)
@@ -76,22 +79,13 @@ radix_register_avx512(linalg src/linalg/kernels/gemm512.cpp)
 radix_register_avx512(linalg src/linalg/kernels/reduce512.cpp)
 radix_register_vnni(linalg src/linalg/kernels/fixed512.cpp)
 
-radix_module(tensor src/tensor/reduce.cpp src/tensor/program.cpp src/tensor/complex.cpp)
-target_link_libraries(radix_tensor PUBLIC radix::linalg radix::elementary radix::arithmetic)
-radix_register_kernels(tensor src/tensor/kernels/extrema.cpp)
-target_sources(radix_tensor PRIVATE src/backend/opencl/runtime.cpp)
-if(RADIX_ENABLE_OPENCL)
-    find_path(RADIX_OPENCL_INCLUDE_DIR CL/cl.h HINTS "$ENV{CUDA_PATH}/include" "$ENV{OPENCL_ROOT}/include")
-    if(RADIX_OPENCL_INCLUDE_DIR)
-        target_include_directories(radix_tensor PRIVATE "${RADIX_OPENCL_INCLUDE_DIR}")
-        target_compile_definitions(radix_tensor PRIVATE RADIX_USE_OPENCL)
-        target_link_libraries(radix_tensor PRIVATE ${CMAKE_DL_LIBS})
-        message(STATUS "Radix OpenCL enabled (runtime device discovery)")
-    else()
-        message(STATUS "OpenCL headers unavailable, building CPU backend only")
-    endif()
-endif()
+radix_module(backend src/backend/device.cpp src/backend/source.cpp)
+target_link_libraries(radix_backend PRIVATE radix::arithmetic ${CMAKE_DL_LIBS})
+include(cmake/Devices.cmake)
 
+radix_module(tensor src/tensor/reduce.cpp src/tensor/program.cpp src/tensor/complex.cpp)
+target_link_libraries(radix_tensor PUBLIC radix::backend radix::linalg radix::elementary radix::arithmetic)
+radix_register_kernels(tensor src/tensor/kernels/extrema.cpp)
 add_library(radix INTERFACE)
 add_library(radix::radix ALIAS radix)
 target_link_libraries(radix INTERFACE radix::tensor)
@@ -122,7 +116,7 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND NOT SKBUILD)
     include(CMakePackageConfigHelpers)
     write_basic_package_version_file(RadixConfigVersion.cmake COMPATIBILITY SameMinorVersion)
-    install(TARGETS radix radix_core radix_arithmetic radix_elementary radix_linalg radix_tensor
+    install(TARGETS radix radix_core radix_arithmetic radix_elementary radix_linalg radix_backend radix_tensor
         EXPORT RadixTargets ARCHIVE DESTINATION lib)
     install(DIRECTORY include/ DESTINATION include)
     configure_package_config_file(cmake/RadixConfig.cmake.in RadixConfig.cmake

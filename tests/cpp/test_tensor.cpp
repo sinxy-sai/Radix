@@ -17,6 +17,12 @@ int main() {
     std::iota(b.span().begin(), b.span().end(), 4.f);
     auto expr = 1. + a * b.view().slice(0, 2, 3, -1);
     b.span()[0] = 7;
+    auto planned = tensor::execute(expr);
+    check(planned.view().at({0,0}) == 13 && planned.view().at({1,2}) == 22, "shared expression program");
+    Array<float> narrow({1});
+    narrow.data()[0] = 16777216.f;
+    auto mixed = tensor::execute((narrow+1.f)-16777216.);
+    check(mixed.data()[0] == 0., "round before widening a subtree");
     Array<double> dst({2, 6});
     expr.eval_into(dst.view().slice(1, 0, 3, 2));
     check(dst.view().at({0, 0}) == 13 && dst.view().at({1, 4}) == 22, "borrowed expression");

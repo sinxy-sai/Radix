@@ -17,7 +17,7 @@ dev7 沿用本文的对数推导。三角函数的求值顺序、判定阈值和
 
 假定 IEEE 754 binary64，最近舍入且中点取偶，保留次正规数，无快速数学重排、隐式乘加收缩、额外寄存器精度或浮点陷阱。明确调用的 FMA 只舍入一次。设 u = 2⁻⁵³、γ(n) = nu/(1−nu)。对不溢出或下溢的运算用相对误差 u。展开求值树，某项经历的 n 次舍入所造成的绝对误差至多为 γ(n) 乘以该项绝对值。被复用的因子按重数计入。下文取融合与非融合两种实现中的保守次数。
 
-[补偿运算](../src/backend/compensated.hpp) 用 TwoSum 拆出精确和，FastTwoSum 需要首项绝对值较大或第二项可精确恢复。相差不超过两倍的同号浮点数可精确相减。乘积残差由 FMA 或 Dekker 拆分恢复。依据见 [Ogita、Rump 与 Oishi 的误差自由变换](https://www.tuhh.de/ti3/paper/rump/OgRuOi05.pdf) 与 [FastTwoSum 的精确求和条件](https://www.tuhh.de/ti3/paper/rump/RuOgOi08.pdf#page=4)。
+[补偿运算](../src/numeric/compensated.hpp) 用 TwoSum 拆出精确和，FastTwoSum 需要首项绝对值较大或第二项可精确恢复。相差不超过两倍的同号浮点数可精确相减。乘积残差由 FMA 或 Dekker 拆分恢复。依据见 [Ogita、Rump 与 Oishi 的误差自由变换](https://www.tuhh.de/ti3/paper/rump/OgRuOi05.pdf) 与 [FastTwoSum 的精确求和条件](https://www.tuhh.de/ti3/paper/rump/RuOgOi08.pdf#page=4)。
 
 这里的 ULP 按真值 y 所在的二进制区间计算，取 2^(⌊log₂|y|⌋−52)，下限为 2⁻¹⁰⁷⁴。与[测试报告](history/comparison-bounds.md)中的“相对正确舍入值走了几个浮点步长”不同。若最后一次舍入前偏差至多 β|y|，β/u < 0.01，则偏差小于 0.01 ULP。舍入结果只能是夹住 y 的两个浮点数之一，跨越二次幂时较小的间距仍至少为本区间的半个间距。若 y 恰可表示，它本身最近。否则最远只能偏离中点 β|y|，故最终误差 ≤ (0.5+β/u) ULP。这个界允许极少数输入舍入到另一个邻点。
 

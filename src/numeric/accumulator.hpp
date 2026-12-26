@@ -1,7 +1,7 @@
 #pragma once
 
 #include "arithmetic/dyadic.hpp"
-#include "backend/compensated.hpp"
+#include "numeric/compensated.hpp"
 #include <radix/core/traits.hpp>
 
 #include <bit>
@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <utility>
 
-namespace radix::linalg::detail {
+namespace radix::numeric {
 
 // Replay only the ambiguous output, including finite terms whose product
 // overflows or underflows. The unit is the square of the smallest subnormal.
@@ -48,14 +48,14 @@ class Accumulator {
     bool retry_{}, bounded_{};
 
     void correct(double residual) noexcept {
-        const auto next = backend::math::sum(lo_, residual);
+        const auto next = numeric::sum(lo_, residual);
         lo_ = next.hi;
         lost_ += std::abs(next.lo);
     }
 
 public:
     void add(double value) noexcept {
-        const auto next = backend::math::sum(hi_, value);
+        const auto next = numeric::sum(hi_, value);
         hi_ = next.hi;
         correct(next.lo);
     }
@@ -103,7 +103,7 @@ public:
 
     template<class Terms>
     T finish(std::size_t count, const Terms& terms) const {
-        const auto value = backend::math::sum(hi_, lo_);
+        const auto value = numeric::sum(hi_, lo_);
         const T rounded = static_cast<T>(value.hi);
         if (!retry_ && std::isfinite(rounded)) {
             if (lost_ == 0 && value.lo == 0) return rounded;
@@ -143,4 +143,4 @@ T products(std::size_t n, const Terms& terms) {
     return sum.finish(n, terms);
 }
 
-}  // namespace radix::linalg::detail
+}  // namespace radix::numeric

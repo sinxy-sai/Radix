@@ -1,5 +1,5 @@
 #include <radix/tensor.hpp>
-#include "linalg/reduction.hpp"
+#include "numeric/accumulator.hpp"
 
 namespace radix::tensor {
 namespace {
@@ -19,7 +19,7 @@ Complex<T> inner(std::size_t n, X x, Y y, bool conjugate) {
         return i % 2 ? std::pair{conjugate ? -a.imag() : a.imag(), b.real()}
                      : std::pair{a.real(), b.imag()};
     };
-    return {linalg::detail::products<T>(terms, real), linalg::detail::products<T>(terms, imag)};
+    return {numeric::products<T>(terms, real), numeric::products<T>(terms, imag)};
 }
 
 }  // namespace

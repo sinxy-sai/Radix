@@ -1,9 +1,11 @@
 #pragma once
 
-#include "../reduction.hpp"
+#include "numeric/accumulator.hpp"
 #include <radix/core/matrix.hpp>
 
 namespace radix::linalg::detail {
+using numeric::Accumulator;
+using numeric::products;
 
 inline constexpr std::size_t rows_per_tile = 16;
 inline constexpr std::size_t cols_per_tile = 16;

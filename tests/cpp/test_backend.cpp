@@ -7,6 +7,9 @@
 #include <limits>
 #include <string_view>
 #include <iterator>
+#if defined(__linux__) && defined(__aarch64__)
+#include <sys/prctl.h>
+#endif
 
 namespace ar = radix::arithmetic;
 namespace el = radix::elementary;
@@ -160,6 +163,10 @@ void check_buffers() {
     check(be::operation("log") == be::Op::log && be::operation("?") == be::Op::none, "registry names");
     check(be::select(be::Op::exp, bits, 1) == be::Kernel::scalar, "scalar length");
     check(be::select(be::Op::add, bits, 4096, true) != be::Kernel::avx512, "broadcast path");
+    if (be::cpu_info().sve || be::cpu_info().neon)
+        for (auto op : {be::Op::add,be::Op::divide,be::Op::floor,be::Op::round,be::Op::sqrt})
+            check(be::select(op, bits, 37) == (be::cpu_info().sve ? be::Kernel::sve : be::Kernel::neon),
+              "AArch64 SIMD dispatch");
     if (be::fma_enabled())
         check(be::select(be::Op::log, bits, 4) == be::Kernel::short_fma, "short selection");
     else check(be::select(be::Op::fmod, bits, 4096) == be::Kernel::scalar, "remainder guard");
@@ -194,6 +201,13 @@ int main(int argc, char** argv) {
     const std::string_view backend = radix::backend::name();
     const bool fused = radix::backend::fma_enabled();
     std::cout << backend << " fma=" << fused << '\n';
+#if defined(__aarch64__) && defined(PR_SVE_GET_VL)
+    if (backend == "sve") {
+        const int length = prctl(PR_SVE_GET_VL);
+        check(length > 0, "SVE vector length");
+        std::cout << "SVE bits=" << 8*(length & PR_SVE_VL_LEN_MASK) << '\n';
+    }
+#endif
     check(!fused || backend == "avx2" || backend == "avx512", "FMA requires AVX2 dispatch");
     if (fused) {
         check(&el::detail::functions() == &el::detail::native, "short log selects native table");

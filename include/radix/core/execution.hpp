@@ -18,7 +18,7 @@ struct Context {
     std::size_t threads = 0; // zero uses the process limit
     std::size_t grain = 0; // zero selects the hardware policy
     Simd simd = Simd::automatic;
-    int device = -1; // host, or an explicitly selected OpenCL GPU index
+    int device = -1; // host, or an explicitly selected GPU registry index
     [[nodiscard]] Schedule schedule(std::size_t elements, std::size_t tasks, std::size_t bytes_per_element,
                                     Work work = Work::streaming) const noexcept;
     [[nodiscard]] std::size_t participants(std::size_t elements, std::size_t tasks) const noexcept;

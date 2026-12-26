@@ -52,11 +52,12 @@ void bind_core(py::module_ m) {
         const auto& hw = backend::cpu_info();
         return py::make_tuple(hw.logical_threads, hw.l1_data_bytes, hw.l2_bytes, hw.l3_bytes,
                               hw.avx2, hw.fma, hw.avx512, hw.vnni,
-                              hw.physical_cores, hw.numa_nodes, hw.shared_l3_groups);
+                              hw.physical_cores, hw.numa_nodes, hw.shared_l3_groups, hw.neon, hw.sve);
     });
     m.def("thread_limit", &execution::thread_limit);
     m.def("clear_cache", &memory::clear_cache);
     m.def("cached_bytes", &memory::cached_bytes);
+    m.def("on_gpu", [] { return execution::current_context().device >= 0; });
     m.def("context", [] {
         auto ctx = execution::current_context();
         return py::make_tuple(ctx.threads, ctx.grain, static_cast<int>(ctx.simd), ctx.device);

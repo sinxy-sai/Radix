@@ -90,6 +90,9 @@ def test_kernel_query():
         assert core.kernel_for("log", np.float32, 2) == "short_fma"
         assert core.kernel_for("log", np.float64, 2) == "scalar"
     expected = "avx2_fma" if core.backend == "avx2" and core.fma_enabled else core.backend
+    if core.backend in ("sve", "neon"):
+        assert core.kernel_for("add", np.float32, 4096) == core.backend
+        expected = "scalar"
     assert core.kernel_for("sin", np.float32, 4096) == expected
     if core.backend == "avx512" and core.cpu_profile == "amd_19h_74h":
         assert core.kernel_for("abs", np.float32, 4096) == "avx2"

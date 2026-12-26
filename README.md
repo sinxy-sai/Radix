@@ -15,12 +15,12 @@
   <a href="docs/release-0.4.0.md">0.4.0 验证报告</a>
 </p>
 
-Radix 用同一套 C++ 内核计算标量和数组。你可以直接链接原生库，也可以在 Python 中传入数值、列表或 NumPy 数组。CPU 路径无需第三方数学库。构建时检测到 OpenCL 头文件即可启用可选的 GPU 后端，运行时按需加载驱动。
+Radix 用同一套 C++ 内核计算标量和数组。你可以直接链接原生库，也可以在 Python 中传入数值、列表或 NumPy 数组。CPU 路径无需第三方数学库。[执行后端](docs/backends.md)涵盖 x86-64、AArch64 和 OpenCL、CUDA、HIP、Metal 设备。
 
 - **浮点运算**　26 个实数函数支持 `float32` 和 `float64`。其中 15 个双精度初等函数采用自适应舍入，在结果接近舍入中点时按需提高计算精度。
 - **线性代数**　开发版 `0.5.0.dev12` 加速双精度求和、点积、二范数和矩阵向量乘法。[矩阵乘法](docs/linalg.md)保留自适应分块补偿和双段整数点积，打包内核支持的内维上限为 16,384。
 - **数组计算**　逐元素 Python 接口支持 NumPy 广播。在 x86-64 上，Radix 按处理器能力、运算和输入规模选择 AVX2、FMA3 和 AVX-512 内核。其他平台使用标量实现。
-- **多维计算**　[Core](docs/core.md) 支持表达式自动融合、任意轴归约、复数运算和按缓存容量分块。可在 OpenCL GPU 上运行实数四则表达式与补偿求和。
+- **多维计算**　[Core](docs/core.md) 支持表达式自动融合、任意轴归约、复数运算和按缓存容量分块。GPU 支持实数与复数表达式、初等函数、补偿求和和二维矩阵乘法。
 - **整数与定点数**　`BigInt` 提供任意精度整数运算，`FixedPoint` 用 32 位有符号整数表示二进制定点数。
 
 ## Python 快速上手
@@ -129,7 +129,7 @@ int main() {
 }
 ```
 
-也可通过 `add_subdirectory` 引入源码，按需链接 `radix::core`、`radix::arithmetic`、`radix::elementary`、`radix::linalg` 或 `radix::tensor`。完整工程见 [examples/cpp](examples/cpp)。
+也可通过 `add_subdirectory` 引入源码，按需链接 `radix::core`、`radix::arithmetic`、`radix::elementary`、`radix::linalg`、`radix::backend` 或 `radix::tensor`。完整工程见 [examples/cpp](examples/cpp)。
 
 ## API 速查
 
@@ -139,9 +139,9 @@ int main() {
 | [`core`](docs/core.md) | 对齐数组、形状与类型 | `empty`、`zeros`、`ones`、`full`、`broadcast_shape`、`result_type` |
 | `core` | 数值特征、硬件与执行策略 | `finfo`、`constants`、`kernel_for`、`cpu_profile`、`cpu_info`、`thread_limit`、`execution` |
 | `core` | 提升、精度与分块 | `precision`、`can_cast`、`astype`、`schedule` |
-| `core` | 表达式与归约 | `lazy`、`evaluate`、`fuse`、`sum`、`mean`、`prod`、`min`、`max`、`norm` |
+| `tensor` | 表达式、矩阵乘法与归约 | `matmul`、`lazy`、`evaluate`、`fuse`、`sum`、`mean`、`prod`、`min`、`max`、`norm` |
 | `complex` | 复数运算 | 四则、共轭、模、相角、开方、指数、对数、正弦、余弦、点积和矩阵乘法 |
-| `gpu` | OpenCL 设备和驻留数组 | `devices`、`asarray`、`Array.numpy`、`Array.sum`、`synchronize` |
+| `gpu` | 设备和驻留数组 | `devices`、`asarray`、`Array.numpy`、`Array.sum`、`synchronize` |
 | `core` | 空闲内存 | `cached_bytes`、`clear_cache` |
 | `arithmetic` | 整数与定点数 | `BigInt`、`FixedPoint` |
 | `arithmetic` | 四则运算、乘后加与余数 | `add`、`subtract`、`multiply`、`divide`、`multiply_add`、`fmod` |
@@ -171,6 +171,8 @@ print(core.cpu_profile, core.kernel_for("log", x.dtype, x.size))
 ## 精度与性能
 
 启用自适应舍入的初等函数先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
+
+**0.5.0.dev17** 新增[独立的设备后端](docs/backends.md)，统一 C++ 与 Python 的表达式指令、类型提升和补偿舍入。AArch64 支持 NEON 和运行时选择的 SVE。GPU 驱动与真机验证范围见[验证记录](docs/backends.md#验证范围)。
 
 **0.5.0.dev16** 新增[表达式、按轴归约和 GPU 数组](docs/core.md#表达式与归约)，用同一套规则决定计算类型和累加精度。见[与 dev15、NumPy 和 C++ 标准库的对照](docs/performance-dev16.md)。
 

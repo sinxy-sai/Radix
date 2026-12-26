@@ -72,6 +72,15 @@ struct Policy {
     std::array<Route, entries.size()> single{}, dual{};
 
     Policy() noexcept {
+        if (sve_enabled() || neon_enabled()) {
+            const auto path = sve_enabled() ? Kernel::sve : Kernel::neon;
+            for (auto op : {Op::add, Op::subtract, Op::multiply, Op::divide, Op::multiply_add,
+                            Op::abs, Op::ceil, Op::floor, Op::trunc, Op::round, Op::sqrt}) {
+                single[static_cast<unsigned>(op)] = {path, 4};
+                dual[static_cast<unsigned>(op)] = {path, 2};
+            }
+            return;
+        }
         if (!avx2_enabled()) return;
         tuned = amd_19h_74h();
         const bool fused = fma_enabled(), wide = avx512_enabled();
@@ -130,6 +139,8 @@ Op operation(std::string_view name) noexcept {
 
 const char* kernel_name(Kernel kernel) noexcept {
     switch (kernel) {
+        case Kernel::neon: return "neon";
+        case Kernel::sve: return "sve";
         case Kernel::avx2: return "avx2";
         case Kernel::avx2_fma: return "avx2_fma";
         case Kernel::short_fma: return "short_fma";

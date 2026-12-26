@@ -4,6 +4,8 @@ from numpy.typing import ArrayLike
 
 from ._arrays import RealArray, binary, ternary, unary
 from ._core import arithmetic as _native
+from ._expression import Expression, Operators, _apply
+from ._core.core import on_gpu as _on_gpu
 
 BigInt = _native.BigInt
 FixedPoint = _native.FixedPoint
@@ -47,29 +49,37 @@ def round(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     return _native.round(x, unary)
 
 
-def add(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
+def add(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Elementwise sum."""
+    if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
+        return _apply(Expression("add", x, y), out=out, device=device)
     if out is not None:
         return _native.add_into(x, y, out, binary)
     return _native.add(x, y, binary)
 
 
-def subtract(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
+def subtract(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Subtract y from x."""
+    if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
+        return _apply(Expression("subtract", x, y), out=out, device=device)
     if out is not None:
         return _native.subtract_into(x, y, out, binary)
     return _native.subtract(x, y, binary)
 
 
-def multiply(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
+def multiply(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Elementwise product."""
+    if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
+        return _apply(Expression("multiply", x, y), out=out, device=device)
     if out is not None:
         return _native.multiply_into(x, y, out, binary)
     return _native.multiply(x, y, binary)
 
 
-def divide(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
+def divide(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Floating division, with IEEE infinities and NaNs at zero."""
+    if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
+        return _apply(Expression("divide", x, y), out=out, device=device)
     if out is not None:
         return _native.divide_into(x, y, out, binary)
     return _native.divide(x, y, binary)
@@ -82,6 +92,8 @@ def fmod(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None) -> RealArr
     return _native.fmod(x, y, binary)
 
 
-def multiply_add(x: ArrayLike, y: ArrayLike, z: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
+def multiply_add(x: ArrayLike, y: ArrayLike, z: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Evaluate x*y + z in one pass, rounding the product before addition."""
+    if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators) or isinstance(z, Operators):
+        return _apply(Expression("multiply", x, y) + z, out=out, device=device)
     return _native.multiply_add_into(x, y, z, out, ternary)
