@@ -238,6 +238,23 @@ def test_complex_family(dtype):
 
 
 @pytest.mark.parametrize("d",gpu.devices(),ids=lambda d:getattr(d,"backend",None))
+def test_public_operation_capabilities(d):
+    z = np.array([-1+0j], dtype="c8")
+    for name in ("elementary.sqrt", "radix.elementary.sqrt", "linalg.matmul", "arithmetic.abs"):
+        status = gpu.explain(name, z.dtype, device=d)
+        assert not status.supported and status.reason == "real inputs required"
+    with pytest.raises(TypeError):
+        el.sqrt(z, device=d)
+    assert d.supports("sqrt", z.dtype) and d.supports("complex.sqrt", z.dtype)
+    np.testing.assert_array_equal(cx.sqrt(z, device=d), [1j])
+    assert d.supports("complex.real", "f4") and d.supports("arithmetic.isfinite", "c8")
+    assert d.supports("tensor.where", "c8") and d.supports("core.sum", "c8")
+    assert d.supports("gpu.empty", "i4") and not d.supports("core.empty", "i4")
+    assert not d.supports("arithmetic.sin") and not d.supports("missing.sqrt")
+    assert d.capabilities()["asarray"].supported
+
+
+@pytest.mark.parametrize("d",gpu.devices(),ids=lambda d:getattr(d,"backend",None))
 def test_views_masks_and_reductions(d):
     assert d.supports("sin") and d.supports("sum") and d.supports("where")
     assert d.supports("divide","f4")==d.accurate_divide

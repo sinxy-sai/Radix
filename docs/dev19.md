@@ -77,7 +77,7 @@ for d in gpu.devices():
     np.testing.assert_array_equal(rows.numpy(), [4., 6.])
 ```
 
-- `gpu.explain` 按运算、计算类型、设备和布局查询。布局可选 `contiguous`、`strided`、`broadcast`。`result` 说明驻留输入在没有指定输出时的默认结果位置。`gpu.capabilities` 返回逐项查询结果。设备发现和静态能力查询无法预知每次编译、内存分配或实际形状的错误。
+- `gpu.explain` 按运算、计算类型、设备和布局查询。短名称 `sqrt` 查询通用指令，`elementary.sqrt` 和 `complex.sqrt` 还会检查对应模块的数域规则。布局可选 `contiguous`、`strided`、`broadcast`。`result` 说明驻留输入在没有指定输出时的默认结果位置。`gpu.capabilities` 返回逐项查询结果。设备发现和静态能力查询无法预知每次编译、内存分配或实际形状的错误。
 - 基本整数索引、切片、负步长、`None`、省略号、转置、连续重塑和只读广播共享底层所有权。布尔条件选择用 `where`。暂不提供高级索引收集。`copy()` 独立分配，`contiguous()` 必要时复制。跨设备需要显式下载和上传。
 - 逐元素函数和二维矩阵乘法有驻留输入时默认返回驻留结果。主机输入配合 `device=` 默认返回主机结果。`out=` 必须与结果形状、类型匹配且可写，传入设备输出时要求同设备。输出复用保留目标对象，内部可以用设备临时区处理别名或打包切片。
 - 实数支持 `sum/mean/prod/min/max/norm`，复数支持 `sum/mean/prod/norm`，复数范数返回实数。掩码支持 `all/any`。可指定负轴、轴元组和 `keepdims`。空组的和与范数为零，积为一，均值为 NaN，极值报错，`all` 为真，`any` 为假。

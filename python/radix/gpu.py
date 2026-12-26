@@ -46,6 +46,7 @@ class Capability(NamedTuple):
 
 
 _STORAGE = tuple(map(np.dtype, ("?", "i4", "f4", "f8", "c8", "c16")))
+_CREATION = ("empty", "zeros", "ones", "full", "asarray")
 _REDUCTIONS = ("sum", "prod", "mean", "min", "max", "norm", "all", "any")
 
 
@@ -64,14 +65,34 @@ def explain(operation, dtype=np.float32, *, device=None, layout="contiguous"):
         return no("FP64 unavailable")
     if layout not in ("contiguous", "strided", "broadcast"):
         return no("unsupported layout")
-    op = operation.rsplit(".", 1)[-1]
+    # Unqualified names refer to the native catalogue. A qualified call
+    # must also be legal in the public namespace that will dispatch it.
+    namespace, _, op = operation.removeprefix("radix.").rpartition(".")
+    if namespace:
+        from . import arithmetic, complex as cx, elementary, linalg, tensor
+        modules = {"arithmetic": arithmetic, "elementary": elementary, "complex": cx,
+                   "linalg": linalg, "tensor": tensor}
+        if namespace == "gpu":
+            if op not in _CREATION:
+                return no("unknown GPU array operation")
+        elif namespace == "core":
+            if op not in (*_REDUCTIONS, "where"):
+                return no("not a device operation in core")
+        elif namespace not in modules or op not in modules[namespace].__all__:
+            return no("unknown operation in this namespace")
+        if dt.kind == "c" and (namespace in ("elementary", "linalg") or
+                               namespace == "arithmetic" and op in arithmetic._REAL_KERNELS):
+            return no("real inputs required")
+        if namespace == "complex" and dt.kind in "fc":
+            # The complex frontend promotes real arguments before dispatch.
+            dt = np.dtype("c8" if dt in (np.dtype("f4"), np.dtype("c8")) else "c16")
     if op == "abs" and dt.kind == "c":
         op = "magnitude"
     if op == "scalbn":
         op = "ldexp"
     if op in MULTI:
         op = MULTI[op][0]
-    if op in ("empty", "zeros", "ones", "full", "copy", "asarray"):
+    if op in _CREATION or op == "copy":
         pass
     elif op in ("all", "any"):
         if dt.kind != "b":
@@ -106,7 +127,8 @@ def supports(operation, dtype=np.float32, *, device=None, layout="contiguous"):
 
 
 def capabilities(device=None, dtype=np.float32):
-    names = (*OPS, *MULTI, *_REDUCTIONS, "scalbn", "dot", "vdot", "matmul", "matvec", "copy")
+    names = (*OPS, *MULTI, *_REDUCTIONS, "scalbn", "dot", "vdot", "matmul", "matvec",
+             *_CREATION, "copy")
     return {name: explain(name, dtype, device=device) for name in names}
 
 
