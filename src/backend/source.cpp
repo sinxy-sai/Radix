@@ -5,43 +5,54 @@
 namespace radix::gpu::source {
 namespace {
 
-// Kernels contain only library-defined operations and validated numeric
-// extents. No device name, pointer or user source is interpolated.
-std::string index(const Layout& layout, const char* variable) {
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
-    std::size_t divisor = 1;
-    out << "0ULL";
-    for (auto i = layout.shape.size(); i-- > 0;) {
-        if (layout.shape[i] > 1 && layout.strides[i])
-            out << "+((" << variable << "/" << divisor << "ULL)%" << layout.shape[i] << "ULL)*"
-                << layout.strides[i] << "ULL";
-        divisor *= layout.shape[i];
-    }
-    return out.str();
-}
-
 struct Kernel : std::ostringstream {
     const Dialect& lang;
     unsigned params{};
+    std::vector<std::uint32_t> words;
+
+    // Use two explicitly sized words on all backends. Negative strides
+    // wrap in unsigned index arithmetic after view bounds are checked.
+    std::string param(std::uint64_t value) {
+        const auto at = words.size();
+        words.push_back(static_cast<std::uint32_t>(value));
+        words.push_back(static_cast<std::uint32_t>(value>>32));
+        return "RDX_PARAM("+std::to_string(at)+")";
+    }
+
+    std::string index(const Layout& layout, std::string variable) {
+        std::string expr = "((idx_t)0";
+        std::size_t divisor = 1;
+        for (auto i=layout.shape.size(); i--;) {
+            const auto div = param(divisor);
+            const auto dim = param(layout.shape[i]);
+            const auto step = param(layout.strides[i]);
+            expr += "+((("+variable+")/"+div+")%"+dim+")*"+step;
+            divisor *= layout.shape[i];
+        }
+        return expr+")";
+    }
     Kernel(ApiKind api, DType type, bool wide = false) : lang(dialect(api)) {
         imbue(std::locale::classic());
         lang.preamble(*this, wide || wide_type(type));
         *this << "typedef " << (wide_type(type) ? "double" : "float") << " real;\n"
               << "typedef " << (wide ? "double" : "float") << " acc_t;\n"
-              << "typedef " << lang.index_type << " idx_t;\n";
+              << "typedef " << lang.index_type << " idx_t;\n"
+              << "#define RDX_PARAM(j) (((idx_t)rdx_meta[(j)+1]<<32)|(idx_t)rdx_meta[j])\n";
     }
 
-    std::string finish() const {
+    KernelCode finish() {
         auto src = str();
         // Match the literal width to idx_t. Both OpenCL C and Metal use
         // ulong for 64-bit indices, including wrapped negative strides.
         if (std::string_view(lang.index_type) == "ulong")
             for (auto i = src.find("ULL"); i != std::string::npos; i = src.find("ULL",i+2)) src.erase(i+2,1);
-        return src;
+        return {std::move(src),std::move(words)};
     }
 
-    void begin() { *this << lang.entry << "void run("; }
+    void begin() {
+        *this << lang.entry << "void run(";
+        arg("const unsigned* rdx_meta");
+    }
 
     void arg(const std::string& declaration) {
         if (params) *this << ',';
@@ -58,7 +69,7 @@ struct Kernel : std::ostringstream {
     void body(std::size_t count) {
         if (lang.buffer_attributes && count > 0xffffffffULL) throw ShapeError("Metal grid limit exceeded");
         *this << lang.index;
-        *this << "if(i>=" << count << "ULL) return;\n";
+        *this << "if(i>=" << param(count) << ") return;\n";
     }
 };
 
@@ -158,14 +169,13 @@ void convert_register(Kernel& out, const std::string& value, DType from, DType t
     else out << "(" << reg_type(to) << ")" << x;
 }
 
-std::string address(const View& view, const Shape& shape) {
-    if (view.shape()==shape && is_contiguous(shape,view.layout().strides))
-        return std::to_string(view.origin())+"ULL+i";
-    return std::to_string(view.origin())+"ULL+"+index({shape,broadcast_strides(view.layout(),shape)},"i");
+std::string address(Kernel& out, const View& view) {
+    auto start=out.param(view.origin());
+    return start+"+"+out.index(view.layout(),"i");
 }
 }  // namespace
 
-std::string program(ApiKind api, const tensor::TypedProgram& p,
+KernelCode program(ApiKind api, const tensor::TypedProgram& p,
                     std::span<const View> arrays, std::span<const View> outputs) {
     using tensor::Operation;
     const auto& shape = outputs.front().shape();
@@ -194,9 +204,11 @@ std::string program(ApiKind api, const tensor::TypedProgram& p,
         out.arg(std::string(reg_type(outputs[i].dtype()))+" *dst"+std::to_string(i));
     out.body(element_count(shape));
     for (std::size_t j=0; j<arrays.size(); ++j)
-        out << reg_type(arrays[j].dtype()) << " v" << j << "=x" << j << "[" << address(arrays[j],shape) << "];\n";
+        out << reg_type(arrays[j].dtype()) << " v" << j << "=x" << j << "[" << address(out,arrays[j]) << "];\n";
     auto next = arrays.size();
-    for (const auto& [ins,compute] : p.code()) {
+    for (const auto& step : p.code()) {
+        const auto& ins=step.instruction;
+        const auto compute=step.compute;
         const auto op=ins.op;
         const bool complex=complex_type(compute);
         const auto x="v"+std::to_string(ins.left), y="v"+std::to_string(ins.right);
@@ -273,12 +285,12 @@ std::string program(ApiKind api, const tensor::TypedProgram& p,
         out << ";\n";
     }
     for (std::size_t i=0; i<outputs.size(); ++i)
-        out << "dst" << i << "[" << address(outputs[i],shape) << "]=v" << p.outputs()[i] << ";\n";
+        out << "dst" << i << "[" << address(out,outputs[i]) << "]=v" << p.outputs()[i] << ";\n";
     out << "}";
     return out.finish();
 }
 
-std::string mask(ApiKind api, const ReductionPlan& plan, std::size_t origin, bool every) {
+KernelCode mask(ApiKind api, const ReductionPlan& plan, std::size_t origin, bool every) {
     Kernel out(api,DType::boolean);
     out.begin();
     out.arg("const unsigned char* x");
@@ -286,43 +298,63 @@ std::string mask(ApiKind api, const ReductionPlan& plan, std::size_t origin, boo
     out.body(plan.rows());
     out << "unsigned char v=" << (every ? 1 : 0) << ";\n";
     if (plan.length())
-        out << "idx_t base=" << origin << "ULL+" << index(plan.outer(),"i") << ";\n"
-            << "for(idx_t k=0;k<" << plan.length() << "ULL;++k)v" << (every ? "&=" : "|=")
-            << "(x[base+" << index(plan.inner(),"k") << "]!=0);\n";
+        out << "idx_t base=" << out.param(origin) << "+" << out.index(plan.outer(),"i") << ";\n"
+            << "for(idx_t k=0;k<" << out.param(plan.length()) << ";++k)v" << (every ? "&=" : "|=")
+            << "(x[base+" << out.index(plan.inner(),"k") << "]!=0);\n";
     out << "dst[i]=v;}";
+    return out.finish();
+}
+
+// Read only one bounded logical page. Use integer words to preserve
+// subnormals, signed zeros and all NaN bits across a host review.
+KernelCode window(ApiKind api, DType type, const Layout& layout, std::size_t origin,
+                  std::size_t start, std::size_t count, unsigned component, unsigned channels) {
+    Kernel out(api,type);
+    out.begin();
+    out.arg("const unsigned* x");
+    out.arg("unsigned* dst");
+    out.body(count);
+    const unsigned words=wide_type(type) ? 2u : 1u;
+    out << "idx_t j=i+" << out.param(start) << ",pos=((" << out.param(origin) << "+"
+        << out.index(layout,"j") << ")*" << (complex_type(type)?2:1) << "+" << out.param(component)
+        << ")*" << words << ",base=i*" << channels*words << ";\n";
+    for (unsigned w=0; w<channels*words; ++w)
+        out << "dst[base+" << w << "]=x[pos+" << w << "];";
+    out << "}";
     return out.finish();
 }
 
 // The list of uncertain components is data, not part of the program text.
 // Decode explicit low/high words to avoid backend-dependent index storage.
-std::string gather_terms(ApiKind api, const ReductionPlan& plan, const View& src, std::size_t count) {
+KernelCode gather_terms(ApiKind api, const ReductionPlan& plan, const View& src, std::size_t count) {
     Kernel out(api,src.dtype());
-    out << "#define N " << plan.length() << "ULL\n#define C " << (complex_type(src.dtype()) ? 2 : 1) << "\n";
+    out << "#define N " << out.param(plan.length()) << "\n#define C " << (complex_type(src.dtype()) ? 2 : 1) << "\n";
     out.begin();
     out.arg("const real* x");
     out.arg("const unsigned* ids");
     out.arg("real* terms");
     out.body(count);
     out << "idx_t j=i/N,k=i%N,r=((idx_t)ids[2*j+1]<<32)|ids[2*j];\n"
-        << "idx_t row=r/C, pos=" << src.origin() << "ULL+" << index(plan.outer(),"row")
-        << "+" << index(plan.inner(),"k") << ";\n"
+        << "idx_t row=r/C, pos=" << out.param(src.origin()) << "+" << out.index(plan.outer(),"row")
+        << "+" << out.index(plan.inner(),"k") << ";\n"
         << "terms[i]=x[pos*C+r%C];}";
     return out.finish();
 }
 
-std::string reduction(ApiKind api, const ReductionPlan& plan, DType type, unsigned block, std::size_t groups, bool fp64, std::size_t origin) {
+KernelCode reduction(ApiKind api, const ReductionPlan& plan, DType type, unsigned block, std::size_t groups, bool fp64, std::size_t origin, std::size_t first) {
     Kernel out(api,type,fp64);
-    out << "#define LANES " << block << "\n#define GROUPS " << groups << "ULL\n#define N "
-        << plan.length() << "ULL\n#define CHANNELS " << (complex_type(type) ? 2 : 1) << "\n";
-    out << "FN idx_t base(idx_t r){return " << origin << "ULL+" << index(plan.outer(),"r") << ";}\n"
-        << "FN idx_t offset(idx_t k){return " << index(plan.inner(),"k") << ";}\n" << accumulator;
+    out << "#define FIRST_COMPONENT " << out.param(first) << "\n";
+    out << "#define LANES " << block << "\n#define GROUPS " << out.param(groups) << "\n#define N "
+        << out.param(plan.length()) << "\n#define CHANNELS " << (complex_type(type) ? 2 : 1) << "\n";
+    out << "#define base(r) (" << out.param(origin) << "+" << out.index(plan.outer(),"r") << ")\n"
+        << "#define offset(k) (" << out.index(plan.inner(),"k") << ")\n" << accumulator;
     out.begin();
     out.arg("const real* x");
     out.arg("partial_t* result");
     out.group_body();
     out << R"(
     SHARED partial_t tile[LANES];
-    idx_t g=GROUP,lane=LANE,row=g/GROUPS,start=base(row/CHANNELS)*CHANNELS+row%CHANNELS;
+    idx_t g=GROUP,lane=LANE,row=FIRST_COMPONENT+g/GROUPS,start=base(row/CHANNELS)*CHANNELS+row%CHANNELS;
     partial_t a=zero_acc();
     for (idx_t k=(g%GROUPS)*LANES+lane;k<N;k+=LANES*GROUPS)
         a=add_term(a,(acc_t)x[start+offset(k)*CHANNELS]);
@@ -351,14 +383,14 @@ const char* component_type(DType type) {
 }
 } // namespace
 
-std::string cast(ApiKind api, const View& src, DType to) {
+KernelCode cast(ApiKind api, const View& src, DType to) {
     const auto from=src.dtype();
     Kernel out(api,to,wide_type(from));
     out.begin();
     out.arg(std::string("const ")+component_type(from)+"* x");
     out.arg(std::string(component_type(to))+"* y");
     out.body(element_count(src.shape()));
-    out << "idx_t j=" << address(src,src.shape()) << ";";
+    out << "idx_t j=" << address(out,src) << ";";
     const auto x=complex_type(from) ? "x[2*j]" : "x[j]";
     if (to==DType::boolean) {
         out << "y[i]=(" << x << "!=0" << (complex_type(from) ? " || x[2*j+1]!=0" : "") << ");";
@@ -374,7 +406,7 @@ std::string cast(ApiKind api, const View& src, DType to) {
     return out.finish();
 }
 
-std::string copy(ApiKind api, DType type, const Layout& from, std::size_t start,
+KernelCode copy(ApiKind api, DType type, const Layout& from, std::size_t start,
                  const Layout& to, std::size_t origin) {
     Kernel out(api,type);
     out.begin();
@@ -386,19 +418,19 @@ std::string copy(ApiKind api, DType type, const Layout& from, std::size_t start,
     out.arg(std::string("const ")+word+"* x");
     out.arg(std::string(word)+"* y");
     out.body(element_count(from.shape));
-    out << "idx_t src=(" << start << "ULL+" << index(from,"i") << ")*" << words
-        << ",dst=(" << origin << "ULL+" << index(to,"i") << ")*" << words << ";\n"
+    out << "idx_t src=(" << out.param(start) << "+" << out.index(from,"i") << ")*" << words
+        << ",dst=(" << out.param(origin) << "+" << out.index(to,"i") << ")*" << words << ";\n"
         << "y[dst]=x[src];";
     for (unsigned j=1; j<words; ++j) out << "y[dst+" << j << "]=x[src+" << j << "];";
     out << "}";
     return out.finish();
 }
 
-std::string reduce(ApiKind api, DType type, const ReductionPlan& plan, Reduction op, bool wide, std::size_t origin) {
+KernelCode reduce(ApiKind api, DType type, const ReductionPlan& plan, Reduction op, bool wide, std::size_t origin) {
     Kernel out(api,type,wide);
     const unsigned channels=complex_type(type) ? 2 : 1;
-    out << "#define N " << plan.length() << "ULL\n#define C " << channels << "\n"
-        << "FN idx_t offset(idx_t k){return " << (plan.length()?index(plan.inner(),"k"):"0") << ";}\n";
+    out << "#define N " << out.param(plan.length()) << "\n#define C " << channels << "\n"
+        << "#define offset(k) (" << (plan.length()?out.index(plan.inner(),"k"):"0") << ")\n";
     if (op==Reduction::mean) out << accumulator;
     out.begin();
     out.arg("const real* x");
@@ -413,7 +445,7 @@ std::string reduce(ApiKind api, DType type, const ReductionPlan& plan, Reduction
         out << ";}";
         return out.finish();
     }
-    out << "idx_t base=(" << origin << "ULL+" << index(plan.outer(),"i") << ")*C;\n";
+    out << "idx_t base=(" << out.param(origin) << "+" << out.index(plan.outer(),"i") << ")*C;\n";
     if (op==Reduction::product) {
         if (channels==1) out << "real v=1;for(idx_t k=0;k<N;++k)v*=x[base+offset(k)];y[i]=v;";
         else out << R"(
@@ -507,8 +539,8 @@ FN int retry(partial_t a,real rounded) {
 // Parenthesize the macro argument before decomposing a composite index.
 void mappings(Kernel& out, const Product& p) {
     auto emit = [&](const char* name, const Operand& v) {
-        out << "#define " << name << "(j) (" << v.origin << "ULL+"
-            << (v.flat ? "(j)" : index(v.layout,"(j)")) << ")\n";
+        out << "#define " << name << "(j) (" << out.param(v.origin) << "+"
+            << out.index(v.layout,"(j)") << ")\n";
     };
     emit("RDX_A",p.left);
     emit("RDX_B",p.right);
@@ -575,7 +607,7 @@ FN total_t step_product(total_t a,pair_t u,pair_t v) {
 void store_result(Kernel& out, const Product& p, bool screen) {
     const auto space = out.lang.space;
     const auto counter = out.lang.counter;
-    out << "FN void save(total_t a,idx_t i," << space << "value_t* c," << space << "unsigned* ids,"
+    out << "FN void save(" << space << "const unsigned* rdx_meta,total_t a,idx_t i," << space << "value_t* c," << space << "unsigned* ids,"
         << space << counter << "* pending){\n";
     if (screen) out << R"(
     if(a.lost!=0) {
@@ -637,12 +669,12 @@ void tiled(Kernel& out, const Product& p) {
         SYNC;
     }
     r+=y;c+=x;
-    if(r<M && c<N)save(s00,r*N+c,dst,ids,pending);
+    if(r<M && c<N)save(rdx_meta,s00,r*N+c,dst,ids,pending);
 )";
     if (multi) out << R"(
-    if(r<M && c+16<N)save(s01,r*N+c+16,dst,ids,pending);
-    if(r+8<M && c<N)save(s10,(r+8)*N+c,dst,ids,pending);
-    if(r+8<M && c+16<N)save(s11,(r+8)*N+c+16,dst,ids,pending);
+    if(r<M && c+16<N)save(rdx_meta,s01,r*N+c+16,dst,ids,pending);
+    if(r+8<M && c<N)save(rdx_meta,s10,(r+8)*N+c,dst,ids,pending);
+    if(r+8<M && c+16<N)save(rdx_meta,s11,(r+8)*N+c+16,dst,ids,pending);
 )";
 }
 
@@ -653,7 +685,7 @@ void parallel_inner(Kernel& out, const Product& p, Pass pass, std::size_t groups
     else if (pass == Pass::refine) out << "    idx_t i=retry_ids[g];\n";
     else out << "    idx_t i=g;\n";
     out << "    idx_t row=i/N,col=i%N;\n    SHARED total_t tile[128];\n    total_t s=init_total();\n"
-        << "    for(idx_t j=" << (pass==Pass::dot ? "g*128+" : "") << "lane;j<K;j+=" << groups*128 << "ULL)\n"
+        << "    for(idx_t j=" << (pass==Pass::dot ? "g*128+" : "") << "lane;j<K;j+=" << out.param(groups*128) << ")\n"
         << "        s=step_product(s,rdx_left(a[RDX_A(row*K+j)]),b[RDX_B(j*N+col)]);\n";
     out << R"(
     tile[lane]=s;
@@ -670,16 +702,16 @@ void parallel_inner(Kernel& out, const Product& p, Pass pass, std::size_t groups
         SYNC;
     }
     if(!lane) )";
-    out << (pass == Pass::dot ? "parts[g]=s;\n" : "save(s,i,dst,ids,pending);\n");
+    out << (pass == Pass::dot ? "parts[g]=s;\n" : "save(rdx_meta,s,i,dst,ids,pending);\n");
 }
 
 }  // namespace
 
-std::string product(ApiKind api, const Product& p, Pass pass, std::size_t groups) {
+KernelCode product(ApiKind api, const Product& p, Pass pass, std::size_t groups) {
     Kernel out(api,p.type,p.fp64);
     values(out,p.type);
     mappings(out,p);
-    out << "#define M " << p.m << "ULL\n#define K " << p.k << "ULL\n#define N " << p.n << "ULL\n";
+    out << "#define M " << out.param(p.m) << "\n#define K " << out.param(p.k) << "\n#define N " << out.param(p.n) << "\n";
     const bool screen = pass == Pass::tiled && p.screen();
     product_ops(out,p,screen);
     if (pass != Pass::dot) {
@@ -711,7 +743,7 @@ FN partial_t merge_acc(partial_t a,partial_t b) {
     return out.finish();
 }
 
-std::string gather(ApiKind api, const Product& p, std::size_t count) {
+KernelCode gather(ApiKind api, const Product& p, std::size_t count) {
     Kernel out(api,p.type);
     values(out,p.type);
     mappings(out,p);
@@ -721,13 +753,13 @@ std::string gather(ApiKind api, const Product& p, std::size_t count) {
     out.arg("const unsigned* ids");
     out.arg("value_t* pairs");
     out.body(count*p.k);
-    out << "idx_t cell=ids[i/" << p.k << "ULL], j=i%" << p.k << "ULL;\n"
-        << "pairs[2*i]=a[RDX_A((cell/" << p.n << "ULL)*" << p.k << "ULL+j)];\n"
-        << "pairs[2*i+1]=b[RDX_B(j*" << p.n << "ULL+cell%" << p.n << "ULL)];}";
+    out << "idx_t cell=ids[i/" << out.param(p.k) << "], j=i%" << out.param(p.k) << ";\n"
+        << "pairs[2*i]=a[RDX_A((cell/" << out.param(p.n) << ")*" << out.param(p.k) << "+j)];\n"
+        << "pairs[2*i+1]=b[RDX_B(j*" << out.param(p.n) << "+cell%" << out.param(p.n) << ")];}";
     return out.finish();
 }
 
-std::string scatter(ApiKind api, const Product& p, std::size_t count) {
+KernelCode scatter(ApiKind api, const Product& p, std::size_t count) {
     Kernel out(api,p.type);
     values(out,p.type);
     mappings(out,p);

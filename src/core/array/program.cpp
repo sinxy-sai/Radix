@@ -16,11 +16,32 @@ TypedProgram::TypedProgram(std::vector<DType> inputs) : inputs_(inputs.size()), 
         throw ShapeError("invalid typed program inputs");
 }
 
-std::size_t TypedProgram::append(Instruction ins, DType compute) {
+DType collective_result(Operation op, DType t) {
+    if (!collective(op)) throw ShapeError("invalid array operation");
+    if (op==Operation::all || op==Operation::any) {
+        if (t!=DType::boolean) throw ShapeError("boolean mask required");
+        return t;
+    }
+    if (t<DType::float32 || t>DType::complex128) throw ShapeError("floating computation required");
+    if (t>=DType::complex64 && (op==Operation::reduce_min || op==Operation::reduce_max || op==Operation::matvec))
+        throw ShapeError("expected real operands");
+    if (op==Operation::norm && t>=DType::complex64)
+        return t==DType::complex64 ? DType::float32 : DType::float64;
+    return t;
+}
+
+std::size_t TypedProgram::append(Instruction ins, DType compute, AxisList axes, bool keepdims) {
     if (ins.left >= types_.size() || !register_type(compute))
         throw ShapeError("invalid typed instruction");
     DType result = compute;
-    if (ins.op == Operation::scale_exponent) {
+    if ((axes || keepdims) && (!collective(ins.op) || ins.op>=Operation::dot))
+        throw ShapeError("only reductions accept axes");
+    if (collective(ins.op)) {
+        result = collective_result(ins.op,compute);
+        if (types_[ins.left]!=compute || (arity(ins.op)==2 &&
+            (ins.right>=types_.size() || types_[ins.right]!=compute)))
+            throw ShapeError("invalid array operand type");
+    } else if (ins.op == Operation::scale_exponent) {
         if (compute != DType::int32 || (types_[ins.left] != DType::float32 && types_[ins.left] != DType::float64))
             throw ShapeError("invalid scale exponent conversion");
     } else if (ins.op != Operation::cast) {
@@ -32,7 +53,7 @@ std::size_t TypedProgram::append(Instruction ins, DType compute) {
                 throw ShapeError("invalid operand register or type");
         result = spec.result;
     }
-    code_.push_back({ins, compute});
+    code_.push_back({ins, compute, std::move(axes),keepdims});
     types_.push_back(result);
     return types_.size()-1;
 }

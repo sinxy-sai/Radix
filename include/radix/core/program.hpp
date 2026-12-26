@@ -1,6 +1,8 @@
 #pragma once
 
 #include <radix/core/precision.hpp>
+#include <radix/core/strides.hpp>
+#include <optional>
 #include <array>
 #include <cstddef>
 #include <string_view>
@@ -105,7 +107,23 @@ struct OperationInfo {
 #define RADIX_ENUM(name, arity, domain, rule, cpu, api, cx, symbol) name,
 // Internal conversions follow the public operation catalogue. A scale exponent
 // saturates before int32 conversion, unlike an ordinary explicit cast.
-enum class Operation { RADIX_OPERATIONS(RADIX_ENUM) count, none = count, cast, scale_exponent };
+enum class Operation { RADIX_OPERATIONS(RADIX_ENUM) count, none = count, cast, scale_exponent,
+    sum, mean, prod, reduce_min, reduce_max, norm, all, any, dot, vdot, matvec, matmul };
+inline constexpr std::array<std::string_view,12> collective_names{
+    "sum","mean","prod","min","max","norm","all","any","dot","vdot","matvec","matmul"};
+constexpr bool collective(Operation op) { return op>=Operation::sum && op<=Operation::matmul; }
+constexpr std::string_view collective_name(Operation op) {
+    return collective_names.at(static_cast<unsigned>(op)-static_cast<unsigned>(Operation::sum));
+}
+constexpr Operation collective_op(std::string_view name) {
+    for (unsigned i=0; i<collective_names.size(); ++i)
+        if (collective_names[i]==name) return static_cast<Operation>(i+static_cast<unsigned>(Operation::sum));
+    return Operation::none;
+}
+using AxisList = std::optional<std::vector<std::ptrdiff_t>>;
+[[nodiscard]] Shape collective_shape(Operation op, const Shape& a, const Shape& b,
+                                     const AxisList& axes, bool keep);
+[[nodiscard]] DType collective_result(Operation op, DType compute);
 constexpr bool conversion(Operation op) {
     return op == Operation::cast || op == Operation::scale_exponent;
 }
@@ -199,12 +217,14 @@ struct Signature {
 struct TypedInstruction {
     Instruction instruction;
     DType compute;
+    AxisList axes{};
+    bool keepdims{};
 };
 
 class TypedProgram {
 public:
     explicit TypedProgram(std::vector<DType> inputs);
-    std::size_t append(Instruction ins, DType compute);
+    std::size_t append(Instruction ins, DType compute, AxisList axes={}, bool keepdims=false);
     void output(std::size_t reg);
     [[nodiscard]] auto inputs() const noexcept { return inputs_; }
     [[nodiscard]] const auto& code() const noexcept { return code_; }
@@ -227,17 +247,43 @@ struct Block {
     std::size_t begin{}, end{}; // half-open instruction indices
     std::vector<std::size_t> inputs, outputs;
     bool conversion{};
+    Operation kind = Operation::none;
+    // Block-local register numbering and lifetimes are compiled once.
+    std::optional<TypedProgram> kernel;
+    // One logical map for each distinct block input. Physical strides are
+    // supplied at binding time, including negative and zero strides.
+    std::vector<Strides> input_maps;
+    [[nodiscard]] Strides map_input(std::size_t slot, const Strides& physical) const;
+    std::vector<std::size_t> last_use;
 };
 struct ExecutionPlan {
     std::vector<Block> blocks;
+    std::vector<Shape> shapes;
+    // Operand strides in a dense logical register, including broadcast axes.
+    std::vector<std::vector<Strides>> mappings;
     std::vector<std::size_t> last_use; // instruction index, code.size() for outputs
     std::vector<bool> needed;
     std::size_t peak_intermediates{};
 };
 [[nodiscard]] ExecutionPlan plan(const TypedProgram&, Limits limits = {});
 [[nodiscard]] constexpr unsigned arity(Operation op) {
+    if (collective(op)) return op>=Operation::dot ? 2u : 1u;
     return conversion(op) ? 1u : info(op).arity;
 }
+
+// Compiled programs own no buffers. Rebinding permits different origins
+// and signed strides while preserving input shapes, types and device.
+class Executable {
+public:
+    Executable(TypedProgram, std::vector<Shape> inputs, Limits, int device=-1);
+    [[nodiscard]] const auto& program() const noexcept { return program_; }
+    [[nodiscard]] const auto& schedule() const noexcept { return schedule_; }
+    [[nodiscard]] int device() const noexcept { return device_; }
+private:
+    TypedProgram program_;
+    ExecutionPlan schedule_;
+    int device_;
+};
 
 // Inputs occupy [0, inputs); subsequent registers are assigned in program order.
 class Program {

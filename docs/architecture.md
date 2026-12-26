@@ -37,7 +37,7 @@ Core 提供[表达式模板](../include/radix/core/expression.hpp)、[指令与�
 
 [设备层](../src/backend/device.cpp)负责设备发现、存储和归约与矩阵计算的提交。[视图和执行计划](../src/backend/execute.cpp)负责校验布局、别名和能力，选择预编译内核或生成设备程序。[复核层](../src/backend/review.cpp)接收带误差界的部分和或需要修正的矩阵元素。它负责主机合并、必要的原始输入回读和结果修正。[驱动接口](../src/backend/driver.hpp)隔离 OpenCL、CUDA、HIP、Metal 的上下文、缓冲区和命令提交。
 
-[运算表](../include/radix/core/program.hpp)统一指令标识、输入数量、数域、存储规则、CPU 分派组、公开模块和设备函数符号。C++ 的 [`tensor::apply`](../include/radix/tensor/apply.hpp) 和 [Python 表达式](../python/radix/_expression.py)共用 `resolve`。`TypedProgram` 给每个寄存器记录存储类型，指令保留计算精度，多个结果可以引用同一子图。[计划器](../src/core/array/plan.cpp)计算寄存器的最后使用位置并生成执行块。[CPU 执行器](../src/tensor/typed.cpp)按类型复用缓存块。GPU 根据精度转换、参数和指令预算切分程序，跨块保留必要的中间结果。详见 [dev21](dev21.md)。
+[运算表](../include/radix/core/program.hpp)统一指令标识、输入数量、数域、存储规则、CPU 分派组、公开模块和设备函数符号。C++ 的 [`tensor::apply`](../include/radix/tensor/apply.hpp) 和 [Python 表达式](../python/radix/_expression.py)共用 `resolve`。`TypedProgram` 给每个寄存器记录存储类型，指令保留计算精度，多个结果可以引用同一子图。[计划器](../src/core/array/plan.cpp)计算寄存器的最后使用位置并生成执行块。[CPU 执行器](../src/tensor/typed.cpp)按类型复用缓存块。GPU 根据精度转换、参数和指令预算切分程序，跨块保留必要的中间结果。[可复用的原生计划](dev22.md)为每个寄存器保留逻辑形状，为逐元素输入记录广播映射。归约和乘积各自形成执行块，允许共享输入和不同形状的输出。GPU 在绑定时确定物理步长、输出暂存和复核工作区，运行时把动态视图参数单独传给内核。
 
 [线性代数](linalg.md)、Tensor 与设备层共用[补偿累加器](../src/numeric/accumulator.hpp)及[误差自由变换](../src/numeric/compensated.hpp)。线性代数将 CPU 矩阵乘法的容量、分块与并行预算集中在[打包和调度计划](../src/linalg/kernels/plan.hpp)中，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
 

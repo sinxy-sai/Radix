@@ -6,24 +6,24 @@ import operator
 import numpy as np
 
 from ._core import core as _native, linalg as _linalg
-from ._expression import Expression, _evaluate, _resident, evaluate, fuse, lazy
+from ._expression import REDUCTIONS, Expression, _apply, _resident, evaluate, fuse, lazy, operand
 from ._planning import ExecutionPlan, plan
 from .core import ShapeError, _device, _result_type, _validate_out, _write
 
-__all__ = ["ExecutionPlan", "plan", "Expression", "lazy", "evaluate", "fuse", "sum", "mean", "prod", "min", "max", "norm", "all", "any", "where", "matmul"]
+__all__ = ["ExecutionPlan", "plan", "Expression", "lazy", "evaluate", "fuse", "sum", "mean", "prod", "min", "max", "norm", "all", "any", "where", "dot", "vdot", "matvec", "matmul"]
 
 
 def _reduce(x, operation, axis, keepdims, out, device):
     from . import gpu
     axes = None if axis is None else tuple(map(operator.index, axis)) if isinstance(axis, tuple) else (operator.index(axis),)
+    if isinstance(x, Expression):
+        return _apply(Expression(REDUCTIONS[operation], x, axes=axes, keepdims=keepdims), out=out, device=device)
     target = _device(device)
     if isinstance(out, gpu.Array):
         if device == "cpu" or target >= 0 and target != out.device:
             raise ValueError("output on a different device")
         target = out.device
         device = f"gpu:{target}"
-    if isinstance(x, Expression):
-        x = _evaluate(x, None, device, keep_on_device=True)
     if isinstance(x, gpu.Array) or target >= 0:
         if device == "cpu":
             raise ValueError("resident input on a different device")
@@ -99,6 +99,9 @@ def _mask_reduce(x, axis, keepdims, out, device, every):
     x = x if isinstance(x, (Expression, gpu.Array)) else np.asarray(x)
     if x.dtype.kind != "b":
         raise TypeError("expected boolean mask")
+    if isinstance(x, Expression):
+        axes = None if axis is None else tuple(map(operator.index, axis)) if isinstance(axis, tuple) else (operator.index(axis),)
+        return _apply(Expression("all" if every else "any", x, axes=axes, keepdims=keepdims), out=out, device=device)
     target = _device(device)
     if isinstance(out, gpu.Array):
         if device == "cpu" or target >= 0 and target != out.device:
@@ -108,15 +111,14 @@ def _mask_reduce(x, axis, keepdims, out, device, every):
     if _resident(x) or target >= 0:
         if device == "cpu":
             raise ValueError("resident input on different device")
-        v = _operand(x, device)
-        a = gpu.asarray(v, device=None if target < 0 else target)
+        a = gpu.asarray(x, device=None if target < 0 else target)
         axes = None if axis is None else axis if isinstance(axis, tuple) else (operator.index(axis),)
         value = gpu.Array(_native.gpu_mask(a._native_view, axes, keepdims, every))
         if isinstance(out, gpu.Array):
             return _write(value, out)
         value = value.numpy()
     else:
-        value = np.asarray((np.all if every else np.any)(_operand(x, device), axis=axis, keepdims=keepdims))
+        value = np.asarray((np.all if every else np.any)(x, axis=axis, keepdims=keepdims))
     return value[()] if out is None and not value.ndim else _write(value, out)
 
 
@@ -133,13 +135,6 @@ def where(condition, x, y, *, out=None, device=None):
     return select(condition, x, y, out=out, device=device)
 
 
-def _operand(value, device):
-    from . import gpu
-    if isinstance(value, Expression):
-        return _evaluate(value, None, device, keep_on_device=True)
-    return value if isinstance(value, gpu.Array) else np.asarray(value)
-
-
 def _product_device(values, target, device):
     from . import gpu
     resident = {x.device for x in values if isinstance(x, gpu.Array)}
@@ -150,14 +145,29 @@ def _product_device(values, target, device):
     return target
 
 
+def dot(a, b, *, device=None, out=None):
+    return _inner(a, b, device=device, out=out)
+
+
+def vdot(a, b, *, device=None, out=None):
+    return _inner(a, b, device=device, out=out, conjugate=True)
+
+
+def matvec(a, b, *, device=None, out=None):
+    return _inner(a, b, device=device, out=out, matvec=True)
+
+
 def _inner(a, b, *, device=None, out=None, conjugate=False, matvec=False):
     """Return vector products to the host by default, respecting an explicit destination."""
     from . import gpu, linalg
+    if isinstance(a, Expression) or isinstance(b, Expression):
+        name = "matvec" if matvec else "vdot" if conjugate else "dot"
+        return _apply(Expression(name, a, b), out=out, device=device)
     resident = _resident(a) or _resident(b)
     target = _product_device((a, b, out), _device(device), device)
     if target >= 0:
         device = f"gpu:{target}"
-    a, b = _operand(a, device), _operand(b, device)
+    a, b = operand(a), operand(b)
     target = _product_device((a, b, out), target, device)
     if conjugate:
         if math.prod(a.shape) != math.prod(b.shape):
@@ -193,9 +203,11 @@ def _inner(a, b, *, device=None, out=None, conjugate=False, matvec=False):
 def matmul(a, b, *, device=None, out=None):
     """Matrix product. A resident operand keeps the result on the same device."""
     from . import gpu, linalg, complex as cx
+    if isinstance(a, Expression) or isinstance(b, Expression):
+        return _apply(Expression("matmul", a, b), out=out, device=device)
     target = _device(device)
     keep_resident = _resident(a) or _resident(b)
-    values = (_operand(a,device), _operand(b,device))
+    values = (operand(a), operand(b))
     a, b = values
     dtype = _result_type((a.dtype,b.dtype))
     if len(a.shape) != 2 or len(b.shape) != 2 or a.shape[1] != b.shape[0]:

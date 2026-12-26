@@ -12,10 +12,22 @@ IterationPlan::IterationPlan(std::span<const Layout* const> inputs, const Layout
     }
     if (output.shape != shape_) throw ShapeError("incorrect elementwise output dimensions");
     if (!non_overlapping(shape_, output.strides)) throw ShapeError("output elements overlap");
-    const auto n = element_count(shape_);
     steps_.reserve(inputs.size() + 1);
     for (auto* input : inputs) steps_.push_back(broadcast_strides(*input, shape_));
     steps_.push_back(output.strides);
+    collapse();
+}
+
+IterationPlan::IterationPlan(Shape shape, std::vector<Strides> inputs)
+    : shape_(std::move(shape)), steps_(std::move(inputs)) {
+    if (steps_.empty()) throw ShapeError("iteration requires an input");
+    for (const auto& strides:steps_) (void)offset_range(shape_,strides);
+    steps_.push_back(contiguous_strides(shape_));
+    collapse();
+}
+
+void IterationPlan::collapse() {
+    const auto n=element_count(shape_);
     if (!n) return;
     for (auto i = shape_.size(); i-- > 0;) {
         if (shape_[i] != 1) continue;

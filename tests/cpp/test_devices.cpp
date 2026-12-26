@@ -40,15 +40,24 @@ int main() {
     for (auto api : {gpu::ApiKind::opencl,gpu::ApiKind::cuda,gpu::ApiKind::hip,gpu::ApiKind::metal}) {
         const bool wide = api!=gpu::ApiKind::metal;
         const auto text=gpu::source::product(api,{DType::float32,7,31,11,wide},gpu::source::Pass::tiled);
-        check(text.find(gpu::source::dialect(api).entry)!=std::string::npos,"backend entry point");
-        if (!wide) check(text.find("ULL")==std::string::npos && text.find("double")==std::string::npos,
+        auto shifted=gpu::source::Product{DType::float32,7,31,11,wide};
+        shifted.left.layout={{7,31},{31,1}};
+        const auto flat=gpu::source::product(api,shifted,gpu::source::Pass::tiled);
+        shifted.left.origin=1ULL<<35;
+        shifted.left.layout.strides={-41,1};
+        const auto reversed=gpu::source::product(api,shifted,gpu::source::Pass::tiled);
+        check(flat.text==reversed.text && flat.words!=reversed.words,"view-independent product kernel");
+        check(text.text.find(gpu::source::dialect(api).entry)!=std::string::npos,"backend entry point");
+        if (!wide) check(text.text.find("ULL")==std::string::npos && text.text.find("double")==std::string::npos,
                          "Metal must not emit 64-bit float or CUDA literals");
         if (api==gpu::ApiKind::opencl || api==gpu::ApiKind::metal) {
             const ReductionPlan broadcast({{2097153},{0}},std::nullopt,false);
             const auto sum = gpu::source::reduction(api,broadcast,DType::float32,128,257,wide,0);
-            check(sum.find("typedef ulong idx_t;")!=std::string::npos &&
-                  sum.find("2097153UL")!=std::string::npos && sum.find("ULL")==std::string::npos,
-                  "large broadcast reduction requires 64-bit ulong indices and literals");
+            const auto page=gpu::source::reduction(api,broadcast,DType::float32,128,257,wide,3,17);
+            check(sum.text==page.text && sum.words!=page.words,"offsets and page index are runtime data");
+            check(sum.text.find("typedef ulong idx_t;")!=std::string::npos &&
+                  sum.text.find("2097153")==std::string::npos && sum.text.find("ULL")==std::string::npos,
+                  "large broadcast reduction requires 64-bit indices and runtime extents");
         }
     }
 
@@ -56,10 +65,10 @@ int main() {
     tensor::TypedProgram many(std::vector<DType>(65,DType::float32));
     for (std::size_t j=0; j<many.inputs(); ++j)
         many.output(many.append({Operation::negate,j,0},DType::float32));
-    const auto blocks = tensor::plan(many,{31,256});
+    const auto blocks = tensor::plan(many,{30,256});
     check(blocks.blocks.size()==5 && !blocks.peak_intermediates,"split independent outputs");
     for (const auto& block : blocks.blocks)
-        check(block.inputs.size()+block.outputs.size()<=31,"per-kernel argument limit");
+        check(block.inputs.size()+block.outputs.size()+1<=31,"per-kernel argument limit");
     tensor::TypedProgram chain({DType::float32});
     auto reg = chain.append({Operation::negate,0,0},DType::float32);
     chain.append({Operation::cast,0,0},DType::float64); // unreachable
@@ -111,6 +120,16 @@ int main() {
         std::array<int,3> exponents{};
         powers.storage().download(std::as_writable_bytes(std::span{exponents}));
         check(exponents==std::array{3,2,1},"typed reverse result");
+        const gpu::View strided(gpu::Array(index,DType::int32,{7}),{{3},{-2}},5,true);
+        auto executable=std::make_shared<tensor::Executable>(gpu::compile(index,program,{{3}}));
+        gpu::BoundPlan bound(executable,{reverse},{std::nullopt,strided});
+        const auto first=bound.run({&reverse,1});
+        const auto second=bound.run({&reverse,1});
+        check(first[1].identical(strided) && second[1].identical(strided) &&
+              !first[0].overlaps(second[0]),"bound outputs preserve strides and fresh storage");
+        gpu::copy_into(second[1],powers);
+        powers.storage().download(std::as_writable_bytes(std::span{exponents}));
+        check(exponents==std::array{3,2,1},"rebinding writes to logical destination");
         const gpu::View ro(powers.storage(),{{3},{1}},0,false);
         expect_error<ShapeError>([&]{ gpu::copy_into(powers,ro); },"read-only destination");
         auto result = tensor::execute(expr,{.device=static_cast<int>(i)});
