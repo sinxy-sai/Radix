@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(Radix VERSION 0.5.0 LANGUAGES CXX)
-set(RADIX_VERSION "${PROJECT_VERSION}.dev22")
+set(RADIX_VERSION "${PROJECT_VERSION}.dev23")
 
 option(RADIX_ENABLE_OPENCL "Build the optional dynamically loaded OpenCL GPU backend" ON)
 option(RADIX_BUILD_PYTHON "Build the Python extension in a standalone CMake build" OFF)
@@ -71,7 +71,7 @@ else()
     target_sources(radix_elementary PRIVATE src/elementary/native.cpp src/elementary/single.cpp)
 endif()
 
-radix_module(linalg src/linalg/vector.cpp src/linalg/matrix.cpp)
+radix_module(linalg src/linalg/vector.cpp src/linalg/matrix.cpp src/linalg/views.cpp)
 target_link_libraries(radix_linalg PRIVATE radix::elementary radix::arithmetic)
 radix_register_kernels(linalg)
 radix_register_fma(linalg src/linalg/kernels/avx2_fma.cpp src/linalg/kernels/gemm.cpp src/linalg/kernels/gemv.cpp)

@@ -113,6 +113,24 @@ int main() {
         expect_error<ShapeError>([&]{ gpu::View v(x,{{3},{-1}},1,false); },"negative offset");
         expect_error<ShapeError>([&]{ gpu::View v(x,{{3},{0}},0,true); },"zero-stride writer");
         const gpu::View reverse(x,{{3},{-1}},2,false);
+        {
+            tensor::TypedProgram g({DType::float32});
+            auto s=g.append({Operation::sum,0,0},DType::float32);
+            g.output(s);
+            g.output(g.append({Operation::add,s,s},DType::float32));
+            auto exe=std::make_shared<tensor::Executable>(gpu::compile(index,g,{{3}}));
+            gpu::BoundPlan p(exe,{reverse},{std::nullopt,std::nullopt},{},{true,false});
+            const auto& info=p.description();
+            check(info.writeback_bytes==4 && info.download_bytes==0 && info.peak_intermediates==1,
+                  "only the device consumer needs a temporary");
+            float host{}, twice{};
+            std::array<std::span<std::byte>,2> sinks{std::as_writable_bytes(std::span{&host,1}),{}};
+            const auto out=p.run_mixed({&reverse,1},sinks);
+            check(!out[0] && out[1] && host==7.f,"direct host finalization");
+            out[1]->storage().download(std::as_writable_bytes(std::span{&twice,1}));
+            check(twice==14.f,"sum stays available for the next device block");
+            expect_error<ShapeError>([&]{ (void)p.run({&reverse,1}); },"missing host destination");
+        }
         const gpu::View mask(gpu::Array(index,DType::boolean,{3}));
         const gpu::View powers(gpu::Array(index,DType::int32,{3}));
         const std::array targets{mask,powers};

@@ -45,6 +45,7 @@ WorkPlan sum_work(int, DType, const ReductionPlan&, bool stage);
 WorkPlan dot_work(int, DType, std::size_t length, bool flat);
 WorkPlan matrix_work(int, DType, std::size_t m, std::size_t k, std::size_t n, bool stage);
 
+void run_sum(const WorkPlan&, const ReductionPlan&, const View&, std::span<std::byte>);
 void run_dot(const WorkPlan&, const View&, const View&, std::span<std::byte>, bool conjugate);
 void run_matrix(const WorkPlan&, const View&, const View&, const View&);
 void run_reduction(const WorkPlan&, const ReductionPlan&, const View&, Reduction, const View&);

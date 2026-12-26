@@ -16,6 +16,7 @@ Capability capability(int device, tensor::Operation op, DType type) {
     using tensor::Operation;
     using tensor::ResultRule;
     const auto& d = driver(device);
+    if (tensor::collective(op)) return capability(device,tensor::collective_name(op),type);
     if (op < Operation::add || op >= Operation::count) return {false,"unknown operation",{}};
     const auto& spec = tensor::info(op);
     if (wide_type(type) && !d.desc.fp64) return {false,"FP64 unavailable",{}};
@@ -46,16 +47,11 @@ Capability capability(int device, std::string_view name, DType type) {
         return {false,"unsupported device storage",{}};
     if (name=="asarray" || name=="empty" || name=="copy" || name=="zeros" || name=="ones" || name=="full")
         return {true,{},"storage"};
-    if (name=="all" || name=="any")
-        return type==DType::boolean ? Capability{true,{},"reduction","host"} :
-                                     Capability{false,"boolean mask required",{}};
-    const bool dot=name=="dot" || name=="vdot";
-    const bool matrix=name=="matmul" || name=="matvec";
-    const bool ordered=name=="min" || name=="max";
-    if (!ordered && !dot && !matrix && name!="sum" && name!="mean" && name!="prod" && name!="norm")
-        return {false,"unknown operation",{}};
-    if (!floating) return {false,"floating computation required",{}};
-    if (complex_type(type) && (ordered || name=="matvec")) return {false,"real inputs required",{}};
+    using tensor::Operation;
+    const auto kind=tensor::collective_op(name);
+    if (auto issue=tensor::collective_issue(kind,type); !issue.empty()) return {false,issue,{}};
+    const bool dot=kind==Operation::dot || kind==Operation::vdot;
+    const bool matrix=kind==Operation::matmul || kind==Operation::matvec;
     if (matrix) return {true,{},"product","device","conditional"};
     if (dot) return {true,{},"product","host","finalize"};
     return {true,{},"reduction","host",name=="sum" ? "finalize" : "none"};
@@ -170,8 +166,7 @@ void check_support(int device, const tensor::TypedProgram& p, const tensor::Exec
         const auto& step = p.code()[i-p.inputs()];
         const auto op = step.instruction.op;
         if (tensor::conversion(op)) continue;
-        auto c = tensor::collective(op) ? capability(device,tensor::collective_name(op),step.compute)
-                                        : capability(device,op,step.compute);
+        auto c=capability(device,op,step.compute);
         if (!c.supported) throw std::invalid_argument(std::string(c.reason));
     }
 }
@@ -185,6 +180,19 @@ void run_mask(const ReductionPlan& plan, const View& src, bool every, const View
     auto& d=driver(src.device());
     void* args[]{Access::get(plan.length() ? src.storage() : dst.storage()),Access::get(dst.storage())};
     submit(d,source::mask(d.api_kind,plan,src.origin(),every),args,plan.rows());
+}
+
+// Finalized host bytes may also feed a later block or a resident result.
+void publish(std::span<const std::byte> bytes, const View& dst) {
+    if (!dst.origin() && dst.storage().bytes()==bytes.size() &&
+        is_contiguous(dst.shape(),dst.layout().strides)) {
+        auto storage=dst.storage();
+        storage.upload(bytes);
+    } else {
+        Array temp(dst.device(),dst.dtype(),dst.shape());
+        temp.upload(bytes);
+        copy_into(View(temp),dst);
+    }
 }
 
 void run_collective(const BoundBlock& block, const tensor::TypedInstruction& step,
@@ -205,14 +213,7 @@ void run_collective(const BoundBlock& block, const tensor::TypedInstruction& ste
         std::array<std::byte,16> scalar;
         auto bytes=std::span{scalar}.first(width(a.dtype()));
         run_dot(work,a,*values[ins.right],bytes,ins.op==Operation::vdot);
-        if (dst.storage().bytes()==bytes.size()) {
-            auto storage=dst.storage();
-            storage.upload(bytes);
-        } else {
-            Array temp(a.device(),a.dtype(),{});
-            temp.upload(bytes);
-            copy_into(View(temp),dst);
-        }
+        publish(bytes,dst);
     } else if (ins.op==Operation::matvec)
         run_matrix(work,a,column(*values[ins.right]),column(dst));
     else run_matrix(work,a,*values[ins.right],dst);
@@ -244,7 +245,9 @@ tensor::Executable compile(int device, const tensor::TypedProgram& p, std::vecto
     return exe;
 }
 
-Binding bind(const tensor::Executable& exe, std::span<const Slot> inputs, std::span<const Slot> outputs) {
+static Binding bind_impl(const tensor::Executable& exe, std::span<const Slot> inputs,
+                         std::span<const Slot> outputs, const std::vector<Shape>& uploads,
+                         const std::vector<bool>& to_host) {
     const auto device=exe.device();
     const auto& p=exe.program();
     const auto& s=exe.schedule();
@@ -263,12 +266,41 @@ Binding bind(const tensor::Executable& exe, std::span<const Slot> inputs, std::s
         physical[i]=&*inputs[i];
     }
     Binding result;
+    if ((!uploads.empty() && uploads.size()!=inputs.size()) ||
+        (!to_host.empty() && to_host.size()!=outputs.size()))
+        throw ShapeError("incorrect binding metadata");
+    std::vector<Layout> layouts;
+    for (std::size_t i=0; i<inputs.size(); ++i) {
+        if (inputs[i]) layouts.push_back(inputs[i]->layout());
+        else {
+            const auto& shape=uploads.empty() ? s.shapes[i] : uploads[i];
+            layouts.push_back(tensor::stored_as(s.shapes[i],shape));
+            result.upload_bytes=add_bytes(result.upload_bytes,
+                memory::checked_product(element_count(shape),width(p.types()[i])));
+        }
+    }
+    result.storage=tensor::bind_storage(s,layouts);
+    result.last_use=s.last_use;
+    result.host_index.resize(p.types().size(),outputs.size());
+    result.host.resize(outputs.size());
     result.final.resize(p.types().size(),outputs.size());
     std::size_t live=0;
     const bool stage_alias=s.blocks.size()!=1 || tensor::collective(s.blocks.front().kind) ||
         std::any_of(p.outputs().begin(),p.outputs().end(),[&](auto reg) { return reg<p.inputs(); });
     for (std::size_t i=0; i<outputs.size(); ++i) {
         const auto id=p.outputs()[i];
+        if (!to_host.empty() && to_host[i]) {
+            if (outputs[i]) throw ShapeError("conflicting output locations");
+            if (id>=p.inputs()) {
+                const auto op=p.code()[id-p.inputs()].instruction.op;
+                result.host[i]=op==Operation::sum || op==Operation::dot || op==Operation::vdot;
+            }
+            if (!result.host[i]) result.download_bytes=add_bytes(result.download_bytes,bytes(id));
+        }
+        if (result.host[i]) {
+            result.host_index[id]=i;
+            continue;
+        }
         result.final[id]=i;
         if (id>=p.inputs()) physical[id]=nullptr; // last destination owns this register
         if (!outputs[i]) continue;
@@ -285,18 +317,23 @@ Binding bind(const tensor::Executable& exe, std::span<const Slot> inputs, std::s
         } else if (id>=p.inputs()) physical[id]=&v;
     }
     result.temporary_bytes=live;
-    auto flat = [&](std::size_t id) {
-        const auto* v=physical[id];
-        return !v || (!v->origin() && is_contiguous(v->shape(),v->layout().strides));
+    // A value finalized on the host only needs device storage until
+    // its last device consumer, even when it is also an exported root.
+    for (const auto& b:s.blocks) for (auto id:b.inputs)
+        if (result.host_index[id]<outputs.size() && result.final[id]==outputs.size())
+            result.last_use[id]=b.end-1;
+    std::size_t live_count=0;
+    auto layout = [&](std::size_t reg) -> const Layout& {
+        return physical[reg] ? physical[reg]->layout() : result.storage.layouts[reg];
     };
-    auto layout = [&](std::size_t reg) {
-        if (physical[reg]) return physical[reg]->layout();
-        return Layout{s.shapes[reg],contiguous_strides(s.shapes[reg])};
+    auto flat = [&](std::size_t id) {
+        return (!physical[id] || !physical[id]->origin()) &&
+               is_contiguous(layout(id).shape,layout(id).strides);
     };
     for (const auto& b:s.blocks) {
         const auto id=b.outputs.front();
-        const auto& shape=s.shapes[id];
-        const auto& step=p.code()[b.begin];
+        const auto& shape=result.storage.storage[id];
+        const auto& step=p.code()[s.order[b.begin]];
         const auto& ins=step.instruction;
         const auto& a=s.shapes[ins.left];
         const auto t=step.compute;
@@ -328,18 +365,33 @@ Binding bind(const tensor::Executable& exe, std::span<const Slot> inputs, std::s
                 std::all_of(b.inputs.begin(),b.inputs.end(),[&](auto i){return flat(i) && s.shapes[i]==shape;});
             work.route=route(device,direct && !tensor::conversion(ins.op) ? tensor::info(ins.op).name :
                               std::string_view("program"),t,direct);
-            if (b.conversion && !flat(id)) work.temporary_bytes=bytes(id);
+            if (b.conversion && physical[id] && !flat(id)) work.temporary_bytes=bytes(id);
         }
-        for (auto i:b.outputs) if (s.last_use[i]!=p.code().size()) live=add_bytes(live,bytes(i));
+        if ((b.kind==Operation::sum || b.kind==Operation::dot || b.kind==Operation::vdot) &&
+            (result.final[id]!=outputs.size() || result.last_use[id]<p.code().size()))
+            result.writeback_bytes=add_bytes(result.writeback_bytes,bytes(id));
+        for (auto i:b.outputs) if (result.last_use[i]!=p.code().size()) {
+            ++live_count;
+            live=add_bytes(live,memory::checked_product(element_count(result.storage.storage[i]),width(p.types()[i])));
+        }
+        result.peak_intermediates=std::max(result.peak_intermediates,live_count);
         result.temporary_bytes=std::max(result.temporary_bytes,add_bytes(live,work.temporary_bytes));
         result.read_bytes=add_bytes(result.read_bytes,work.read_bytes);
-        for (auto i:b.inputs) if (i>=p.inputs() && s.last_use[i]<b.end) live-=bytes(i);
+        for (auto i:b.inputs) if (i>=p.inputs() && result.last_use[i]<b.end) {
+            --live_count;
+            live-=memory::checked_product(element_count(result.storage.storage[i]),width(p.types()[i]));
+        }
     }
     return result;
 }
 
+Binding bind(const tensor::Executable& exe, std::span<const Slot> inputs, std::span<const Slot> outputs) {
+    return bind_impl(exe,inputs,outputs,{},{});
+}
+
 static void run_bound(const tensor::Executable& exe, const Binding& binding,
-                      std::span<const View> inputs, std::span<const View> outputs) {
+                      std::span<const View> inputs, std::span<const Slot> outputs,
+                      std::span<const std::span<std::byte>> host={}) {
     const auto& p=exe.program();
     const auto& s=exe.schedule();
     const auto& final=binding.final;
@@ -347,19 +399,35 @@ static void run_bound(const tensor::Executable& exe, const Binding& binding,
     auto& d=driver(exe.device());
     values.resize(p.types().size());
     for (auto i:binding.staged)
-        destinations[i]=View(Array(exe.device(),outputs[i].dtype(),outputs[i].shape()));
+        destinations[i]=View(Array(exe.device(),outputs[i]->dtype(),outputs[i]->shape()));
     for (std::size_t j=0; j<s.blocks.size(); ++j) {
         const auto& b=s.blocks[j];
         const auto& bound=binding.blocks[j];
         const auto& work=bound.work;
-        for (auto id:b.outputs) {
-            values[id]=final[id]<outputs.size() ? *destinations[final[id]] :
-                View(Array(exe.device(),p.types()[id],s.shapes[id]));
+        const auto reg=b.outputs.front();
+        const auto target=binding.host_index[reg];
+        const auto& step=p.code()[s.order[b.begin]];
+        if (target<outputs.size()) {
+            const auto& ins=step.instruction;
+            const auto& a=*values[ins.left];
+            if (b.kind==Operation::sum)
+                run_sum(work,*bound.reduction,a,host[target]);
+            else run_dot(work,a,*values[ins.right],host[target],b.kind==Operation::vdot);
+            if (final[reg]<outputs.size()) values[reg]=destinations[final[reg]];
+            else if (binding.last_use[reg]<s.order.size())
+                values[reg].emplace(Array(exe.device(),p.types()[reg],work.shape));
+            if (values[reg]) publish(host[target],*values[reg]);
+            for (auto id:b.inputs) if (binding.last_use[id]<b.end) values[id].reset();
+            continue;
         }
-        const auto& out=*values[b.outputs.front()];
-        const auto n=element_count(out.shape());
+        for (auto id:b.outputs) {
+            if (final[id]<outputs.size()) values[id]=destinations[final[id]];
+            else values[id].emplace(Array(exe.device(),p.types()[id],binding.storage.storage[id]),
+                                    binding.storage.layouts[id],0,tensor::collective(b.kind));
+        }
+        const auto n=element_count(work.shape);
         if (tensor::collective(b.kind)) {
-            run_collective(bound,p.code()[b.begin],values,out);
+            run_collective(bound,step,values,*values[reg]);
         } else if (n) {
             std::vector<View> src,dst;
             std::vector<void*> args;
@@ -368,9 +436,11 @@ static void run_bound(const tensor::Executable& exe, const Binding& binding,
                 args.push_back(Access::get(src.back().storage()));
             }
             for (auto id:b.outputs) {
-                dst.push_back(*values[id]);
+                if (final[id]<outputs.size()) dst.push_back(*values[id]);
+                else dst.emplace_back(values[id]->storage());
                 args.push_back(Access::get(dst.back().storage()));
             }
+            const auto& out=dst.front();
             if (b.conversion) {
                 if (!out.origin() && is_contiguous(out.shape(),out.layout().strides))
                     submit(d,source::cast(d.api_kind,src.front(),out.dtype()),args,n);
@@ -378,23 +448,34 @@ static void run_bound(const tensor::Executable& exe, const Binding& binding,
             } else if (work.route!="cuda_static" || !try_fixed(d,*b.kernel,out,args,n))
                 submit(d,source::program(d.api_kind,*b.kernel,src,dst),args,n);
         }
-        for (auto id:b.inputs) if (s.last_use[id]<b.end) values[id].reset();
+        for (auto id:b.inputs) if (binding.last_use[id]<b.end) values[id].reset();
     }
     for (std::size_t i=0; i<outputs.size(); ++i) {
         const auto id=p.outputs()[i];
-        if (id<inputs.size() || i!=final[id]) copy_into(*values[id],*destinations[i]);
+        if (binding.host[i]) {
+            const auto from=binding.host_index[id];
+            if (i!=from) std::copy(host[from].begin(),host[from].end(),host[i].begin());
+        } else if (id<inputs.size() || i!=final[id]) copy_into(*values[id],*destinations[i]);
     }
-    for (auto i:binding.staged) copy_into(*destinations[i],outputs[i]);
+    for (auto i:binding.staged) copy_into(*destinations[i],*outputs[i]);
 }
 
 BoundPlan::BoundPlan(std::shared_ptr<const tensor::Executable> exe, std::vector<Slot> inputs,
-                     std::vector<Slot> outputs)
+                     std::vector<Slot> outputs, std::vector<Shape> uploads, std::vector<bool> to_host)
     : exe_(std::move(exe)), inputs_(std::move(inputs)), outputs_(std::move(outputs)) {
     if (!exe_) throw ShapeError("missing executable");
-    binding_=gpu::bind(*exe_,inputs_,outputs_);
+    binding_=bind_impl(*exe_,inputs_,outputs_,uploads,to_host);
 }
 
 std::vector<View> BoundPlan::run(std::span<const View> inputs) const {
+    auto slots=run_mixed(inputs,{});
+    std::vector<View> result;
+    for (auto& slot:slots) result.push_back(std::move(*slot));
+    return result;
+}
+
+std::vector<Slot> BoundPlan::run_mixed(std::span<const View> inputs,
+                                       std::span<const std::span<std::byte>> host) const {
     const auto& p=exe_->program();
     const auto& shapes=exe_->schedule().shapes;
     if (inputs.size()!=inputs_.size()) throw ShapeError("incorrect bound input count");
@@ -405,25 +486,29 @@ std::vector<View> BoundPlan::run(std::span<const View> inputs) const {
                 throw ShapeError("changed resident view requires rebinding");
         } else {
             if (v.device()!=exe_->device() || v.dtype()!=p.types()[i] || v.shape()!=shapes[i] ||
-                v.origin() || !is_contiguous(v.shape(),v.layout().strides))
-                throw ShapeError("expected a fresh, dense input");
+                v.origin() || tensor::compact_shape(v.layout())!=binding_.storage.storage[i] ||
+                !is_contiguous(binding_.storage.storage[i],v.layout().strides))
+                throw ShapeError("changed upload layout requires rebinding");
             for (const auto& dst:outputs_) if (dst && v.overlaps(*dst))
                 throw ShapeError("fresh input overlaps a bound destination");
         }
     }
-    std::vector<View> targets;
-    for (std::size_t i=0; i<outputs_.size(); ++i) {
+    auto targets=outputs_;
+    for (std::size_t i=0; i<targets.size(); ++i) {
         const auto id=p.outputs()[i];
-        if (outputs_[i]) targets.push_back(*outputs_[i]);
-        else targets.emplace_back(Array(exe_->device(),p.types()[id],shapes[id]));
+        if (binding_.host[i]) {
+            if (host.size()!=targets.size() ||
+                host[i].size()!=memory::checked_product(element_count(shapes[id]),width(p.types()[id])))
+                throw ShapeError("incorrect host result buffer");
+        } else if (!targets[i]) targets[i].emplace(Array(exe_->device(),p.types()[id],shapes[id]));
     }
-    run_bound(*exe_,binding_,inputs,targets);
+    run_bound(*exe_,binding_,inputs,targets,host);
     return targets;
 }
 
 void evaluate_into(const tensor::Executable& exe, std::span<const View> inputs, std::span<const View> outputs) {
     const std::vector<Slot> src(inputs.begin(),inputs.end()), dst(outputs.begin(),outputs.end());
-    run_bound(exe,gpu::bind(exe,src,dst),inputs,outputs);
+    run_bound(exe,gpu::bind(exe,src,dst),inputs,dst);
 }
 
 void evaluate_into(const tensor::TypedProgram& p, std::span<const View> inputs, std::span<const View> outputs) {

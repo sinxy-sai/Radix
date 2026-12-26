@@ -1,6 +1,7 @@
 #pragma once
 
 #include <radix/core/matrix.hpp>
+#include <radix/core/array.hpp>
 #include <radix/core/execution.hpp>
 
 namespace radix::linalg {
@@ -20,5 +21,10 @@ template<Real T> [[nodiscard]] T norm(VectorView<T> x) noexcept;
 // A(m,k) x(k) -> y(m) and A(m,k) B(k,n) -> C(m,n). No broadcasting.
 template<Real T> [[nodiscard]] Buffer<T> matvec(MatrixView<T> a, VectorView<T> x);
 template<Real T> [[nodiscard]] Matrix<T> matmul(MatrixView<T> a, MatrixView<T> b);
+
+// Signed-stride input views. Inner products flatten in logical row order.
+template<Real T> [[nodiscard]] T dot(ArrayView<const T> a, ArrayView<const T> b);
+template<Real T> [[nodiscard]] Array<T> matvec(ArrayView<const T> a, ArrayView<const T> b);
+template<Real T> [[nodiscard]] Array<T> matmul(ArrayView<const T> a, ArrayView<const T> b);
 
 }  // namespace radix::linalg

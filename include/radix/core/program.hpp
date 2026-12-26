@@ -123,6 +123,7 @@ constexpr Operation collective_op(std::string_view name) {
 using AxisList = std::optional<std::vector<std::ptrdiff_t>>;
 [[nodiscard]] Shape collective_shape(Operation op, const Shape& a, const Shape& b,
                                      const AxisList& axes, bool keep);
+[[nodiscard]] std::string_view collective_issue(Operation op, DType compute);
 [[nodiscard]] DType collective_result(Operation op, DType compute);
 constexpr bool conversion(Operation op) {
     return op == Operation::cast || op == Operation::scale_exponent;
@@ -244,7 +245,7 @@ struct Limits {
     bool split_precision = true;
 };
 struct Block {
-    std::size_t begin{}, end{}; // half-open instruction indices
+    std::size_t begin{}, end{}; // half-open positions in ExecutionPlan::order
     std::vector<std::size_t> inputs, outputs;
     bool conversion{};
     Operation kind = Operation::none;
@@ -258,13 +259,22 @@ struct Block {
 };
 struct ExecutionPlan {
     std::vector<Block> blocks;
+    std::vector<std::size_t> order; // schedule position -> original instruction
     std::vector<Shape> shapes;
     // Operand strides in a dense logical register, including broadcast axes.
     std::vector<std::vector<Strides>> mappings;
-    std::vector<std::size_t> last_use; // instruction index, code.size() for outputs
+    std::vector<std::size_t> last_use; // schedule position, code.size() for outputs
     std::vector<bool> needed;
     std::size_t peak_intermediates{};
 };
+// The same logical shape can be realized by different storage on every bind.
+struct StoragePlan {
+    std::vector<Layout> layouts;  // logical coordinates -> physical offsets
+    std::vector<Shape> storage;   // physical iteration domain, per register
+};
+[[nodiscard]] Shape compact_shape(const Layout&);
+[[nodiscard]] Layout stored_as(const Shape& logical, const Shape& storage);
+[[nodiscard]] StoragePlan bind_storage(const ExecutionPlan&, std::span<const Layout> inputs);
 [[nodiscard]] ExecutionPlan plan(const TypedProgram&, Limits limits = {});
 [[nodiscard]] constexpr unsigned arity(Operation op) {
     if (collective(op)) return op>=Operation::dot ? 2u : 1u;

@@ -7,7 +7,7 @@ import numpy as np
 
 from . import core
 from ._core import core as _native
-from ._expression import Operators, Expression, OPS, MULTI, _evaluate
+from ._expression import Operators, Expression, OPS, MULTI, REDUCTIONS, PRODUCTS, _evaluate
 
 
 class Device(NamedTuple):
@@ -72,13 +72,17 @@ def statistics(device=None):
 
 _STORAGE = tuple(map(np.dtype, ("?", "i4", "f4", "f8", "c8", "c16")))
 _CREATION = ("empty", "zeros", "ones", "full", "asarray")
-_REDUCTIONS = ("sum", "prod", "mean", "min", "max", "norm", "all", "any")
+_REDUCTIONS = REDUCTIONS
+
+
+def _complex_domain(namespace, op):
+    # Unqualified vdot retains the complex frontend's promotion. The tensor
+    # frontend also accepts real inputs without an implicit complex cast.
+    return namespace == "complex" or (not namespace and op == "vdot")
 
 
 def _operation_dtype(namespace, op, dtype):
-    # Unqualified vdot retains the complex frontend's promotion. The tensor
-    # frontend also accepts real inputs without an implicit complex cast.
-    if (namespace == "complex" or (not namespace and op == "vdot")) and dtype.kind in "fc":
+    if _complex_domain(namespace, op) and dtype.kind in "fc":
         return core.result_type(np.complex64, dtype)
     return dtype
 
@@ -114,7 +118,14 @@ def explain(operation, dtype=np.float32, *, device=None, layout="contiguous"):
         if dt.kind == "c" and (namespace in ("elementary", "linalg") or
                                namespace == "arithmetic" and op in arithmetic._REAL_KERNELS):
             return no("real inputs required")
-    dt = _operation_dtype(namespace, op, dt)
+    if op in REDUCTIONS + PRODUCTS:
+        try:
+            dt, _ = _native.collective_type(op, [dt] * (2 if op in PRODUCTS else 1),
+                                             _complex_domain(namespace, op))
+        except TypeError as exc:
+            return no(str(exc))
+    else:
+        dt = _operation_dtype(namespace, op, dt)
     parts = MULTI.get(op, (op,))
     for part in parts:
         status = Capability(*_native.gpu_capability(d.index, part, dt))
@@ -140,44 +151,45 @@ class WorkPlan(NamedTuple):
     route: str
     algorithm: str
     review: str
+    resources: tuple
+    output_location: str
 
 
 def plan(operation, *inputs, out=None, axis=None, keepdims=False):
-    """Inspect a same-dtype resident sum or product without launching or packing."""
-    qualified = operation
-    namespace, _, operation = operation.removeprefix("radix.").rpartition(".")
-    if (operation not in ("sum", "dot", "vdot", "matmul", "matvec") or
-            namespace not in ("", "tensor") and (namespace, operation) != ("complex", "vdot")):
+    """Bind the actual collective graph without uploading, allocating or launching."""
+    from .tensor import _collective
+    namespace, _, name = operation.removeprefix("radix.").rpartition(".")
+    if name not in REDUCTIONS + PRODUCTS:
         raise ValueError("use tensor.plan for other graphs")
-    if len(inputs) != (1 if operation == "sum" else 2):
+    if len(inputs) != (2 if name in PRODUCTS else 1):
         raise TypeError("incorrect operand count")
-    if not all(isinstance(x, Array) for x in inputs) or out is not None and not isinstance(out, Array):
-        raise TypeError("expected resident operands and destination")
-    a, *rest = inputs
-    status = explain(qualified, a.dtype, device=a.device)
+    if not all(isinstance(x, Array) for x in inputs):
+        raise TypeError("expected resident operands")
+    if name in PRODUCTS and (axis is not None or keepdims):
+        raise TypeError("axis and keepdims apply only to reductions")
+    a = inputs[0]
+    if namespace == "linalg" and name in REDUCTIONS and (a.ndim != 1 or axis is not None or keepdims):
+        raise core.ShapeError("expected a real vector")
+    if namespace == "linalg" and any(x.dtype.kind == "c" for x in inputs):
+        raise TypeError("expected real inputs")
+    complex_domain = _complex_domain(namespace, name)
+    compute, _ = _native.collective_type(name, [x.dtype for x in inputs], complex_domain)
+    status = explain(operation, compute, device=a.device)
     if not status.supported:
         raise ValueError(status.reason)
-    if operation != "sum" and (axis is not None or keepdims):
-        raise TypeError("axis and keepdims apply only to sum")
-    axes = (None if axis is None else tuple(map(operator.index, axis))
-            if isinstance(axis, tuple) else (operator.index(axis),))
-    name = operation
-    if name == "matvec":
-        if rest[0].ndim != 1 or out is not None and out.ndim != 1:
-            raise core.ShapeError("expected vector operand and destination")
-        rest[0] = rest[0][:, None]
-        if out is not None:
-            out = out[:, None]
-        name = "matmul"
-    shape, temporary, read, groups, staged, rows, route = _native.gpu_work_plan(
-        name, a._native_view, rest[0]._native_view if rest else None, axes, keepdims,
-        out._native_view if out is not None else None, _operation_dtype(namespace, operation, a.dtype))
-    if operation == "matvec":
-        shape = shape[:1]
-    algorithm = ("row" if rows else "tiled") if name == "matmul" else "partials"
-    if route in ("zero", "empty"):
-        algorithm = route
-    return WorkPlan(shape, temporary, read, groups, staged, route, algorithm, status.review)
+    p = _collective(name, *inputs, axis=axis, keepdims=keepdims, out=out, device=a.device,
+                    complex_domain=complex_domain, inspect=True)
+    block = p.blocks[-1]
+    if name in ("matmul", "matvec"):
+        algorithm = "row" if block.rows else "tiled"
+    else:
+        algorithm = "partials" if block.groups else "reduction"
+    if block.route in ("zero", "empty"):
+        algorithm = block.route
+    staged = bool(p.staged_outputs) or block.staged or (
+        name in ("dot", "vdot") and isinstance(out, Array))
+    return WorkPlan(p.shape, p.temporary_bytes, p.read_bytes, block.groups, staged,
+                    block.route, algorithm, status.review, p.resources, p.output_locations[0])
 
 
 def supports(operation, dtype=np.float32, *, device=None, layout="contiguous"):
@@ -233,6 +245,8 @@ class Array(Operators):
     def size(self): return math.prod(self.shape)
     @property
     def nbytes(self): return self.size * self.dtype.itemsize
+    @property
+    def storage_bytes(self): return self._base.nbytes
     @property
     def strides(self): return tuple(s*self.dtype.itemsize for s in self._steps)
     @property
@@ -379,13 +393,20 @@ def ones(shape, dtype=np.float64, *, device=None):
     return full(shape, 1, dtype, device=device)
 
 
+def _convert_view(x, dtype, convert):
+    compact = tuple(_native.compact_shape(x.shape, x.strides))
+    src = x if compact == x.shape else x._view(compact, x._steps, x._origin, False)
+    value = Array(convert(src._native_view, dtype))
+    return value if compact == x.shape else value.broadcast_to(x.shape)
+
+
 def _coerce(x, device, dtype):
     if dtype not in _STORAGE:
         raise TypeError("unsupported GPU storage type")
     if isinstance(x, Array):
         if x.device != device:
             raise ValueError("cross-device input")
-        return x if x.dtype == dtype else Array(_native.gpu_convert(x._native_view, dtype))
+        return x if x.dtype == dtype else _convert_view(x, dtype, _native.gpu_convert)
     return asarray(x, device=device, dtype=dtype)
 
 
@@ -412,7 +433,7 @@ def asarray(x, *, device=None, dtype=None):
         dtype = np.dtype(dtype)
         if dtype not in _STORAGE:
             raise TypeError("unsupported GPU storage type")
-        return Array(_native.gpu_cast(x._native_view, dtype))
+        return _convert_view(x, dtype, _native.gpu_cast)
     a = np.asarray(x)
     if a.dtype.kind not in "biufc":
         raise TypeError("GPU input must be numeric")
@@ -424,7 +445,10 @@ def asarray(x, *, device=None, dtype=None):
         raise TypeError("unsupported GPU storage type")
     if a.dtype.kind == "c" and dt.kind != "c":
         raise TypeError("GPU upload would discard imaginary components")
-    return Array(_native.upload(_index(device), np.require(a, dtype=dt, requirements=["C", "A"])))
+    compact = tuple(_native.compact_shape(a.shape, a.strides))
+    src = a if compact == a.shape else a[tuple(slice(n) for n in compact)]
+    result = Array(_native.upload(_index(device), np.require(src, dtype=dt, requirements=["C", "A"])))
+    return result if compact == a.shape else result.broadcast_to(a.shape)
 
 
 def synchronize(device=None):

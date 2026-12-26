@@ -12,8 +12,8 @@
 
 ## 类型和边界
 
-- C++ 对同一种 `float` 或 `double` 实例化。输入为 `VectorView<T>` 和 `MatrixView<T>`。矩阵的行内元素连续，行与行之间可留填充。返回值分别为 `T`、`Buffer<T>` 或 `Matrix<T>`。
-- Python 接受列表和 NumPy 实数数组。所有输入均为 `float16` 或 `float32` 时，目标精度为 `float32`，其余为 `float64`。归约在目标精度舍入后转成 Python `float`。数组结果由独立的原生存储持有，支持切片。同类型、原生字节序、自然对齐的 C 连续 float32 或 float64 数组由[绑定层](../bindings/python/linalg.cpp)直接读取。其他输入通过 Python 统一确定目标类型，按需转换或复制。
+- C++ 对同一种 `float` 或 `double` 实例化。输入为 `VectorView<T>` 和 `MatrixView<T>`。矩阵的行内元素连续，行与行之间可留填充。返回值分别为 `T`、`Buffer<T>` 或 `Matrix<T>`。另有 [`ArrayView<const T>` 重载](../src/linalg/views.cpp)支持负步长、零步长和转置。视图点积按逻辑行主序读取，视图矩阵乘法和矩阵向量乘法返回 `Array<T>`。
+- Python 接受列表和 NumPy 实数数组。所有输入均为 `float16` 或 `float32` 时，目标精度为 `float32`，其余为 `float64`。归约在目标精度舍入后转成 Python `float`。数组结果由独立的原生存储持有，支持切片。原生字节序、自然对齐的 float32 或 float64 数组由[张量绑定层](../bindings/python/tensor.cpp)按布局借用。非连续输入保留有符号步长。类型提升和设备选择见[执行计划](dev23.md)。
 - 向量要求一维，矩阵要求二维。内维必须匹配，长度 1 也按此规则处理。维度或形状错误抛出 `ShapeError`。当前范围不含复数、批量矩阵广播、按轴归约及矩阵分解。
 - 空向量归约为正零。乘积内维为零时，结果保持外维形状，元素全为零。精确相消也返回正零，负的非零精确结果下溢时保留负号。
 - 含 NaN、零乘无穷或正负无穷相加的点积返回 NaN。二范数遇到无穷返回正无穷，其余含 NaN 的输入返回 NaN。

@@ -271,17 +271,25 @@ WorkPlan plan_dot(const View& a, const View& b, bool conjugate, std::optional<DT
     const auto k = element_count(a.shape());
     if ((!conjugate && (a.shape().size()!=1 || b.shape().size()!=1)) || k!=element_count(b.shape()))
         throw ShapeError("GPU dot requires equal lengths");
-    const bool promoted = type!=a.dtype();
-    const bool flat = promoted || (!a.origin() && !b.origin() && is_contiguous(a.shape(),a.layout().strides) &&
-                                  is_contiguous(b.shape(),b.layout().strides));
-    auto w = dot_work(a.device(),type,k,flat);
-    if (promoted) {
-        const auto bytes = memory::checked_product(k,2*width(type));
-        if (bytes>std::numeric_limits<std::size_t>::max()-w.read_bytes)
-            throw ShapeError("dot workspace size overflow");
-        w.temporary_bytes += bytes;
+    if (type!=a.dtype()) {
+        using tensor::Operation;
+        // Ask the same planner that decides whether a cast can be shared
+        // or stored compactly. Distinct slots may be rebound independently.
+        tensor::TypedProgram graph({a.dtype(),b.dtype()});
+        const auto x=graph.append({Operation::cast,0,0},type);
+        const auto y=&a==&b ? x : graph.append({Operation::cast,1,0},type);
+        graph.output(graph.append({conjugate ? Operation::vdot : Operation::dot,x,y},type));
+        auto exe=compile(a.device(),graph,{a.shape(),b.shape()});
+        const std::array<std::optional<View>,2> src{a,b};
+        const std::array<std::optional<View>,1> dst{};
+        auto binding=gpu::bind(exe,src,dst);
+        auto work=binding.blocks.back().work;
+        work.temporary_bytes=binding.temporary_bytes;
+        return work;
     }
-    return w;
+    const bool flat=!a.origin() && !b.origin() && is_contiguous(a.shape(),a.layout().strides) &&
+                    is_contiguous(b.shape(),b.layout().strides);
+    return dot_work(a.device(),type,k,flat);
 }
 
 WorkPlan dot_work(int device, DType type, std::size_t k, bool flat) {
@@ -350,7 +358,7 @@ void sum(const Array& src, const std::optional<Axes>& axes, bool keepdims, std::
     sum(View(src),axes,keepdims,dst);
 }
 
-static void run_sum(const WorkPlan& work, const ReductionPlan& plan, const View& src, std::span<std::byte> dst) {
+void run_sum(const WorkPlan& work, const ReductionPlan& plan, const View& src, std::span<std::byte> dst) {
     if (dst.size() != memory::checked_product(plan.rows(), width(src.dtype())))
         throw ShapeError("incorrect GPU reduction output size");
     if (!plan.rows()) return;
@@ -361,13 +369,14 @@ static void run_sum(const WorkPlan& work, const ReductionPlan& plan, const View&
     const auto count=memory::checked_product(plan.rows(),complex_type(src.dtype()) ? 2 : 1);
     const auto budget=review::page_budget/partial_bytes(src.device(),DType::float32,groups);
     // A component's partials are never split, so the merging order is fixed.
+    review::Pages pages;
     for (std::size_t first=0; first<count;) {
         const auto chunk=std::min(count-first,budget);
         Array temp(src.device(),d.desc.fp64 ? DType::float64 : DType::float32,{chunk*groups,4});
         auto code=source::reduction(d.api_kind,plan,src.dtype(),block,groups,d.desc.fp64,src.origin(),first);
         void* args[]{Access::get(src.storage()),Access::get(temp)};
         submit(d,code,args,chunk*groups*block,block);
-        review::sum(src,plan,groups,temp,dst,first);
+        review::sum(src,plan,groups,temp,dst,first,pages);
         first+=chunk;
     }
 }
@@ -397,10 +406,8 @@ Array convert(const View& a, DType target) {
 
 namespace {
 DType reduction_type(DType t, Reduction op) {
-    if (t<DType::float32 || op<Reduction::sum || op>Reduction::norm)
-        throw std::invalid_argument("invalid reduction type or operation");
-    if (op==Reduction::norm) return wide_type(t) ? DType::float64 : DType::float32;
-    return t;
+    if (op<Reduction::sum || op>Reduction::norm) throw std::invalid_argument("invalid reduction");
+    return tensor::collective_result(static_cast<tensor::Operation>(int(tensor::Operation::sum)+int(op)),t);
 }
 }  // namespace
 
@@ -410,7 +417,6 @@ void reduce_into(const View& a, Reduction op, const std::optional<Axes>& axes, b
     if (dst.dtype()!=type || a.device()!=dst.device() || !dst.writable() || dst.shape()!=plan.shape())
         throw ShapeError("invalid reduction destination");
     if (op==Reduction::minimum || op==Reduction::maximum) {
-        if (complex_type(a.dtype())) throw std::invalid_argument("unordered complex reduction");
         if (!plan.length() && plan.rows()) throw ShapeError("empty extrema reduction");
     }
     WorkPlan work{plan.shape()};

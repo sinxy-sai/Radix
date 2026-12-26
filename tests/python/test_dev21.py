@@ -81,10 +81,15 @@ def test_vdot_plan_accounts_for_complex_promotion(d):
     dot = gpu.plan("dot", a, a)
     assert plan.staged and not dot.staged
     assert plan.read_bytes == 2*dot.read_bytes
-    assert plan.temporary_bytes == plan.read_bytes + 2*a.size*dst.dtype.itemsize
+    # One shared input, one promotion, one live conversion buffer.
+    assert plan.temporary_bytes == plan.read_bytes + a.size*dst.dtype.itemsize
+    separate = gpu.plan("vdot", a, a[:], out=dst)
+    assert separate.temporary_bytes == separate.read_bytes + 2*a.size*dst.dtype.itemsize
     assert plan.route == gpu.explain("vdot", device=d).route != "cuda_static"
-    with pytest.raises(core.ShapeError):
+    with pytest.raises(TypeError, match="dtype"):
         gpu.plan("vdot", a, a, out=a[0])
+    with pytest.raises(TypeError, match="dtype"):
+        cx.vdot(a, a, out=a[0])
     assert gpu.statistics(d) == before
     assert cx.vdot(a, a, out=dst) is dst
     after = gpu.statistics(d)

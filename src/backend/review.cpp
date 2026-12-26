@@ -53,7 +53,8 @@ class Reader {
     Layout layout_, compact_;
     std::size_t origin_, capacity_, count_, first_{};
     unsigned component_, channels_;
-    std::vector<T> page_;
+    Pages& pages_;
+    std::span<const T> page_;
 
     std::size_t logical(std::size_t index) const {
         if (layout_.shape.size()==compact_.shape.size()) return index;
@@ -73,28 +74,30 @@ class Reader {
     void fetch(std::size_t i) {
         first_ = (i/capacity_)*capacity_;
         const auto size = std::min(capacity_,count_-first_);
-        auto& d = driver(src_.device());
-        Array buffer(src_.device(),dtype_of<T>,{size,channels_});
-        void* args[]{Access::get(src_.storage()),Access::get(buffer)};
-        auto kernel=source::window(d.api_kind,src_.dtype(),compact_,origin_,first_,size,component_,channels_);
-        submit(d,kernel,args,size);
-        page_.resize(size*channels_);
-        buffer.download(std::as_writable_bytes(std::span{page_}));
+        page_=pages_.read<T>({origin_,component_,first_},size*channels_,capacity_*sizeof(T)*channels_,
+            [&](std::span<T> dst) {
+                auto& d = driver(src_.device());
+                Array buffer(src_.device(),dtype_of<T>,{size,channels_});
+                void* args[]{Access::get(src_.storage()),Access::get(buffer)};
+                auto kernel=source::window(d.api_kind,src_.dtype(),compact_,origin_,first_,size,component_,channels_);
+                submit(d,kernel,args,size);
+                buffer.download(std::as_writable_bytes(dst));
+            });
     }
 public:
-    Reader(const View& src, Layout layout, std::size_t origin, std::size_t budget,
+    Reader(Pages& pages, const View& src, Layout layout, std::size_t origin, std::size_t budget,
            unsigned component, unsigned channels)
         : src_(src), layout_(std::move(layout)), origin_(origin),
           capacity_(std::max<std::size_t>(1,budget/sizeof(T)/channels)),
-          component_(component), channels_(channels) {
+          component_(component), channels_(channels), pages_(pages) {
         for (std::size_t i=0; i<layout_.shape.size(); ++i) if (layout_.strides[i]) {
             compact_.shape.push_back(layout_.shape[i]);
             compact_.strides.push_back(layout_.strides[i]);
         }
         count_ = element_count(compact_.shape);
     }
-    explicit Reader(const View& src)
-        : Reader(src,src.layout(),src.origin(),page_budget/2,0,complex_type(src.dtype()) ? 2 : 1) {}
+    Reader(Pages& pages, const View& src)
+        : Reader(pages,src,src.layout(),src.origin(),page_budget/2,0,complex_type(src.dtype()) ? 2 : 1) {}
 
     const T* operator()(std::size_t position) {
         const auto i=logical(position);
@@ -105,11 +108,11 @@ public:
 
 template<Real T, Real Partial>
 void finish_sum(const View& src, const ReductionPlan& plan, std::size_t groups,
-                const std::vector<std::array<Partial,4>>& partials, std::span<std::byte> dst, std::size_t first) {
+                const std::vector<std::array<Partial,4>>& partials, std::span<std::byte> dst, std::size_t first, Pages& pages) {
     using Acc = numeric::Accumulator<T>;
     struct Pending { std::size_t component; Acc accumulator; };
     const auto channels = complex_type(src.dtype()) ? 2u : 1u;
-    const bool segmented = repeated(plan.inner()) || plan.length()>page_budget/sizeof(T);
+    const bool segmented = repeated(plan.outer()) || repeated(plan.inner()) || plan.length()>page_budget/sizeof(T);
     const auto limit = std::max<std::size_t>(1,page_budget/sizeof(T)/plan.length());
     std::vector<Pending> pending;
     std::size_t replayed = 0;
@@ -147,7 +150,7 @@ void finish_sum(const View& src, const ReductionPlan& plan, std::size_t groups,
         if (auto rounded = value.certified(plan.length()))
             std::memcpy(dst.data()+row*sizeof(T),&*rounded,sizeof(T));
         else if (segmented) {
-            Reader<T> input(src,plan.inner(),src.origin()+plan.base(row/channels),
+            Reader<T> input(pages,src,plan.inner(),src.origin()+plan.base(row/channels),
                             page_budget,static_cast<unsigned>(row%channels),1);
             const auto result=value.finish(plan.length(),[&](std::size_t i) {
                 return std::pair{*input(i),T{1}};
@@ -180,6 +183,7 @@ void repair_pages(const View& left, const View& right, const View& dst, const Ar
     const unsigned channels = complex_type(p.type) ? 2 : 1;
     const auto device = left.device();
     auto& d = driver(device);
+    Pages rows,columns;
     constexpr std::size_t batch = 4096;
     for (std::size_t start=0; start<count; start+=batch) {
         const auto n=std::min(batch,count-start);
@@ -193,8 +197,8 @@ void repair_pages(const View& left, const View& right, const View& dst, const Ar
             if (row>=p.m) throw ShapeError("invalid product review index");
             const auto& a=left.layout().strides;
             const auto& b=right.layout().strides;
-            Reader<T> x(left,{{p.k},{a[1]}},left.origin()+row*a[0],page_budget/2,0,channels);
-            Reader<T> y(right,{{p.k},{b[0]}},right.origin()+col*b[1],page_budget/2,0,channels);
+            Reader<T> x(rows,left,{{p.k},{a[1]}},left.origin()+row*a[0],page_budget/2,0,channels);
+            Reader<T> y(columns,right,{{p.k},{b[0]}},right.origin()+col*b[1],page_budget/2,0,channels);
             for (unsigned ch=0; ch<channels; ++ch)
                 corrected[i*channels+ch]=channel_product<T>(p.k,channels,ch,
                     [&](std::size_t j){ return std::pair{x(j),y(j)}; });
@@ -217,7 +221,7 @@ void repair(const View& left, const View& right, const View& dst, const Array& i
     auto& d = driver(device);
     const auto budget = page_budget/width(p.type)/p.k;
     const bool sparse = count<(p.m+p.n)/2 && count<=budget/2;
-    if (repeated(left.layout()) || repeated(right.layout()) ||
+    if ((sparse && count>1) || repeated(left.layout()) || repeated(right.layout()) ||
         (!sparse && p.m+p.n>budget) || count>page_budget/width(p.type))
         return repair_pages<T>(left,right,dst,ids,p,count);
     std::vector<T> a, b, pairs, corrected(count*channels);
@@ -266,7 +270,8 @@ void finish_dot(const View& left, const View& right, const Array& parts, std::sp
     std::vector<std::array<Partial,4>> sums(parts.bytes()/(4*sizeof(Partial)));
     parts.download(std::as_writable_bytes(std::span{sums}));
     std::size_t replayed = 0;
-    Reader<T> x(left),y(right);
+    Pages rows,columns;
+    Reader<T> x(rows,left),y(columns,right);
     for (unsigned ch=0; ch<channels; ++ch) {
         using Acc = numeric::Accumulator<T>;
         Acc total;
@@ -301,19 +306,19 @@ void dot(const View& a, const View& b, const Array& parts, std::span<std::byte> 
 }
 
 void sum(const View& src, const ReductionPlan& plan, std::size_t groups, const Array& temp,
-         std::span<std::byte> dst, std::size_t first) {
+         std::span<std::byte> dst, std::size_t first, Pages& pages) {
     const auto count = temp.shape()[0];
     if (temp.dtype()==DType::float32) {
         // FP32-only hardware. Merge the two components and their absolute
         // error bounds in binary64 on the host, with the same replay guard.
         std::vector<std::array<float,4>> partials(count);
         temp.download(std::as_writable_bytes(std::span{partials}));
-        return finish_sum<float>(src, plan, groups, partials, dst, first);
+        return finish_sum<float>(src, plan, groups, partials, dst, first, pages);
     }
     std::vector<std::array<double,4>> partials(count);
     temp.download(std::as_writable_bytes(std::span{partials}));
-    if (wide_type(src.dtype())) finish_sum<double>(src, plan, groups, partials, dst, first);
-    else finish_sum<float>(src, plan, groups, partials, dst, first);
+    if (wide_type(src.dtype())) finish_sum<double>(src, plan, groups, partials, dst, first, pages);
+    else finish_sum<float>(src, plan, groups, partials, dst, first, pages);
 }
 
 void matrix(const View& a, const View& b, const View& result, const Array& ids, const Product& p, std::size_t count) {

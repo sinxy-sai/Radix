@@ -35,6 +35,8 @@ graph LR
 
 Core 提供[表达式模板](../include/radix/core/expression.hpp)、[指令与寄存器校验](../src/core/array/program.cpp)和[按轴遍历计划](../src/core/array/reduction.cpp)。独立链接 Core 可用内联表达式和 `fold_into`。链接 Tensor 后，[C++ 的 `tensor::execute`](../include/radix/tensor/execute.hpp) 与 [Python 表达式](../python/radix/_expression.py) 都把运算转换为 `tensor::TypedProgram`。两者在类型提升前先完成较低精度子树的舍入。CPU 按缓存分块执行，GPU 从同一份指令生成设备代码。Python 的公开运算放在 [tensor.py](../python/radix/tensor.py)，Core 负责类型、布局、内存和执行配置。
 
+[原生计划](../src/core/array/plan.cpp)在不改变寄存器编号的前提下调度就绪节点。绑定时按零步长轴折叠可重复的输入和跨块中间值。Python 的归约、乘积入口和 `gpu.plan` 共享同一条建图与绑定路径。CPU 使用[带步长的乘积内核](../src/linalg/views.cpp)，GPU 根据消费者决定主机结果是否还要写入设备。接口与计量范围见 [dev23](dev23.md)。
+
 [设备层](../src/backend/device.cpp)负责设备发现、存储和归约与矩阵计算的提交。[视图和执行计划](../src/backend/execute.cpp)负责校验布局、别名和能力，选择预编译内核或生成设备程序。[复核层](../src/backend/review.cpp)接收带误差界的部分和或需要修正的矩阵元素。它负责主机合并、必要的原始输入回读和结果修正。[驱动接口](../src/backend/driver.hpp)隔离 OpenCL、CUDA、HIP、Metal 的上下文、缓冲区和命令提交。
 
 [运算表](../include/radix/core/program.hpp)统一指令标识、输入数量、数域、存储规则、CPU 分派组、公开模块和设备函数符号。C++ 的 [`tensor::apply`](../include/radix/tensor/apply.hpp) 和 [Python 表达式](../python/radix/_expression.py)共用 `resolve`。`TypedProgram` 给每个寄存器记录存储类型，指令保留计算精度，多个结果可以引用同一子图。[计划器](../src/core/array/plan.cpp)计算寄存器的最后使用位置并生成执行块。[CPU 执行器](../src/tensor/typed.cpp)按类型复用缓存块。GPU 根据精度转换、参数和指令预算切分程序，跨块保留必要的中间结果。[可复用的原生计划](dev22.md)为每个寄存器保留逻辑形状，为逐元素输入记录广播映射。归约和乘积各自形成执行块，允许共享输入和不同形状的输出。GPU 在绑定时确定物理步长、输出暂存和复核工作区，运行时把动态视图参数单独传给内核。

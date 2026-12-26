@@ -25,6 +25,8 @@ template<class T>
 namespace tensor {
 
 template<Real T>
+[[nodiscard]] Complex<T> dot(ArrayView<const Complex<T>> a, ArrayView<const Complex<T>> b, bool conjugate = false);
+template<Real T>
 [[nodiscard]] Complex<T> dot(VectorView<Complex<T>> a, VectorView<Complex<T>> b, bool conjugate = false);
 
 template<Real T>

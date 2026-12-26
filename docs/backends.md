@@ -27,7 +27,7 @@ for d in gpu.devices():
 - `tensor.lazy`、`tensor.fuse` 和 NumPy 的对应 ufunc 可以组合成一份程序。先组图再调用一次 `.eval()` 可以复用中间寄存器。不同精度的子表达式在提升前完成舍入。
 - 同一进程内，每个设备最多缓存 64 份编译结果。首次执行和形状变化可能触发编译。计时时应分开报告编译、数据传输与重复执行，等待队列完成。
 
-`gpu.statistics(d)` 提供累计的内核提交、静态提交、运行时编译、显式同步、设备复制、主机传输字节数及复核计数。`gpu.explain` 的 `implementation` 区分内置函数、运算符和库内实现，`review` 表示主机合并或条件复核。可用 `tensor.plan` 查询分块与临时存储，用 `gpu.plan` 查询驻留数组求和、点积和矩阵乘法的资源需求。详见[可复用计划和分段复核](dev22.md)。
+`gpu.statistics(d)` 提供累计的内核提交、静态提交、运行时编译、显式同步、设备复制、主机传输字节数及复核计数。`gpu.explain` 的 `implementation` 区分内置函数、运算符和库内实现，`review` 表示主机合并或条件复核。可用 `tensor.plan` 查询分块与临时存储，用 `gpu.plan` 查询驻留数组求和、点积和矩阵乘法的资源需求。详见[可复用计划和分段复核](dev22.md)及[物理映射和输出位置](dev23.md)。`Array.nbytes` 按逻辑形状计算，`Array.storage_bytes` 给出底层分配大小。
 
 ## 设备内存池
 
