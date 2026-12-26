@@ -6,7 +6,19 @@ import pytest
 
 from accuracy.check import ulps
 from accuracy.extended import complex_cases, real_cases
-from radix import arithmetic as ar, elementary as el
+from radix import arithmetic as ar, core, elementary as el, gpu
+
+
+def execution_cases(single, double):
+    for dtype in (single, double):
+        yield pytest.param(dtype, "cpu", id=f"{dtype.__name__}-cpu")
+        for device in gpu.devices():
+            if dtype is single or device.fp64:
+                yield pytest.param(dtype, device, id=f"{dtype.__name__}-{device.backend}{device.index}")
+
+
+REAL_CASES = list(execution_cases(np.float32, np.float64))
+COMPLEX_CASES = list(execution_cases(np.complex64, np.complex128))
 
 
 def test_reference_inventory():
@@ -22,30 +34,34 @@ def test_reference_inventory():
     """.split())
 
 
-@pytest.mark.parametrize("dtype,bits", [(np.float32, 32), (np.float64, 64)])
-def test_extended_mpfr(dtype, bits):
+@pytest.mark.parametrize("dtype,device", REAL_CASES)
+def test_extended_mpfr(dtype, device):
+    bits = np.finfo(dtype).bits
+    failures = []
     for name, op, inputs, expected in real_cases(dtype, 1024):
-        got = op(*inputs)
+        got = op(*inputs, device=device)
         # Platform math functions have sample limits distinct from the
         # adaptive-rounding contract of the original real kernels.
         worst = max(ulps(float(a), b, bits) for a, b in zip(got, expected))
         print(bits, name, worst)
         limit = {"hypot": 2, "fma": 0}.get(name, 3)
-        assert worst <= limit, (name, worst)
+        if worst > limit:
+            failures.append((name, worst, limit))
+    assert not failures, failures
 
 
-@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-def test_complex_mpc(dtype):
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_mpc(dtype, device):
     eps = np.finfo(dtype).eps
     for name, op, inputs, expected in complex_cases(dtype, 128):
-        np.testing.assert_allclose(op(*inputs), expected, rtol=16*eps, atol=4*eps, err_msg=name)
+        np.testing.assert_allclose(op(*inputs, device=device), expected, rtol=16*eps, atol=4*eps, err_msg=name)
 
 
-@pytest.mark.parametrize("dtype", [np.float32,np.float64])
-def test_exact_semantics(dtype):
+@pytest.mark.parametrize("dtype,device", REAL_CASES)
+def test_exact_semantics(dtype, device):
     x=np.array([-9.,-7.,-0.,0.,3.,8.,11.,np.inf,-np.inf,np.nan],dtype)
     y=np.full_like(x,3)
-    with np.errstate(all="ignore"):
+    with core.execution(device=device), np.errstate(all="ignore"):
         for op, ref in ((ar.negate,np.negative),(ar.isnan,np.isnan),(ar.isinf,np.isinf),
                         (ar.isfinite,np.isfinite),(ar.signbit,np.signbit)):
             np.testing.assert_array_equal(op(x),ref(x))

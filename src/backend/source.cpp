@@ -43,10 +43,22 @@ FN float rdx_hypot(float a,float b) {
 #define hypot rdx_hypot
 )";
 
+constexpr auto metal_arithmetic = R"(
+// Use binary32 encodings throughout. In particular the GPU may flush
+// both operands of a floating comparison to zero for subnormals.
+FN float rdx_nextafter(float a, float b) {
+    uint x=as_type<uint>(a), y=as_type<uint>(b);
+    uint ax=x&0x7fffffffu, ay=y&0x7fffffffu;
+    if(ax>0x7f800000u) return as_type<float>(x|0x00400000u);
+    if(ay>0x7f800000u) return as_type<float>(y|0x00400000u);
+    if(x==y || (ax==0 && ay==0)) return b;
+    if(ax==0) return as_type<float>((y&0x80000000u)|1u);
+    bool grow=((x^y)&0x80000000u)==0 && ax<ay;
+    return as_type<float>(grow ? x+1u : x-1u);
+}
 // Some Metal devices flush subnormals even with fast math disabled. For a
 // tiny input or result, form the exact 48-bit product and round once to
 // binary32, including the transition to the smallest normal.
-constexpr auto metal_arithmetic = R"(
 FN float rdx_mul(float a,float b) {
     uint x=as_type<uint>(a), y=as_type<uint>(b), sign=(x^y)&0x80000000u;
     x&=0x7fffffffu; y&=0x7fffffffu;
@@ -387,6 +399,9 @@ std::string program(ApiKind api, const tensor::Program& p, std::span<const Array
             if (op==Operation::log1p || op==Operation::expm1) out << x << "==(real)0?" << x << ":";
             switch (op) {
                 case Operation::abs: out << "fabs"; break;
+                case Operation::nextafter:
+                    out << (api==ApiKind::metal ? "rdx_nextafter" : "nextafter");
+                    break;
                 case Operation::ieee_remainder: out << "remainder"; break;
                 case Operation::rint: case Operation::floor_divide: case Operation::remainder:
                 case Operation::minimum: case Operation::maximum: case Operation::fmin:

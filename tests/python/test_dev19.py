@@ -22,6 +22,12 @@ def test_complex_promotion(real, comp):
             assert y.dtype == np.dtype(comp)
             np.testing.assert_array_equal(y, fn(x))
     assert cx.sqrt(t.lazy(x)).eval()[0] == 1j
+    axis = np.array([complex(v, s) for v in (-4., -0., 0., 4., -np.inf, np.inf)
+                     for s in (0., -0.)], comp)
+    expected = np.sqrt(axis).view(real)
+    for value in (cx.sqrt(axis), cx.sqrt(t.lazy(axis)).eval(), t.fuse(cx.sqrt)(axis)):
+        np.testing.assert_array_equal(value.view(real), expected)
+        np.testing.assert_array_equal(np.signbit(value.view(real)), np.signbit(expected))
 
 
 @pytest.mark.parametrize("real,comp", [("f4", "c8"), ("f8", "c16")])
@@ -294,6 +300,22 @@ def test_views_masks_and_reductions(d):
     del a
     gpu.clear_cache(d)
     np.testing.assert_array_equal(saved.numpy(),x[:,1])
+
+
+@pytest.mark.parametrize("d",gpu.devices(),ids=lambda d:getattr(d,"backend",None))
+def test_device_nextafter(d):
+    tiny = np.finfo("f4").smallest_subnormal
+    top = np.finfo("f4").max
+    x = np.array([0., -0., 0., -0., tiny, -tiny, tiny, -tiny, 1., -1., 1., -1.,
+                  top, -top, np.inf, -np.inf, np.nan, 0.], "f4")
+    y = np.array([-0., 0., 1., -1., -1., 1., 1., -1., 2., -2., -1., 1.,
+                  np.inf, -np.inf, 0., 0., 0., np.nan], "f4")
+    with np.errstate(all="ignore"):
+        expected = np.nextafter(x, y)
+    actual = ar.nextafter(x, y, device=d)
+    finite_inputs = ~np.isnan(expected)
+    np.testing.assert_array_equal(np.isnan(actual), np.isnan(expected))
+    np.testing.assert_array_equal(actual[finite_inputs].view("u4"), expected[finite_inputs].view("u4"))
 
 
 @pytest.mark.parametrize("d",gpu.devices(),ids=lambda d:getattr(d,"backend",None))

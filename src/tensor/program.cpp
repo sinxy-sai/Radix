@@ -98,6 +98,18 @@ void step(Operation op, VectorView<T> x, VectorView<T> y, std::span<T> z, Vector
     }
 }
 
+template<Real T> Complex<T> complex_sqrt(Complex<T> z) {
+    // Some standard libraries compute sqrt through polar coordinates,
+    // leaving cos(pi/2) in the real component on the negative real axis.
+    const T x = z.real(), y = z.imag();
+    if (y == 0 && !std::isnan(x)) {
+        const T root = std::sqrt(std::abs(x));
+        if (x < 0) return {T(0), std::copysign(root, y)};
+        return {root, y};
+    }
+    return std::sqrt(z);
+}
+
 template<Real T> Complex<T> complex_expm1(Complex<T> z) {
     const auto x=z.real(), y=z.imag();
     if (std::abs(x)>T(.5) || std::abs(y)>T(.5)) return std::exp(z)-T(1);
@@ -126,7 +138,7 @@ void step(Operation op, VectorView<Complex<T>> x, VectorView<Complex<T>> y, std:
             case Operation::multiply: z[i] = x[i]*y[i]; break;
             case Operation::divide: z[i] = complex_divide(a,b); break;
             case Operation::negate: z[i] = -x[i]; break;
-            case Operation::sqrt: z[i] = std::sqrt(x[i]); break;
+            case Operation::sqrt: z[i] = complex_sqrt(a); break;
             case Operation::exp: z[i] = std::exp(x[i]); break;
             case Operation::log: z[i] = std::log(x[i]); break;
             case Operation::sin: z[i] = std::sin(x[i]); break;
