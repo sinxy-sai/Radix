@@ -4,6 +4,7 @@
 #include <radix/core/reduction.hpp>
 #include <radix/core/precision.hpp>
 #include <radix/tensor/execute.hpp>
+#include <radix/tensor/apply.hpp>
 
 namespace radix {
 

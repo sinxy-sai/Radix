@@ -19,7 +19,7 @@ struct Precision {
 
 template<class T> requires (Storage<T> || std::same_as<T, bool>)
 inline constexpr DType dtype_of = [] {
-    if constexpr (std::same_as<T, bool>) return DType::boolean;
+    if constexpr (std::same_as<T, bool> || std::same_as<T, Mask>) return DType::boolean;
     else if constexpr (std::integral<T>) {
         if constexpr (sizeof(T) == 1) return std::is_signed_v<T> ? DType::int8 : DType::uint8;
         if constexpr (sizeof(T) == 2) return std::is_signed_v<T> ? DType::int16 : DType::uint16;

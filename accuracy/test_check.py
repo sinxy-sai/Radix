@@ -43,7 +43,11 @@ def test_exact_and_classification_failures():
 
 
 def test_coverage():
-    names = (set(arithmetic.__all__) - {"BigInt", "FixedPoint"}) | set(elementary.__all__)
+    # The original MPFR suite checks every original real kernel without
+    # relaxing its ULP limits. Mixed-output operations have separate oracles.
+    names = set(arithmetic._REAL_KERNELS) | set(elementary._REAL_KERNELS)
+    assert len(names) == 27
+    assert names <= set(arithmetic.__all__) | set(elementary.__all__)
     assert names == set(REFERENCES) == set(LIMITS) - {"constants"}
     with np.errstate(all="ignore"):
         generated = [name for name, *_ in cases(np.float64, np.random.default_rng(3), 4)]

@@ -1,0 +1,97 @@
+operation,backend,component_bits,results,mismatched_components
+sum_axis1,CPU-1,32,513,0
+sum_axis1,CPU-8,32,513,0
+sum_axis1,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,32,513,0
+sum_axis1,gpu:1 opencl gfx1103,32,513,0
+sum_axis1,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,32,513,0
+sum_axis1,gpu:3 hip AMD Radeon(TM) Graphics,32,513,0
+sum_axis1,NumPy,32,513,407
+sum_axis0,CPU-1,32,513,0
+sum_axis0,CPU-8,32,513,0
+sum_axis0,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,32,513,0
+sum_axis0,gpu:1 opencl gfx1103,32,513,0
+sum_axis0,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,32,513,0
+sum_axis0,gpu:3 hip AMD Radeon(TM) Graphics,32,513,0
+sum_axis0,NumPy,32,513,460
+matvec,CPU,32,129,0
+matvec,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,32,129,0
+matvec,gpu:1 opencl gfx1103,32,129,0
+matvec,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,32,129,0
+matvec,gpu:3 hip AMD Radeon(TM) Graphics,32,129,0
+matvec,NumPy,32,129,52
+matmul,CPU,32,187,0
+matmul,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,32,187,0
+matmul,gpu:1 opencl gfx1103,32,187,0
+matmul,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,32,187,0
+matmul,gpu:3 hip AMD Radeon(TM) Graphics,32,187,0
+matmul,NumPy,32,187,97
+complex_dot,CPU,32,64,0
+complex_dot,NumPy,32,64,71
+complex_dot,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,32,64,0
+complex_dot,gpu:1 opencl gfx1103,32,64,0
+complex_dot,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,32,64,0
+complex_dot,gpu:3 hip AMD Radeon(TM) Graphics,32,64,0
+complex_vdot,CPU,32,64,0
+complex_vdot,NumPy,32,64,69
+complex_vdot,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,32,64,0
+complex_vdot,gpu:1 opencl gfx1103,32,64,0
+complex_vdot,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,32,64,0
+complex_vdot,gpu:3 hip AMD Radeon(TM) Graphics,32,64,0
+complex_matmul,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,32,117,0
+complex_matmul,gpu:1 opencl gfx1103,32,117,0
+complex_matmul,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,32,117,0
+complex_matmul,gpu:3 hip AMD Radeon(TM) Graphics,32,117,0
+long_dot,CPU,32,6,0
+long_dot,NumPy,32,6,5
+long_dot,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,32,6,0
+long_dot,gpu:1 opencl gfx1103,32,6,0
+long_dot,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,32,6,0
+long_dot,gpu:3 hip AMD Radeon(TM) Graphics,32,6,0
+sum_axis1,CPU-1,64,513,0
+sum_axis1,CPU-8,64,513,0
+sum_axis1,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,64,513,0
+sum_axis1,gpu:1 opencl gfx1103,64,513,0
+sum_axis1,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,64,513,0
+sum_axis1,gpu:3 hip AMD Radeon(TM) Graphics,64,513,0
+sum_axis1,NumPy,64,513,367
+sum_axis0,CPU-1,64,513,0
+sum_axis0,CPU-8,64,513,0
+sum_axis0,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,64,513,0
+sum_axis0,gpu:1 opencl gfx1103,64,513,0
+sum_axis0,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,64,513,0
+sum_axis0,gpu:3 hip AMD Radeon(TM) Graphics,64,513,0
+sum_axis0,NumPy,64,513,373
+matvec,CPU,64,129,0
+matvec,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,64,129,0
+matvec,gpu:1 opencl gfx1103,64,129,0
+matvec,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,64,129,0
+matvec,gpu:3 hip AMD Radeon(TM) Graphics,64,129,0
+matvec,NumPy,64,129,36
+matmul,CPU,64,187,0
+matmul,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,64,187,0
+matmul,gpu:1 opencl gfx1103,64,187,0
+matmul,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,64,187,0
+matmul,gpu:3 hip AMD Radeon(TM) Graphics,64,187,0
+matmul,NumPy,64,187,47
+complex_dot,CPU,64,64,0
+complex_dot,NumPy,64,64,39
+complex_dot,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,64,64,0
+complex_dot,gpu:1 opencl gfx1103,64,64,0
+complex_dot,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,64,64,0
+complex_dot,gpu:3 hip AMD Radeon(TM) Graphics,64,64,0
+complex_vdot,CPU,64,64,0
+complex_vdot,NumPy,64,64,37
+complex_vdot,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,64,64,0
+complex_vdot,gpu:1 opencl gfx1103,64,64,0
+complex_vdot,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,64,64,0
+complex_vdot,gpu:3 hip AMD Radeon(TM) Graphics,64,64,0
+complex_matmul,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,64,117,0
+complex_matmul,gpu:1 opencl gfx1103,64,117,0
+complex_matmul,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,64,117,0
+complex_matmul,gpu:3 hip AMD Radeon(TM) Graphics,64,117,0
+long_dot,CPU,64,6,0
+long_dot,NumPy,64,6,5
+long_dot,gpu:0 opencl NVIDIA GeForce RTX 4050 Laptop GPU,64,6,0
+long_dot,gpu:1 opencl gfx1103,64,6,0
+long_dot,gpu:2 cuda NVIDIA GeForce RTX 4050 Laptop GPU,64,6,0
+long_dot,gpu:3 hip AMD Radeon(TM) Graphics,64,6,0

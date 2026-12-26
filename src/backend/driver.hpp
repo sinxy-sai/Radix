@@ -54,6 +54,8 @@ std::string scatter(ApiKind, DType, std::size_t count);
 std::string program(ApiKind, const tensor::Program&, std::span<const Array>, const Shape&);
 std::string reduction(ApiKind, const ReductionPlan&, DType, unsigned block, std::size_t groups, bool fp64);
 std::string component(ApiKind, DType, bool phase, std::size_t count);
+std::string copy(ApiKind, DType, const Layout&, std::size_t, const Layout&, std::size_t);
+std::string reduce(ApiKind, DType, const ReductionPlan&, Reduction, bool);
 std::string cast(ApiKind, DType from, DType to, std::size_t count);
 }  // namespace source
 }  // namespace radix::gpu

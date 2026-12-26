@@ -1,4 +1,5 @@
 #include "driver.hpp"
+#include "math_source.hpp"
 #include <sstream>
 
 namespace radix::gpu::source {
@@ -132,13 +133,17 @@ struct Kernel : std::ostringstream {
 #define GROUP __builtin_amdgcn_workgroup_id_x()
 #define TICKET(p) __atomic_fetch_add(p,1u,__ATOMIC_RELAXED)
 #define isfinite __builtin_isfinite
+#define isnan __builtin_isnan
+#define isinf __builtin_isinf
 )";
             // Driver COMGR supplies OCML. No HIP SDK headers are needed.
             for (auto name : {"sqrt","sin","cos","exp","log","cosh","sinh","fabs","exp2","log2",
                               "expm1","log1p","log10","tan","asin","acos","atan","hypot","atan2",
-                              "copysign","pow","fma"}) {
+                              "copysign","pow","fma","trunc","floor","ceil","round","fmod","cbrt",
+                              "nextafter","remainder","tanh","asinh","acosh","atanh"}) {
                 const auto op = std::string_view(name);
-                const bool multi_arg = op=="hypot" || op=="atan2" || op=="pow" || op=="copysign" || op=="fma";
+                const bool multi_arg = op=="hypot" || op=="atan2" || op=="pow" || op=="copysign" || op=="fma" ||
+                                       op=="fmod" || op=="nextafter" || op=="remainder";
                 for (bool fp64 : {false,true}) {
                     auto t = fp64 ? "double" : "float";
                     auto args = std::string(t)+" a";
@@ -216,9 +221,24 @@ FN pair_t cx_sub(pair_t a,pair_t b){return pair_make(a.x-b.x,a.y-b.y);}
 FN pair_t cx_mul(pair_t a,pair_t b){return pair_make(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
 FN pair_t cx_div(pair_t a,pair_t b){
     real s=fabs(b.x)>fabs(b.y)?fabs(b.x):fabs(b.y);
+    if((isinf(b.x)||isinf(b.y)) && isfinite(a.x) && isfinite(a.y)) {
+        real u=copysign((real)isinf(b.x),b.x), v=copysign((real)isinf(b.y),b.y);
+        return pair_make(copysign((real)0,a.x*u+a.y*v),copysign((real)0,a.y*u-a.x*v));
+    }
     if(s==(real)0)return pair_make(a.x/b.x,a.y/b.x);
     real u=b.x/s,v=b.y/s,d=u*u+v*v;
-    return pair_make(((a.x/s)*u+(a.y/s)*v)/d,((a.y/s)*u-(a.x/s)*v)/d);
+    real x=a.x/s,y=a.y/s;
+    real r=x*u+y*v,t=y*u-x*v;
+    if(isfinite(r) && isfinite(t))return pair_make(r/d,t/d);
+    if(!isfinite(a.x)||!isfinite(a.y)||!isfinite(s))return pair_make(r/d,t/d);
+    if(b.y==(real)0)return pair_make(a.x/b.x,a.y/b.x);
+    if(b.x==(real)0)return pair_make(a.y/b.y,-a.x/b.y);
+    // Only the exceptional path scales before adding. The exponent
+    // difference is applied after division, avoiding inf/inf and inf-inf.
+    int ea=rdx_exponent(fabs(a.x)>fabs(a.y)?fabs(a.x):fabs(a.y)),eb=rdx_exponent(s);
+    x=rdx_scale(a.x,-ea); y=rdx_scale(a.y,-ea);
+    u=rdx_scale(b.x,-eb); v=rdx_scale(b.y,-eb); d=u*u+v*v;
+    return pair_make(rdx_scale((x*u+y*v)/d,ea-eb),rdx_scale((y*u-x*v)/d,ea-eb));
 }
 FN pair_t cx_neg(pair_t a){return pair_make(-a.x,-a.y);}
 FN pair_t cx_conj(pair_t a){return pair_make(a.x,-a.y);}
@@ -227,11 +247,18 @@ FN pair_t cx_exp(pair_t a){
 }
 FN pair_t cx_log(pair_t a){
     real x=fabs(a.x),y=fabs(a.y),s=x>y?x:y;
+    if(isinf(x)||isinf(y))return pair_make(isinf(x)?x:y,atan2(a.y,a.x));
     real r=(x>y?y:x)/s;
     return pair_make(s==(real)0?log(s):log(s)+(real)0.5f*log1p(r*r),atan2(a.y,a.x));
 }
 FN pair_t cx_sqrt(pair_t a){
     real x=fabs(a.x),y=fabs(a.y),s=x>y?x:y;
+    if(isinf(a.y))return pair_make(y,a.y);
+    if(isinf(a.x)) {
+        if(a.x>0)return pair_make(x,isnan(a.y)?a.y:copysign((real)0,a.y));
+        return pair_make(isnan(a.y)?y:(real)0,copysign(x,a.y));
+    }
+    if(isnan(x)||isnan(y))return pair_make(x+y,x+y);
     if(s==(real)0)return pair_make((real)0,a.y);
     real r=sqrt(s)*sqrt((hypot(x/s,y/s)+x/s)*(real)0.5f);
     return a.x>=(real)0?pair_make(r,(a.y/r)*(real)0.5f):
@@ -271,7 +298,13 @@ std::string program(ApiKind api, const tensor::Program& p, std::span<const Array
         out << metal_math;
         if (!complex) out << metal_arithmetic;
     }
-    if (complex) out << pair_type << complex_ops;
+    if (wide_type(type))
+        out << "#define RDX_PI 3.14159265358979323846\n#define RDX_LN2 0.6931471805599453\n#define RDX_LN10 2.302585092994046\n";
+    else
+        out << "#define RDX_PI 3.14159265358979323846f\n#define RDX_LN2 0.6931471805599453f\n#define RDX_LN10 2.302585092994046f\n";
+    out << scale_ops;
+    if (complex) out << pair_type << complex_ops << complex_extra;
+    else out << real_ops;
     out << "typedef " << (complex ? "pair_t" : "real") << " value_t;\n";
     out.begin();
     for (std::size_t i = 0; i < arrays.size(); ++i) out.arg("const value_t *x"+std::to_string(i));
@@ -285,27 +318,87 @@ std::string program(ApiKind api, const tensor::Program& p, std::span<const Array
         out << "];\n";
     }
     auto next = arrays.size();
-    constexpr const char* cx_names[]{"add","sub","mul","div","neg","sqrt","exp","log","sin","cos","conj"};
     for (auto ins : p.code()) {
-        if (complex && ins.op > Operation::conj) throw std::invalid_argument("unsupported complex operation");
+        const auto op=ins.op;
+        const auto& spec=tensor::info(op);
+        const auto x="v"+std::to_string(ins.left), y="v"+std::to_string(ins.right);
+        const auto z="v"+std::to_string(ins.third);
         out << "value_t v" << next++ << "=";
-        const auto op = static_cast<unsigned>(ins.op);
-        if (!complex && api == ApiKind::metal && ins.op <= Operation::multiply) {
-            out << (ins.op == Operation::multiply ? "rdx_mul(" : "rdx_add(")
-                << "v" << ins.left << (ins.op == Operation::subtract ? ",-v" : ",v") << ins.right << ")";
-        }
-        else if (!complex && ins.op <= Operation::divide) out << "v" << ins.left << "+-*/"[op] << "v" << ins.right;
-        else if (!complex && ins.op == Operation::negate) out << "-v" << ins.left;
-        else if (!complex && ins.op == Operation::conj) out << "v" << ins.left;
-        else {
-            // Some device libraries return +0 for a negative zero argument.
-            if (!complex && (ins.op == Operation::log1p || ins.op == Operation::expm1))
-                out << "v" << ins.left << "==(real)0?v" << ins.left << ":";
-            if (complex) out << "cx_" << cx_names[op];
-            else out << tensor::operation_names[op];
-            out << "(v" << ins.left;
-            if (tensor::binary(ins.op)) out << ",v" << ins.right;
-            out << ')';
+        if (spec.rule==tensor::ResultRule::predicate || spec.rule==tensor::ResultRule::logical) {
+            if (complex) out << "pair_make(";
+            out << "(real)(";
+            switch (op) {
+                case Operation::isfinite: case Operation::isinf: case Operation::isnan:
+                    if (complex)
+                        out << spec.name << "(" << x << ".x)" << (op==Operation::isfinite ? "&&" : "||")
+                            << spec.name << "(" << x << ".y)";
+                    else out << spec.name << "(" << x << ")";
+                    break;
+                case Operation::signbit: out << "copysign((real)1," << x << ")<0"; break;
+                case Operation::equal: case Operation::not_equal:
+                    if (op==Operation::not_equal) out << "!";
+                    if (complex) out << "(" << x << ".x==" << y << ".x&&" << x << ".y==" << y << ".y)";
+                    else out << "(" << x << "==" << y << ")";
+                    break;
+                case Operation::less: out << x << "<" << y; break;
+                case Operation::less_equal: out << x << "<=" << y; break;
+                case Operation::greater: out << x << ">" << y; break;
+                case Operation::greater_equal: out << x << ">=" << y; break;
+                case Operation::logical_and: out << x << "!=0&&" << y << "!=0"; break;
+                case Operation::logical_or: out << x << "!=0||" << y << "!=0"; break;
+                case Operation::logical_xor: out << "(" << x << "!=0)!=(" << y << "!=0)"; break;
+                case Operation::logical_not: out << x << "==0"; break;
+                default: throw std::invalid_argument("unknown predicate");
+            }
+            out << (complex ? "),0)" : ")");
+        } else if (op==Operation::where) {
+            out << x << (complex ? ".x" : "") << "!=0?" << y << ":" << z;
+        } else if (complex) {
+            switch (op) {
+                case Operation::real: out << "pair_make(" << x << ".x,0)"; break;
+                case Operation::imag: out << "pair_make(" << x << ".y,0)"; break;
+                case Operation::angle: case Operation::magnitude:
+                    out << "pair_make(" << (op==Operation::angle?"atan2":"hypot") << "(" << x
+                        << ".y," << x << ".x),0)";
+                    break;
+                default: {
+                    auto name=spec.name;
+                    if (op==Operation::subtract) name="sub";
+                    if (op==Operation::multiply) name="mul";
+                    if (op==Operation::divide) name="div";
+                    if (op==Operation::negate) name="neg";
+                    out << "cx_" << name << "(" << x;
+                    if (spec.arity==2) out << "," << y;
+                    out << ")";
+                }
+            }
+        } else if (api==ApiKind::metal && op<=Operation::multiply) {
+            out << (op==Operation::multiply ? "rdx_mul(" : "rdx_add(")
+                << x << (op==Operation::subtract ? ",-" : ",") << y << ")";
+        } else if (op<=Operation::divide) out << x << "+-*/"[static_cast<unsigned>(op)] << y;
+        else if (op==Operation::negate) out << "-" << x;
+        else if (op==Operation::conj) out << x;
+        else if (op==Operation::multiply_add) {
+            if (api==ApiKind::metal) out << "rdx_add(rdx_mul(" << x << "," << y << ")," << z << ")";
+            else out << "(" << x << "*" << y << ")+" << z;
+        } else if (op==Operation::cbrt && api==ApiKind::metal) {
+            out << "copysign(pow(fabs(" << x << "),1.0f/3.0f)," << x << ")";
+        } else {
+            if (op==Operation::log1p || op==Operation::expm1) out << x << "==(real)0?" << x << ":";
+            switch (op) {
+                case Operation::abs: out << "fabs"; break;
+                case Operation::ieee_remainder: out << "remainder"; break;
+                case Operation::rint: case Operation::floor_divide: case Operation::remainder:
+                case Operation::minimum: case Operation::maximum: case Operation::fmin:
+                case Operation::fmax: case Operation::clip: case Operation::sinpi: case Operation::cospi:
+                case Operation::fractional: case Operation::integral: case Operation::mantissa:
+                case Operation::exponent: case Operation::ldexp: out << "rdx_" << spec.name; break;
+                default: out << spec.name;
+            }
+            out << "(" << x;
+            if (spec.arity>=2) out << "," << y;
+            if (spec.arity==3) out << "," << z;
+            out << ")";
         }
         out << ";\n";
     }
@@ -357,15 +450,131 @@ std::string component(ApiKind api, DType type, bool phase, std::size_t count) {
     return out.finish();
 }
 
+namespace {
+const char* component_type(DType type) {
+    if (type==DType::boolean) return "unsigned char";
+    if (type==DType::int32) return "int";
+    return wide_type(type) ? "double" : "float";
+}
+} // namespace
+
 std::string cast(ApiKind api, DType from, DType to, std::size_t count) {
-    Kernel out(api,to);
+    Kernel out(api,to,wide_type(from));
     out.begin();
-    out.arg(wide_type(from) ? "const double* x" : "const float* x");
-    out.arg("real* y");
+    out.arg(std::string("const ")+component_type(from)+"* x");
+    out.arg(std::string(component_type(to))+"* y");
     out.body(count);
-    if (complex_type(from)) out << "y[2*i]=x[2*i]; y[2*i+1]=x[2*i+1];";
-    else if (complex_type(to)) out << "y[2*i]=x[i]; y[2*i+1]=(real)0;";
-    else out << "y[i]=x[i];";
+    const auto x=complex_type(from) ? "x[2*i]" : "x[i]";
+    if (to==DType::boolean) {
+        out << "y[i]=(" << x << "!=0" << (complex_type(from) ? " || x[2*i+1]!=0" : "") << ");";
+    } else if (complex_type(to)) {
+        out << "y[2*i]=" << x << ";y[2*i+1]=" << (complex_type(from) ? "x[2*i+1]" : "0") << ";";
+    } else if (to==DType::int32) {
+        // Exponent outputs are always in range. Make accidental invalid
+        // conversions deterministic as well.
+        out << "y[i]=(" << x << ">=-2147483648.0f && " << x << "<2147483648.0f)?(int)"
+            << x << ":(-2147483647-1);";
+    } else out << "y[i]=" << x << ";";
+    out << "}";
+    return out.finish();
+}
+
+std::string copy(ApiKind api, DType type, const Layout& from, std::size_t start,
+                 const Layout& to, std::size_t origin) {
+    Kernel out(api,type);
+    out.begin();
+    // Copy storage bits, including signed zeros, subnormals and NaN payloads.
+    const unsigned words=complex_type(type) ? 2 : 1;
+    const auto word=type==DType::boolean ? "unsigned char" : wide_type(type) ? "idx_t" : "unsigned";
+    out.arg(std::string("const ")+word+"* x");
+    out.arg(std::string(word)+"* y");
+    out.body(element_count(from.shape));
+    out << "idx_t src=(" << start << "ULL+" << index(from,"i") << ")*" << words
+        << ",dst=(" << origin << "ULL+" << index(to,"i") << ")*" << words << ";\n"
+        << "y[dst]=x[src];";
+    if (words==2) out << "y[dst+1]=x[src+1];";
+    out << "}";
+    return out.finish();
+}
+
+std::string reduce(ApiKind api, DType type, const ReductionPlan& plan, Reduction op, bool wide) {
+    Kernel out(api,type,wide);
+    const unsigned channels=complex_type(type) ? 2 : 1;
+    out << "#define N " << plan.length() << "ULL\n#define C " << channels << "\n"
+        << "FN idx_t offset(idx_t k){return " << (plan.length()?index(plan.inner(),"k"):"0") << ";}\n";
+    if (op==Reduction::mean) out << accumulator;
+    out.begin();
+    out.arg("const real* x");
+    out.arg("real* y");
+    out.body(plan.rows());
+    if (!plan.length()) {
+        if (op==Reduction::norm) {out << "y[i]=0;}";return out.finish();}
+        out << "for(unsigned c=0;c<C;++c)y[i*C+c]=";
+        if (op==Reduction::mean) out << "(real)0/(real)0";
+        else if (op==Reduction::product) out << "(real)(c==0)";
+        else out << "(real)0";
+        out << ";}";
+        return out.finish();
+    }
+    out << "idx_t base=(" << index(plan.outer(),"i") << ")*C;\n";
+    if (op==Reduction::product) {
+        if (channels==1) out << "real v=1;for(idx_t k=0;k<N;++k)v*=x[base+offset(k)];y[i]=v;";
+        else out << R"(
+        real r=1,s=0;
+        for(idx_t k=0;k<N;++k){
+            idx_t j=base+2*offset(k);
+            real a=x[j],b=x[j+1],p=r*a-s*b;
+            s=r*b+s*a;r=p;
+        }
+        y[2*i]=r;y[2*i+1]=s;
+)";
+    } else if (op==Reduction::minimum || op==Reduction::maximum) {
+        out << "real v=x[base];for(idx_t k=1;k<N;++k){real a=x[base+offset(k)];"
+            << "if(isnan(a)||a" << (op==Reduction::minimum?"<=":">=") << "v)v=a;}y[i]=v;";
+    } else if (op==Reduction::norm) {
+        out << R"(
+        acc_t scale=0,squares=0;
+        int has_nan=0;
+        for(idx_t k=0;k<N;++k)for(unsigned c=0;c<C;++c){
+            acc_t a=fabs((acc_t)x[base+offset(k)*C+c]);
+            if(!isfinite(a)){
+                if(a>0){y[i]=(real)a;return;}
+                has_nan=1;continue;
+            }
+            if(a==0)continue;
+            if(a>scale){acc_t r=scale/a;squares=1+squares*r*r;scale=a;}
+            else {acc_t r=a/scale;squares+=r*r;}
+        }
+        y[i]=has_nan?(real)0/(real)0:(real)(scale*sqrt(squares));
+)";
+    } else {
+        out << R"(
+        for(unsigned c=0;c<C;++c) {
+            partial_t a=zero_acc();
+            for(idx_t k=0;k<N;++k)a=add_term(a,(acc_t)x[base+offset(k)*C+c]);
+            acc_t divisor=(acc_t)N;
+            if(!isfinite(a.hi)||!isfinite(a.lo)){
+                // Scale only on overflow. Preserve the sign of infinities and
+                // distinguish a mixed infinity group from finite overflow.
+                int pos=0,neg=0,invalid=0;
+                acc_t factor=1;
+                while(factor<divisor)factor*=2;
+                a=zero_acc();
+                for(idx_t k=0;k<N;++k){
+                    acc_t v=x[base+offset(k)*C+c];
+                    if(!isfinite(v)){pos|=v>0;neg|=v<0;invalid|=v!=v;}
+                    else a=add_term(a,v/factor);
+                }
+                divisor/=factor;
+                if(pos||neg||invalid){
+                    y[i*C+c]=invalid||(pos&&neg)?(real)0/(real)0:(pos?(real)1:(real)-1)/(real)0;
+                    continue;
+                }
+            }
+            y[i*C+c]=(real)((a.hi+a.lo)/divisor);
+        }
+)";
+    }
     out << "}";
     return out.finish();
 }

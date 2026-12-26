@@ -1,0 +1,321 @@
+device,dtype,function,samples,metric,worst
+cpu,float32,cbrt,1024,ULP,1
+gpu:0 opencl,float32,cbrt,1024,ULP,1
+gpu:1 opencl,float32,cbrt,1024,ULP,1
+gpu:2 cuda,float32,cbrt,1024,ULP,1
+gpu:3 hip,float32,cbrt,1024,ULP,1
+cpu,float32,sinh,1024,ULP,0
+gpu:0 opencl,float32,sinh,1024,ULP,1
+gpu:1 opencl,float32,sinh,1024,ULP,1
+gpu:2 cuda,float32,sinh,1024,ULP,1
+gpu:3 hip,float32,sinh,1024,ULP,1
+cpu,float32,cosh,1024,ULP,0
+gpu:0 opencl,float32,cosh,1024,ULP,1
+gpu:1 opencl,float32,cosh,1024,ULP,1
+gpu:2 cuda,float32,cosh,1024,ULP,1
+gpu:3 hip,float32,cosh,1024,ULP,1
+cpu,float32,tanh,1024,ULP,1
+gpu:0 opencl,float32,tanh,1024,ULP,2
+gpu:1 opencl,float32,tanh,1024,ULP,1
+gpu:2 cuda,float32,tanh,1024,ULP,2
+gpu:3 hip,float32,tanh,1024,ULP,1
+cpu,float32,asinh,1024,ULP,1
+gpu:0 opencl,float32,asinh,1024,ULP,1
+gpu:1 opencl,float32,asinh,1024,ULP,1
+gpu:2 cuda,float32,asinh,1024,ULP,1
+gpu:3 hip,float32,asinh,1024,ULP,1
+cpu,float32,atanh,1024,ULP,2
+gpu:0 opencl,float32,atanh,1024,ULP,2
+gpu:1 opencl,float32,atanh,1024,ULP,1
+gpu:2 cuda,float32,atanh,1024,ULP,2
+gpu:3 hip,float32,atanh,1024,ULP,1
+cpu,float32,acosh,1024,ULP,1
+gpu:0 opencl,float32,acosh,1024,ULP,1
+gpu:1 opencl,float32,acosh,1024,ULP,1
+gpu:2 cuda,float32,acosh,1024,ULP,1
+gpu:3 hip,float32,acosh,1024,ULP,1
+cpu,float32,sinpi,1024,ULP,0
+gpu:0 opencl,float32,sinpi,1024,ULP,2
+gpu:1 opencl,float32,sinpi,1024,ULP,1
+gpu:2 cuda,float32,sinpi,1024,ULP,2
+gpu:3 hip,float32,sinpi,1024,ULP,1
+cpu,float32,cospi,1024,ULP,0
+gpu:0 opencl,float32,cospi,1024,ULP,1
+gpu:1 opencl,float32,cospi,1024,ULP,1
+gpu:2 cuda,float32,cospi,1024,ULP,1
+gpu:3 hip,float32,cospi,1024,ULP,1
+cpu,float32,hypot,1024,ULP,0
+gpu:0 opencl,float32,hypot,1024,ULP,1
+gpu:1 opencl,float32,hypot,1024,ULP,1
+gpu:2 cuda,float32,hypot,1024,ULP,1
+gpu:3 hip,float32,hypot,1024,ULP,1
+cpu,float32,fma,1024,ULP,0
+gpu:0 opencl,float32,fma,1024,ULP,0
+gpu:1 opencl,float32,fma,1024,ULP,0
+gpu:2 cuda,float32,fma,1024,ULP,0
+gpu:3 hip,float32,fma,1024,ULP,0
+cpu,float64,cbrt,1024,ULP,1
+gpu:0 opencl,float64,cbrt,1024,ULP,0
+gpu:1 opencl,float64,cbrt,1024,ULP,0
+gpu:2 cuda,float64,cbrt,1024,ULP,0
+gpu:3 hip,float64,cbrt,1024,ULP,0
+cpu,float64,sinh,1024,ULP,1
+gpu:0 opencl,float64,sinh,1024,ULP,1
+gpu:1 opencl,float64,sinh,1024,ULP,1
+gpu:2 cuda,float64,sinh,1024,ULP,1
+gpu:3 hip,float64,sinh,1024,ULP,1
+cpu,float64,cosh,1024,ULP,1
+gpu:0 opencl,float64,cosh,1024,ULP,1
+gpu:1 opencl,float64,cosh,1024,ULP,1
+gpu:2 cuda,float64,cosh,1024,ULP,1
+gpu:3 hip,float64,cosh,1024,ULP,1
+cpu,float64,tanh,1024,ULP,1
+gpu:0 opencl,float64,tanh,1024,ULP,1
+gpu:1 opencl,float64,tanh,1024,ULP,1
+gpu:2 cuda,float64,tanh,1024,ULP,1
+gpu:3 hip,float64,tanh,1024,ULP,1
+cpu,float64,asinh,1024,ULP,2
+gpu:0 opencl,float64,asinh,1024,ULP,2
+gpu:1 opencl,float64,asinh,1024,ULP,1
+gpu:2 cuda,float64,asinh,1024,ULP,2
+gpu:3 hip,float64,asinh,1024,ULP,1
+cpu,float64,atanh,1024,ULP,1
+gpu:0 opencl,float64,atanh,1024,ULP,2
+gpu:1 opencl,float64,atanh,1024,ULP,1
+gpu:2 cuda,float64,atanh,1024,ULP,2
+gpu:3 hip,float64,atanh,1024,ULP,1
+cpu,float64,acosh,1024,ULP,2
+gpu:0 opencl,float64,acosh,1024,ULP,1
+gpu:1 opencl,float64,acosh,1024,ULP,1
+gpu:2 cuda,float64,acosh,1024,ULP,1
+gpu:3 hip,float64,acosh,1024,ULP,1
+cpu,float64,sinpi,1024,ULP,1
+gpu:0 opencl,float64,sinpi,1024,ULP,1
+gpu:1 opencl,float64,sinpi,1024,ULP,1
+gpu:2 cuda,float64,sinpi,1024,ULP,1
+gpu:3 hip,float64,sinpi,1024,ULP,1
+cpu,float64,cospi,1024,ULP,1
+gpu:0 opencl,float64,cospi,1024,ULP,1
+gpu:1 opencl,float64,cospi,1024,ULP,1
+gpu:2 cuda,float64,cospi,1024,ULP,1
+gpu:3 hip,float64,cospi,1024,ULP,1
+cpu,float64,hypot,1024,ULP,1
+gpu:0 opencl,float64,hypot,1024,ULP,2
+gpu:1 opencl,float64,hypot,1024,ULP,1
+gpu:2 cuda,float64,hypot,1024,ULP,1
+gpu:3 hip,float64,hypot,1024,ULP,1
+cpu,float64,fma,1024,ULP,0
+gpu:0 opencl,float64,fma,1024,ULP,0
+gpu:1 opencl,float64,fma,1024,ULP,0
+gpu:2 cuda,float64,fma,1024,ULP,0
+gpu:3 hip,float64,fma,1024,ULP,0
+cpu,complex64,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",0.7303456896874829
+gpu:0 opencl,complex64,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",1.2537817028231784
+gpu:1 opencl,complex64,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",1.2537817028231784
+gpu:2 cuda,complex64,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",1.2537817028231784
+gpu:3 hip,complex64,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",1.2537817028231784
+cpu,complex64,log,1029,"abs_error/(eps*max(1,abs(ref)))",0.5381550629204761
+gpu:0 opencl,complex64,log,1029,"abs_error/(eps*max(1,abs(ref)))",1.0250880585056874
+gpu:1 opencl,complex64,log,1029,"abs_error/(eps*max(1,abs(ref)))",1.2867947365936123
+gpu:2 cuda,complex64,log,1029,"abs_error/(eps*max(1,abs(ref)))",1.0250880585056874
+gpu:3 hip,complex64,log,1029,"abs_error/(eps*max(1,abs(ref)))",1.061409985348358
+cpu,complex64,exp,1029,"abs_error/(eps*max(1,abs(ref)))",1.4050497315805608
+gpu:0 opencl,complex64,exp,1029,"abs_error/(eps*max(1,abs(ref)))",1.3234638479598357
+gpu:1 opencl,complex64,exp,1029,"abs_error/(eps*max(1,abs(ref)))",0.9589967040686452
+gpu:2 cuda,complex64,exp,1029,"abs_error/(eps*max(1,abs(ref)))",1.3234638479598357
+gpu:3 hip,complex64,exp,1029,"abs_error/(eps*max(1,abs(ref)))",0.9589967040686452
+cpu,complex64,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.6374532268992017
+gpu:0 opencl,complex64,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.1945814993452173
+gpu:1 opencl,complex64,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.208508612904599
+gpu:2 cuda,complex64,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.1945814993452173
+gpu:3 hip,complex64,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.208508612904599
+cpu,complex64,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.491721863833974
+gpu:0 opencl,complex64,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.491721863833974
+gpu:1 opencl,complex64,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.0789590086866236
+gpu:2 cuda,complex64,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.491721863833974
+gpu:3 hip,complex64,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.0789590086866236
+cpu,complex64,tan,1029,"abs_error/(eps*max(1,abs(ref)))",1.589763783743033
+gpu:0 opencl,complex64,tan,1029,"abs_error/(eps*max(1,abs(ref)))",1.6374316017237875
+gpu:1 opencl,complex64,tan,1029,"abs_error/(eps*max(1,abs(ref)))",1.4746939448323517
+gpu:2 cuda,complex64,tan,1029,"abs_error/(eps*max(1,abs(ref)))",1.6374316017237875
+gpu:3 hip,complex64,tan,1029,"abs_error/(eps*max(1,abs(ref)))",1.4746939448323517
+cpu,complex64,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.0432862944174006
+gpu:0 opencl,complex64,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.0608879076698687
+gpu:1 opencl,complex64,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.2233727671123678
+gpu:2 cuda,complex64,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.0608879076698687
+gpu:3 hip,complex64,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.191984573461765
+cpu,complex64,acos,1029,"abs_error/(eps*max(1,abs(ref)))",1.2340600070368528
+gpu:0 opencl,complex64,acos,1029,"abs_error/(eps*max(1,abs(ref)))",1.0164542336784705
+gpu:1 opencl,complex64,acos,1029,"abs_error/(eps*max(1,abs(ref)))",1.2217405527138274
+gpu:2 cuda,complex64,acos,1029,"abs_error/(eps*max(1,abs(ref)))",1.0164542336784705
+gpu:3 hip,complex64,acos,1029,"abs_error/(eps*max(1,abs(ref)))",1.1430172676109371
+cpu,complex64,atan,1029,"abs_error/(eps*max(1,abs(ref)))",0.5744605538623253
+gpu:0 opencl,complex64,atan,1029,"abs_error/(eps*max(1,abs(ref)))",0.979372967636129
+gpu:1 opencl,complex64,atan,1029,"abs_error/(eps*max(1,abs(ref)))",0.979372967636129
+gpu:2 cuda,complex64,atan,1029,"abs_error/(eps*max(1,abs(ref)))",0.979372967636129
+gpu:3 hip,complex64,atan,1029,"abs_error/(eps*max(1,abs(ref)))",0.979372967636129
+cpu,complex64,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.4274919498015883
+gpu:0 opencl,complex64,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.5482284726337288
+gpu:1 opencl,complex64,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.040490748487198
+gpu:2 cuda,complex64,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.5482284726337288
+gpu:3 hip,complex64,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.040490748487198
+cpu,complex64,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.9244823049234028
+gpu:0 opencl,complex64,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.6280003281452102
+gpu:1 opencl,complex64,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",0.9979395789151162
+gpu:2 cuda,complex64,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.6280003281452102
+gpu:3 hip,complex64,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",0.9979395789151162
+cpu,complex64,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.7420038005540295
+gpu:0 opencl,complex64,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.93352421314656
+gpu:1 opencl,complex64,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.552509043455021
+gpu:2 cuda,complex64,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.93352421314656
+gpu:3 hip,complex64,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.552509043455021
+cpu,complex64,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0860655792537581
+gpu:0 opencl,complex64,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",0.99535710552184
+gpu:1 opencl,complex64,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.2168000089801523
+gpu:2 cuda,complex64,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",0.99535710552184
+gpu:3 hip,complex64,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.198036119300557
+cpu,complex64,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.2340600070368528
+gpu:0 opencl,complex64,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0164542336784705
+gpu:1 opencl,complex64,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.2217405527138274
+gpu:2 cuda,complex64,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0164542336784705
+gpu:3 hip,complex64,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.1430172676109371
+cpu,complex64,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.5592244751274189
+gpu:0 opencl,complex64,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.8649257496645196
+gpu:1 opencl,complex64,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.9403562386068877
+gpu:2 cuda,complex64,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.8649257496645196
+gpu:3 hip,complex64,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.8948836643873017
+cpu,complex64,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.5412315675581136
+gpu:0 opencl,complex64,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.2875151220758965
+gpu:1 opencl,complex64,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.078672501454269
+gpu:2 cuda,complex64,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.2875151220758965
+gpu:3 hip,complex64,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.078672501454269
+cpu,complex64,log2,1029,"abs_error/(eps*max(1,abs(ref)))",0.7981786638435734
+gpu:0 opencl,complex64,log2,1029,"abs_error/(eps*max(1,abs(ref)))",0.9693860867789076
+gpu:1 opencl,complex64,log2,1029,"abs_error/(eps*max(1,abs(ref)))",1.3176939458984502
+gpu:2 cuda,complex64,log2,1029,"abs_error/(eps*max(1,abs(ref)))",0.9693860867789076
+gpu:3 hip,complex64,log2,1029,"abs_error/(eps*max(1,abs(ref)))",1.0217579805885355
+cpu,complex64,log10,1029,"abs_error/(eps*max(1,abs(ref)))",0.8730884286754989
+gpu:0 opencl,complex64,log10,1029,"abs_error/(eps*max(1,abs(ref)))",0.9393213594382404
+gpu:1 opencl,complex64,log10,1029,"abs_error/(eps*max(1,abs(ref)))",0.9652267042885846
+gpu:2 cuda,complex64,log10,1029,"abs_error/(eps*max(1,abs(ref)))",0.9393213594382404
+gpu:3 hip,complex64,log10,1029,"abs_error/(eps*max(1,abs(ref)))",0.947315613906199
+cpu,complex64,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.2328963421098216
+gpu:0 opencl,complex64,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.3140819846379037
+gpu:1 opencl,complex64,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.346664152320343
+gpu:2 cuda,complex64,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.3140819846379037
+gpu:3 hip,complex64,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.3444585751382088
+cpu,complex64,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.7613018572573378
+gpu:0 opencl,complex64,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.7613018572573378
+gpu:1 opencl,complex64,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.257927340973239
+gpu:2 cuda,complex64,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.7613018572573378
+gpu:3 hip,complex64,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.257927340973239
+cpu,complex64,pow,1029,"abs_error/(eps*max(1,abs(ref)))",2.4414721962912824
+gpu:0 opencl,complex64,pow,1029,"abs_error/(eps*max(1,abs(ref)))",3.1123787096862867
+gpu:1 opencl,complex64,pow,1029,"abs_error/(eps*max(1,abs(ref)))",2.8452144469002616
+gpu:2 cuda,complex64,pow,1029,"abs_error/(eps*max(1,abs(ref)))",3.1123787096862867
+gpu:3 hip,complex64,pow,1029,"abs_error/(eps*max(1,abs(ref)))",2.8452144469002616
+cpu,complex128,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",0.9887250240460069
+gpu:0 opencl,complex128,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",1.5020442486883654
+gpu:1 opencl,complex128,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",1.5020442486883654
+gpu:2 cuda,complex128,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",1.5020442486883654
+gpu:3 hip,complex128,sqrt,1029,"abs_error/(eps*max(1,abs(ref)))",1.5020442486883654
+cpu,complex128,log,1029,"abs_error/(eps*max(1,abs(ref)))",0.7298952870375957
+gpu:0 opencl,complex128,log,1029,"abs_error/(eps*max(1,abs(ref)))",0.9982000440129202
+gpu:1 opencl,complex128,log,1029,"abs_error/(eps*max(1,abs(ref)))",0.9982000440129202
+gpu:2 cuda,complex128,log,1029,"abs_error/(eps*max(1,abs(ref)))",0.9982000440129202
+gpu:3 hip,complex128,log,1029,"abs_error/(eps*max(1,abs(ref)))",0.9982000440129202
+cpu,complex128,exp,1029,"abs_error/(eps*max(1,abs(ref)))",1.4892647984623508
+gpu:0 opencl,complex128,exp,1029,"abs_error/(eps*max(1,abs(ref)))",1.118033988749895
+gpu:1 opencl,complex128,exp,1029,"abs_error/(eps*max(1,abs(ref)))",1.1662022574770226
+gpu:2 cuda,complex128,exp,1029,"abs_error/(eps*max(1,abs(ref)))",1.1662022574770226
+gpu:3 hip,complex128,exp,1029,"abs_error/(eps*max(1,abs(ref)))",1.1662022574770226
+cpu,complex128,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.9486339430570523
+gpu:0 opencl,complex128,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.2898930120016692
+gpu:1 opencl,complex128,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.004713543158508
+gpu:2 cuda,complex128,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.2898930120016692
+gpu:3 hip,complex128,sin,1029,"abs_error/(eps*max(1,abs(ref)))",1.004713543158508
+cpu,complex128,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.9093118824774737
+gpu:0 opencl,complex128,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.438683038133273
+gpu:1 opencl,complex128,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.0030023103171832
+gpu:2 cuda,complex128,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.438683038133273
+gpu:3 hip,complex128,cos,1029,"abs_error/(eps*max(1,abs(ref)))",1.0030023103171832
+cpu,complex128,tan,1029,"abs_error/(eps*max(1,abs(ref)))",1.584335949624307
+gpu:0 opencl,complex128,tan,1029,"abs_error/(eps*max(1,abs(ref)))",2.000976324197765
+gpu:1 opencl,complex128,tan,1029,"abs_error/(eps*max(1,abs(ref)))",1.9401883376485753
+gpu:2 cuda,complex128,tan,1029,"abs_error/(eps*max(1,abs(ref)))",2.000976324197765
+gpu:3 hip,complex128,tan,1029,"abs_error/(eps*max(1,abs(ref)))",1.9401883376485753
+cpu,complex128,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.1881608474551841
+gpu:0 opencl,complex128,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.5
+gpu:1 opencl,complex128,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.1088043605751372
+gpu:2 cuda,complex128,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.3991797418656988
+gpu:3 hip,complex128,asin,1029,"abs_error/(eps*max(1,abs(ref)))",1.1088043605751372
+cpu,complex128,acos,1029,"abs_error/(eps*max(1,abs(ref)))",1.0077822185373186
+gpu:0 opencl,complex128,acos,1029,"abs_error/(eps*max(1,abs(ref)))",1.118033988749895
+gpu:1 opencl,complex128,acos,1029,"abs_error/(eps*max(1,abs(ref)))",0.9842428479765765
+gpu:2 cuda,complex128,acos,1029,"abs_error/(eps*max(1,abs(ref)))",1.003334413679212
+gpu:3 hip,complex128,acos,1029,"abs_error/(eps*max(1,abs(ref)))",0.9842428479765765
+cpu,complex128,atan,1029,"abs_error/(eps*max(1,abs(ref)))",0.986596567367422
+gpu:0 opencl,complex128,atan,1029,"abs_error/(eps*max(1,abs(ref)))",0.9930717495617206
+gpu:1 opencl,complex128,atan,1029,"abs_error/(eps*max(1,abs(ref)))",0.9930717495617206
+gpu:2 cuda,complex128,atan,1029,"abs_error/(eps*max(1,abs(ref)))",1.0169604642819228
+gpu:3 hip,complex128,atan,1029,"abs_error/(eps*max(1,abs(ref)))",0.9930717495617206
+cpu,complex128,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.9508268422917505
+gpu:0 opencl,complex128,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.3260566524751105
+gpu:1 opencl,complex128,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0
+gpu:2 cuda,complex128,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.3260566524751105
+gpu:3 hip,complex128,sinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0
+cpu,complex128,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.851360544529401
+gpu:0 opencl,complex128,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0955724822005586
+gpu:1 opencl,complex128,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0147281145006426
+gpu:2 cuda,complex128,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0955724822005586
+gpu:3 hip,complex128,cosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0147281145006426
+cpu,complex128,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.782430925715085
+gpu:0 opencl,complex128,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.9053799342356148
+gpu:1 opencl,complex128,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.8824198977480675
+gpu:2 cuda,complex128,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.9053799342356148
+gpu:3 hip,complex128,tanh,1029,"abs_error/(eps*max(1,abs(ref)))",1.8824198977480675
+cpu,complex128,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0077822185373186
+gpu:0 opencl,complex128,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0307764064044151
+gpu:1 opencl,complex128,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0151534404438785
+gpu:2 cuda,complex128,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0307764064044151
+gpu:3 hip,complex128,asinh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0151534404438785
+cpu,complex128,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.0077822185373186
+gpu:0 opencl,complex128,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.118033988749895
+gpu:1 opencl,complex128,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",0.9842428479765765
+gpu:2 cuda,complex128,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",1.003334413679212
+gpu:3 hip,complex128,acosh,1029,"abs_error/(eps*max(1,abs(ref)))",0.9842428479765765
+cpu,complex128,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.990226284158925
+gpu:0 opencl,complex128,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.9882978961863446
+gpu:1 opencl,complex128,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.9882978961863446
+gpu:2 cuda,complex128,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.9882978961863446
+gpu:3 hip,complex128,atanh,1029,"abs_error/(eps*max(1,abs(ref)))",0.9882978961863446
+cpu,complex128,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.6747102358912331
+gpu:0 opencl,complex128,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.7546785762803154
+gpu:1 opencl,complex128,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.7022882609440368
+gpu:2 cuda,complex128,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.7546785762803154
+gpu:3 hip,complex128,exp2,1029,"abs_error/(eps*max(1,abs(ref)))",1.7022882609440368
+cpu,complex128,log2,1029,"abs_error/(eps*max(1,abs(ref)))",1.122630622212736
+gpu:0 opencl,complex128,log2,1029,"abs_error/(eps*max(1,abs(ref)))",1.232407835814388
+gpu:1 opencl,complex128,log2,1029,"abs_error/(eps*max(1,abs(ref)))",1.232407835814388
+gpu:2 cuda,complex128,log2,1029,"abs_error/(eps*max(1,abs(ref)))",1.232407835814388
+gpu:3 hip,complex128,log2,1029,"abs_error/(eps*max(1,abs(ref)))",1.232407835814388
+cpu,complex128,log10,1029,"abs_error/(eps*max(1,abs(ref)))",0.9892994689616759
+gpu:0 opencl,complex128,log10,1029,"abs_error/(eps*max(1,abs(ref)))",1.8020762021103347
+gpu:1 opencl,complex128,log10,1029,"abs_error/(eps*max(1,abs(ref)))",1.8158603238058544
+gpu:2 cuda,complex128,log10,1029,"abs_error/(eps*max(1,abs(ref)))",1.8020762021103347
+gpu:3 hip,complex128,log10,1029,"abs_error/(eps*max(1,abs(ref)))",1.8158603238058544
+cpu,complex128,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.0
+gpu:0 opencl,complex128,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.0307764064044151
+gpu:1 opencl,complex128,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.0307764064044151
+gpu:2 cuda,complex128,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.0307764064044151
+gpu:3 hip,complex128,log1p,1029,"abs_error/(eps*max(1,abs(ref)))",1.0307764064044151
+cpu,complex128,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.9547343600707907
+gpu:0 opencl,complex128,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.3978006780523569
+gpu:1 opencl,complex128,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.3978006780523569
+gpu:2 cuda,complex128,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.3978006780523569
+gpu:3 hip,complex128,expm1,1029,"abs_error/(eps*max(1,abs(ref)))",1.3978006780523569
+cpu,complex128,pow,1029,"abs_error/(eps*max(1,abs(ref)))",2.4452739889007318
+gpu:0 opencl,complex128,pow,1029,"abs_error/(eps*max(1,abs(ref)))",2.625
+gpu:1 opencl,complex128,pow,1029,"abs_error/(eps*max(1,abs(ref)))",2.2227768839823607
+gpu:2 cuda,complex128,pow,1029,"abs_error/(eps*max(1,abs(ref)))",2.625
+gpu:3 hip,complex128,pow,1029,"abs_error/(eps*max(1,abs(ref)))",2.2227768839823607

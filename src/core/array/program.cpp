@@ -9,9 +9,18 @@ Program::Program(std::size_t count, std::vector<Instruction> code)
     if (!count || count > 64 || code_.empty() || code_.size() > 256)
         throw ShapeError("expression requires 1..64 inputs and 1..256 operations");
     for (auto op : code_) {
-        if (op.op < Operation::add || op.op > Operation::atan2 || op.left >= count || op.right >= count)
+        if (op.op < Operation::add || op.op >= Operation::count || op.left >= count ||
+            op.right >= count || op.third >= count)
             throw ShapeError("invalid expression instruction");
         ++count;
+    }
+}
+
+void Program::validate_domain(bool complex) const {
+    for (auto ins : code_) {
+        const auto& spec = info(ins.op);
+        if (spec.domain == (complex ? Domain::real : Domain::complex))
+            throw std::invalid_argument("unsupported operation for computation type");
     }
 }
 

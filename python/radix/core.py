@@ -1,6 +1,7 @@
 """Storage and floating-point properties of the native Radix kernels."""
 
 import math
+import builtins
 import operator
 import sys
 from contextlib import contextmanager
@@ -32,6 +33,9 @@ def kernel_for(name: str, dtype: DTypeLike, size: SupportsIndex, *, broadcast: b
     count = operator.index(size)
     if count < 0:
         raise ValueError("negative array length")
+    from . import arithmetic, elementary
+    if name in arithmetic._extra or name in elementary._extra or name == "scalbn":
+        return "scalar"
     return _native.kernel_for(name, dt.itemsize * 8, count, broadcast)
 
 
@@ -93,6 +97,11 @@ def zeros(shape: SupportsIndex | tuple[SupportsIndex, ...],
 
 
 def _storage(count, dt, allocate):
+    if dt == np.dtype("?") or dt == np.dtype("i4"):
+        # Reuse aligned storage; a boolean view needs only the leading bytes.
+        words = (count * dt.itemsize + 3) // 4
+        memory = _native.zeros_f32(words) if allocate is _native.zeros else _native.empty_f32(words)
+        return memory.view(dt)[:count]
     # Native NumPy complex storage consists of interleaved real components.
     # Reinterpret a single aligned allocation, avoiding complex constructors
     # for empty and using the real kernel's bulk zero initialization for zeros.
@@ -109,7 +118,7 @@ def _storage(count, dt, allocate):
 
 def _allocate(shape, dtype, allocate):
     dims = tuple(map(operator.index, shape)) if isinstance(shape, tuple) else (operator.index(shape),)
-    if any(d < 0 for d in dims):
+    if builtins.any(d < 0 for d in dims):
         raise ShapeError("negative dimensions are not allowed")
     dt = np.dtype(dtype)
     count = math.prod(dims)
@@ -140,7 +149,10 @@ def empty(shape: SupportsIndex | tuple[SupportsIndex, ...], dtype: DTypeLike = n
 
 def full(shape: SupportsIndex | tuple[SupportsIndex, ...], value, dtype: DTypeLike | None = None) -> np.ndarray:
     """Aligned array filled with a scalar, promoted to a supported storage type."""
-    a = empty(shape, result_type(np.asarray(value).dtype) if dtype is None else dtype)
+    if dtype is None:
+        inferred = np.asarray(value).dtype
+        dtype = inferred if inferred.kind == "b" else result_type(inferred)
+    a = empty(shape, dtype)
     a.fill(value)
     return a
 
@@ -216,10 +228,9 @@ def execution(*, threads: int | None = None, grain: int | None = None, simd: str
     """Scope elementwise SIMD width and worker policy for multidimensional traversal.
 
     threads=0 uses the process limit. The thread cap also applies to linear
-    algebra. A contiguous single block stays serial.
-    Scalar math and linear algebra keep their own ISA policy. Device selection
-    applies to tensor expressions, sums, matrix products, the four basic
-    arithmetic operators, multiply_add and elementary functions.
+    algebra. A contiguous single block stays serial. Device selection covers
+    graph operations, reductions, matrix products and elementary functions.
+    GPU inputs and outputs must reside on the selected device.
     """
     previous = _native.context()
     count = previous[0] if threads is None else operator.index(threads)
@@ -257,7 +268,20 @@ def can_cast(src, dst):
 
 def astype(x, dtype, *, casting="safe", copy=True):
     """Convert numeric arrays. Narrowing requires explicit authorization."""
-    a, dst = np.asarray(x), np.dtype(dtype)
+    from ._expression import Operators
+    from . import gpu
+    dst = np.dtype(dtype)
+    if isinstance(x, Operators):
+        if casting not in ("safe", "same_kind", "unsafe"):
+            raise ValueError("invalid casting rule")
+        if not can_cast(x.dtype, dst) and (casting == "safe" or not np.can_cast(x.dtype, dst, casting=casting)):
+            raise TypeError(f"lossy conversion from {x.dtype} to {dst}")
+        if not copy and x.dtype == dst:
+            return x
+        if isinstance(x, gpu.Array):
+            return x.copy() if x.dtype == dst else gpu._coerce(x, x.device, dst)
+        return Expression("cast", x, dtype=dst)
+    a = np.asarray(x)
     safe = can_cast(a.dtype, dst)
     if casting not in ("safe", "same_kind", "unsafe"):
         raise ValueError("invalid casting rule")
@@ -288,6 +312,12 @@ def schedule(elements, *, tasks=None, bytes_per_element=16, work="streaming"):
 def _device(name):
     if name is None:
         return _native.context()[3]
+    if not isinstance(name, str):
+        from .gpu import Device
+        index = name.index if isinstance(name, Device) else operator.index(name)
+        if index < 0 or index >= len(_native.devices()):
+            raise ValueError("unknown or unavailable device")
+        return index
     if name == "cpu":
         return -1
     if isinstance(name, str):
@@ -301,6 +331,15 @@ def _device(name):
 
 
 def _validate_out(out, shape, dtype):
+    from . import gpu
+    if isinstance(out, gpu.Array):
+        if out.dtype != dtype:
+            raise TypeError("wrong output dtype")
+        if out.shape != shape:
+            raise ShapeError("incorrect output dimensions")
+        if not out.writeable:
+            raise ValueError("read-only output")
+        return
     if not isinstance(out, np.ndarray) or out.dtype != dtype or not out.flags.aligned:
         raise TypeError("expected a naturally aligned output of the computation type")
     if out.shape != shape:
@@ -318,13 +357,24 @@ def _validate_out(out, shape, dtype):
 def _write(result, out):
     if out is None:
         return result
+    from . import gpu
+    if isinstance(out, gpu.Array):
+        if not isinstance(result, gpu.Array):
+            result = np.asarray(result)
+            _validate_out(out, result.shape, result.dtype)
+            result = gpu.asarray(result, device=out.device, dtype=result.dtype)
+        _validate_out(out, result.shape, result.dtype)
+        return out._assign(result)
+    if isinstance(result, gpu.Array):
+        result = result.numpy()
+    result = np.asarray(result)
     _validate_out(out, result.shape, result.dtype)
     np.copyto(out, result, casting="no")
     return out
 
 
 # Existing core imports remain aliases to the tensor implementation.
-from .tensor import Expression, evaluate, fuse, lazy, sum, mean, prod, min, max, norm
+from .tensor import Expression, evaluate, fuse, lazy, sum, mean, prod, min, max, norm, any, all, where
 
 __all__ += ["Precision", "precision", "can_cast", "astype", "Schedule", "schedule", "Expression",
-            "lazy", "evaluate", "fuse", "sum", "mean", "prod", "min", "max", "norm"]
+            "lazy", "evaluate", "fuse", "sum", "mean", "prod", "min", "max", "norm", "any", "all", "where"]

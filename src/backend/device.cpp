@@ -84,30 +84,53 @@ public:
 
 namespace {
 
-const Drivers& drivers() {
-    static const auto list = [] {
-        Drivers result;
-        [[maybe_unused]] auto probe = [&](auto discover) {
-            // A broken or missing vendor installation must not mask the others.
-            try { discover(result); } catch (const std::runtime_error&) {}
+struct Discovery {
+    Drivers drivers;
+    std::vector<BackendStatus> status;
+};
+
+const Discovery& discovery() {
+    static const auto value=[] {
+        Discovery result;
+        auto probe=[&](const char* name, void (*discover)(Drivers&)) {
+            auto before=result.drivers.size();
+            std::string reason;
+            if (!discover) reason="backend not built";
+            else {
+                try { discover(result.drivers); }
+                catch (const std::runtime_error& e) { reason=e.what(); }
+                if (result.drivers.size()==before && reason.empty())
+                    reason="no usable device or runtime found";
+            }
+            result.status.push_back({name,discover!=nullptr,result.drivers.size()-before,reason});
         };
 #ifdef RADIX_USE_OPENCL
-        probe(discover_opencl);
+        probe("opencl",discover_opencl);
+#else
+        probe("opencl",nullptr);
 #endif
 #ifdef RADIX_USE_CUDA
-        probe(discover_cuda);
+        probe("cuda",discover_cuda);
+#else
+        probe("cuda",nullptr);
 #endif
 #ifdef RADIX_USE_HIP
-        probe(discover_hip);
+        probe("hip",discover_hip);
+#else
+        probe("hip",nullptr);
 #endif
 #ifdef RADIX_USE_METAL
-        probe(discover_metal);
+        probe("metal",discover_metal);
+#else
+        probe("metal",nullptr);
 #endif
-        for (auto& d : result) d->pool = std::make_shared<Pool>(d->desc.bytes);
+        for (auto& d : result.drivers) d->pool = std::make_shared<Pool>(d->desc.bytes);
         return result;
     }();
-    return list;
+    return value;
 }
+
+const Drivers& drivers() { return discovery().drivers; }
 
 Driver& driver(int device) {
     if (device < 0 || static_cast<std::size_t>(device) >= drivers().size())
@@ -116,6 +139,8 @@ Driver& driver(int device) {
 }
 
 std::size_t width(DType type) {
+    if (type==DType::boolean) return 1;
+    if (type==DType::int32) return 4;
     return (wide_type(type) ? 8u : 4u) * (complex_type(type) ? 2u : 1u);
 }
 
@@ -138,6 +163,17 @@ std::vector<Device> devices() {
     return result;
 }
 
+std::vector<BackendStatus> backend_status() { return discovery().status; }
+
+bool supports(int device, tensor::Operation op, DType type) {
+    const auto& d=driver(device).desc;
+    if (op<tensor::Operation::add || op>=tensor::Operation::count ||
+        type<DType::float32 || type>DType::complex128 || (wide_type(type) && !d.fp64)) return false;
+    const auto excluded=complex_type(type) ? tensor::Domain::real : tensor::Domain::complex;
+    return tensor::info(op).domain!=excluded &&
+        (op!=tensor::Operation::divide || type!=DType::float32 || d.accurate_divide);
+}
+
 void synchronize(int device) {
     auto& d = driver(device);
     std::lock_guard lock(d.mutex);
@@ -153,7 +189,8 @@ void set_cache_limit(int device, std::size_t bytes) { driver(device).pool->trim(
 Array::Array(int device, DType type, Shape shape)
     : device_(device), type_(type), shape_(std::move(shape)) {
     auto& d = driver(device);
-    if (type < DType::float32 || type > DType::complex128 || (wide_type(type) && !d.desc.fp64))
+    if ((type < DType::float32 && type!=DType::boolean && type!=DType::int32) ||
+        type > DType::complex128 || (wide_type(type) && !d.desc.fp64))
         throw std::invalid_argument("unsupported device dtype");
     bytes_ = memory::checked_product(element_count(shape_), width(type));
     if (!bytes_) return;
@@ -189,6 +226,7 @@ Array evaluate(const tensor::Program& p, std::span<const Array> inputs) {
     const auto device = inputs.front().device();
     const auto type = inputs.front().dtype();
     auto& d = driver(device);
+    if (d.api_kind==ApiKind::metal && p.inputs()>30) throw ShapeError("Metal input limit exceeded");
     Shape shape;
     std::vector<void*> args;
     for (const auto& a : inputs) {
@@ -196,6 +234,8 @@ Array evaluate(const tensor::Program& p, std::span<const Array> inputs) {
         shape = broadcast_shape(shape, a.shape());
         args.push_back(Access::get(a));
     }
+    if (type<DType::float32) throw std::invalid_argument("invalid expression computation type");
+    p.validate_domain(complex_type(type));
     for (auto op : p.code())
         if (op.op == tensor::Operation::divide && type == DType::float32 && !d.desc.accurate_divide)
             throw std::invalid_argument("device cannot guarantee correctly rounded FP32 division");
@@ -326,7 +366,7 @@ void finish_dot(const Array& left, const Array& right, const Array& parts, std::
 }  // namespace
 
 void dot(const Array& a, const Array& b, std::span<std::byte> dst) {
-    if (a.device()!=b.device() || a.dtype()!=b.dtype())
+    if (a.dtype()<DType::float32 || a.device()!=b.device() || a.dtype()!=b.dtype())
         throw std::invalid_argument("GPU dot requires one device and one dtype");
     if (a.shape().size()!=1 || a.shape()!=b.shape() || dst.size()!=width(a.dtype()))
         throw ShapeError("GPU dot requires equal vectors and a scalar output");
@@ -345,6 +385,7 @@ void dot(const Array& a, const Array& b, std::span<std::byte> dst) {
 }
 
 void sum(const Array& src, const std::optional<Axes>& axes, bool keepdims, std::span<std::byte> dst) {
+    if (src.dtype()<DType::float32) throw std::invalid_argument("sum requires floating inputs");
     const ReductionPlan plan({src.shape(), contiguous_strides(src.shape())}, axes, keepdims);
     if (dst.size() != memory::checked_product(plan.rows(), width(src.dtype())))
         throw ShapeError("incorrect GPU reduction output size");
@@ -391,6 +432,11 @@ Array component(const Array& a, bool phase) {
 Array cast(const Array& a, DType target) {
     if (target == a.dtype()) return a;
     if (!can_cast(a.dtype(), target)) throw std::invalid_argument("lossy GPU conversion");
+    return convert(a,target);
+}
+
+Array convert(const Array& a, DType target) {
+    if (target==a.dtype()) return a;
     Array result(a.device(),target,a.shape());
     if (!a.bytes()) return result;
     auto& d = driver(a.device());
@@ -402,8 +448,54 @@ Array cast(const Array& a, DType target) {
     return result;
 }
 
+void copy_into(const Array& src, const Layout& from, std::size_t start,
+               Array& dst, const Layout& to, std::size_t origin) {
+    if (src.device()!=dst.device() || src.dtype()!=dst.dtype() || from.shape!=to.shape)
+        throw ShapeError("copy requires matching devices, formats and shapes");
+    auto validate=[](const Array& a, const Layout& view, std::size_t offset) {
+        auto [lo,hi]=offset_range(view.shape,view.strides);
+        auto n=element_count(a.shape());
+        if (offset>n || (hi>=0 && (static_cast<std::size_t>(-lo)>offset ||
+            static_cast<std::size_t>(hi)>=n-offset))) throw ShapeError("device view exceeds storage");
+    };
+    validate(src,from,start);
+    validate(dst,to,origin);
+    const auto n=element_count(from.shape);
+    if (!n) return;
+    if (!non_overlapping(to.shape,to.strides) || Access::get(src)==Access::get(dst))
+        throw ShapeError("overlapping device output");
+    auto& d=driver(src.device());
+    void* args[]{Access::get(src),Access::get(dst)};
+    submit(d,source::copy(d.api_kind,src.dtype(),from,start,to,origin),args,n);
+}
+
+Array reduce(const Array& a, Reduction op, const std::optional<Axes>& axes, bool keep) {
+    if (a.dtype()<DType::float32 || op<Reduction::sum || op>Reduction::norm)
+        throw std::invalid_argument("invalid reduction type or operation");
+    const ReductionPlan plan({a.shape(),contiguous_strides(a.shape())},axes,keep);
+    if (op==Reduction::minimum || op==Reduction::maximum) {
+        if (complex_type(a.dtype())) throw std::invalid_argument("unordered complex reduction");
+        if (!plan.length() && plan.rows()) throw ShapeError("empty extrema reduction");
+    }
+    auto type=op==Reduction::norm ? (wide_type(a.dtype())?DType::float64:DType::float32) : a.dtype();
+    Array dst(a.device(),type,plan.shape());
+    if (!dst.bytes()) return dst;
+    if (op==Reduction::sum) {
+        std::vector<std::byte> data(dst.bytes());
+        sum(a,axes,keep,data);
+        dst.upload(data);
+        return dst;
+    }
+    auto& d=driver(a.device());
+    // Empty groups use a kernel with no source reads. Some drivers require
+    // a valid buffer for every argument even when the group length is zero.
+    void* args[]{Access::get(a.bytes()?a:dst),Access::get(dst)};
+    submit(d,source::reduce(d.api_kind,a.dtype(),plan,op,d.desc.fp64),args,plan.rows());
+    return dst;
+}
+
 Array matmul(const Array& a, const Array& b) {
-    if (a.device() != b.device() || a.dtype() != b.dtype())
+    if (a.dtype()<DType::float32 || a.device() != b.device() || a.dtype() != b.dtype())
         throw std::invalid_argument("GPU matmul requires one device and one dtype");
     if (a.shape().size()!=2 || b.shape().size()!=2 || a.shape()[1]!=b.shape()[0])
         throw ShapeError("matmul requires (m,k) and (k,n)");

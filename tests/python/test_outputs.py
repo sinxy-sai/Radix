@@ -16,7 +16,7 @@ def test_reuse_and_exact_alias(dtype):
         b = np.full_like(a, 0.5)
         out = np.empty_like(a)
         for module, names in ((ar, "abs trunc floor ceil round add subtract multiply divide fmod"),
-                              (el, " ".join(el.__all__))):
+                              (el, " ".join(el._REAL_KERNELS))):
             for name in names.split():
                 fn = getattr(module, name)
                 extra = (b,) if name in ("add", "subtract", "multiply", "divide", "fmod", "pow", "atan2") else ()

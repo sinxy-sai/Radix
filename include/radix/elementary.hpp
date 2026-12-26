@@ -1,5 +1,7 @@
 #pragma once
 
+#include <radix/elementary/extended.hpp>
+
 #include <radix/core/buffer.hpp>
 #include <radix/elementary/dispatch.hpp>
 #if defined(__x86_64__) || defined(_M_X64)
@@ -133,5 +135,9 @@ template<Real T> [[nodiscard]] inline T atan2(T y, T x) noexcept {
 }
 template<Real T> [[nodiscard]] Buffer<T> atan2(VectorView<T> y, VectorView<T> x);
 template<Real T> void atan2_into(VectorView<T> y, VectorView<T> x, std::span<T> out);
+
+template<Real T> std::pair<T,T> sincos(T x) {
+    return {elementary::sin<T>(x),elementary::cos<T>(x)};
+}
 
 }  // namespace radix::elementary

@@ -23,7 +23,10 @@ void bind_arithmetic(py::module_ m) {
     RADIX_BIND_KERNEL(binary, arithmetic, multiply, true);
     RADIX_BIND_KERNEL(binary, arithmetic, divide, true);
     RADIX_BIND_KERNEL(binary, arithmetic, fmod, false);
-    binding::fast_entry<arithmetic::multiply_add<float>, arithmetic::multiply_add<double>,
+    using Single = Buffer<float>(*)(VectorView<float>,VectorView<float>,VectorView<float>);
+    using Double = Buffer<double>(*)(VectorView<double>,VectorView<double>,VectorView<double>);
+    binding::fast_entry<static_cast<Single>(arithmetic::multiply_add<float>),
+                        static_cast<Double>(arithmetic::multiply_add<double>),
                         arithmetic::multiply_add_into<float>, arithmetic::multiply_add_into<double>,
                         multiply_add_scalar<float>, multiply_add_scalar<double>, true>(
         m, "multiply_add", std::make_index_sequence<3>{});

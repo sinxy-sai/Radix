@@ -31,11 +31,13 @@ graph LR
 | `radix::tensor` | [tensor.hpp](../include/radix/tensor.hpp) · [src/tensor](../src/tensor) | 表达式执行、按轴归约、复数内积及矩阵乘法 |
 | `radix::radix` | [radix.hpp](../include/radix/radix.hpp) | 聚合公共接口及链接依赖 |
 
-五个上层模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[逐元素遍历后端](../src/backend/elementwise.hpp)。公开函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
+五个上层模块都公开链接 Core。初等函数还私有链接基础算术模块，以便在极少数难以舍入的输入上调用 BigInt。基础算术与初等函数共享内部的[逐元素遍历后端](../src/backend/elementwise.hpp)。原有 27 个实数运算的函数模板在库内显式实例化为 `float` 和 `double`。逐元素运算的标量签名返回相同的实数类型，数组签名接受 `VectorView<T>` 并返回 `Buffer<T>`。二元视图可以等长，也可以有一侧长度为 1，此时另一侧决定结果长度，包括空数组。长度不兼容时抛出 `ShapeError`。
 
 Core 提供[表达式模板](../include/radix/core/expression.hpp)、[指令与寄存器校验](../src/core/array/program.cpp)和[按轴遍历计划](../src/core/array/reduction.cpp)。独立链接 Core 可用内联表达式和 `fold_into`。链接 Tensor 后，[C++ 的 `tensor::execute`](../include/radix/tensor/execute.hpp) 与 [Python 表达式](../python/radix/_expression.py) 都把运算转换为 `tensor::Program`。两者在类型提升前先完成较低精度子树的舍入。CPU 按缓存分块执行，GPU 从同一份指令生成设备代码。Python 的公开运算放在 [tensor.py](../python/radix/tensor.py)，Core 负责类型、布局、内存和执行配置。
 
 [设备层](../src/backend/device.cpp)负责输入校验、广播、存储、编译请求与补偿结果的舍入。[驱动接口](../src/backend/driver.hpp)隔离 OpenCL、CUDA、HIP、Metal 的上下文、缓冲区和命令提交。CPU 保留原生数组、视图和 SIMD 分派。显式设备选择、传输边界及各后端的覆盖范围见[执行后端](backends.md)。
+
+dev19 的[运算定义](../include/radix/core/program.hpp)为每个操作记录名称、参数个数、数域和结果类型规则。C++ 的 [`tensor::apply`](../include/radix/tensor/apply.hpp) 和 [Python 表达式](../python/radix/_expression.py)根据值参数提升计算类型，在同类型子图之间单独处理转换、布尔掩码、实数分量和整数指数。原有向量内核继续走模块分派，新操作由 [CPU 程序执行器](../src/tensor/program.cpp)或[设备代码生成器](../src/backend/source.cpp)实现。多输出函数由关联的输出节点表示，写回前先完成各结果求值。
 
 [线性代数](linalg.md)、Tensor 与设备层共用[补偿累加器](../src/numeric/accumulator.hpp)及[误差自由变换](../src/numeric/compensated.hpp)。线性代数将 CPU 矩阵乘法的容量、分块与并行预算集中在[打包和调度计划](../src/linalg/kernels/plan.hpp)中，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
 

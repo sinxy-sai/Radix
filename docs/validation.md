@@ -31,7 +31,7 @@ python -m accuracy.installed --build build/native
 
 ```sh
 ctest --test-dir build/native -C Release --output-on-failure
-python -m pytest -q tests/python accuracy/test_check.py
+python -m pytest -q tests/python accuracy/test_check.py accuracy/test_extended.py
 python accuracy/check.py --seed 2026 --samples 4096 --json build/reports/accuracy.json
 python accuracy/check.py --stress --seed 728 --samples 32000 --json build/reports/stress.json
 ```
@@ -195,6 +195,18 @@ python -m benchmarks.regression build/reports/paired --out build/reports/paired-
 ```
 
 `vs_before` 是候选版本除以基线的逐轮耗时比中位数，`vs_std` 使用同轮的标准库时间作分母。数值小于 1 表示候选更快。`vs_min` 使用每轮最快一批，`std_control` 反映相同标准库循环的波动。汇总对各函数等权使用几何平均。耗时受机器状态影响，先复测异常项并检查对照，再判断是否回退。
+
+## dev19 运算和设备验证
+
+[接口回归](../tests/python/test_dev19.py)覆盖乘后加、延迟复数运算、极大值、布尔掩码、类型转换、非连续输出、驻留数组与归约。设备参数按当前可用的驱动入口展开。`gpu.backend_status()` 可以区分未构建和没有发现可用设备的后端。
+
+```sh
+python -m pytest -q tests/python/test_dev19.py accuracy/test_extended.py
+python -m accuracy.extended --samples 1024 --csv build/dev19/extended.csv
+python -m accuracy.tensor --csv build/dev19/tensor.csv
+```
+
+[新增函数检查](../accuracy/test_extended.py)使用独立的实数 MPFR 和复数 MPC 参考。逐设备脚本按函数输出误差，复数按整体差值归一化。实测范围和指标定义见 [dev19 验证记录](dev19.md#本机验证)。
 
 ## dev18 设备与分派验证
 

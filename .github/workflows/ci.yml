@@ -41,7 +41,7 @@ jobs:
         run: python -m accuracy.installed --build build/ci
       - name: Accuracy harness tests
         if: ${{ !inputs.full }}
-        run: python -m pytest -q accuracy/test_check.py
+        run: python -m pytest -q accuracy/test_check.py accuracy/test_extended.py
       - name: Linear algebra MPFR checks
         if: ${{ !inputs.full }}
         run: python -m accuracy.linalg --backend --samples 32
@@ -132,4 +132,4 @@ jobs:
           build/apple/tests/cpp/test_devices
           python -m pip install ".[test]"
           python -c "from radix import gpu; print(gpu.devices())"
-          python -m pytest -q -rs tests/python/test_devices.py tests/python/test_gpu.py
+          python -m pytest -q -rs tests/python/test_devices.py tests/python/test_gpu.py tests/python/test_dev19.py
