@@ -117,18 +117,11 @@ class Expression(Operators):
         if op in REDUCTIONS + PRODUCTS:
             if len(args) != (2 if op in PRODUCTS else 1):
                 raise ValueError("incorrect number of operands")
-            if op in ("all", "any"):
-                if types[0].kind != "b":
-                    raise TypeError("expected boolean mask")
-                self.compute = types[0]
-            else:
-                self.compute = core._result_type((np.dtype("c8"), *types) if complex_domain else types)
-                if op in ("min", "max", "matvec") and self.compute.kind == "c":
-                    raise TypeError("expected real inputs")
+            self.compute, self.dtype = _native.collective_type(op, types, complex_domain)
             self.operands = (self.compute,) * len(types)
-            self.shape, self.dtype = _native.collective_shape(
+            self.shape = _native.collective_shape(
                 op, self.args[0].shape, self.args[1].shape if len(args) == 2 else (),
-                self.axes, self.keepdims, self.compute)
+                self.axes, self.keepdims)
             return
         self.shape = core._broadcast_shape(tuple(a.shape for a in self.args))
         if op in (None, "cast"):

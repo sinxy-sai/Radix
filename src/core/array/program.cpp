@@ -16,15 +16,18 @@ TypedProgram::TypedProgram(std::vector<DType> inputs) : inputs_(inputs.size()), 
         throw ShapeError("invalid typed program inputs");
 }
 
-DType collective_result(Operation op, DType t) {
-    if (!collective(op)) throw ShapeError("invalid array operation");
-    if (op==Operation::all || op==Operation::any) {
-        if (t!=DType::boolean) throw ShapeError("boolean mask required");
-        return t;
-    }
-    if (t<DType::float32 || t>DType::complex128) throw ShapeError("floating computation required");
+std::string_view collective_issue(Operation op, DType t) {
+    if (!collective(op)) return "unknown operation";
+    if (op==Operation::all || op==Operation::any)
+        return t==DType::boolean ? "" : "boolean mask required";
+    if (t<DType::float32 || t>DType::complex128) return "floating computation required";
     if (t>=DType::complex64 && (op==Operation::reduce_min || op==Operation::reduce_max || op==Operation::matvec))
-        throw ShapeError("expected real operands");
+        return "real inputs required";
+    return {};
+}
+
+DType collective_result(Operation op, DType t) {
+    if (auto issue=collective_issue(op,t); !issue.empty()) throw ShapeError(issue.data());
     if (op==Operation::norm && t>=DType::complex64)
         return t==DType::complex64 ? DType::float32 : DType::float64;
     return t;

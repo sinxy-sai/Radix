@@ -128,8 +128,9 @@ def test_complex(dtype):
     np.testing.assert_allclose(cx.vdot(x,x), np.vdot(x,x))
     np.testing.assert_allclose(cx.matmul(x,x.T), x@x.T)
     np.testing.assert_array_equal((core.lazy(x)*np.conj(core.lazy(y))).eval(), x*y.conj())
-    with pytest.raises(ValueError):
-        core.max(x)
+    for v in (x, core.lazy(x)):
+        with pytest.raises(TypeError, match="real inputs required"):
+            core.max(v)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

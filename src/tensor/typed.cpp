@@ -118,25 +118,33 @@ HostArray packed(const HostView& v);
 std::vector<HostArray> on_device(const Executable& exe, std::span<const HostView> inputs) {
     const auto device=exe.device();
     const auto& p=exe.program();
-    std::vector<gpu::View> src, dst;
-    for (const auto& input : inputs) {
-        gpu::Array a(device,input.type,input.layout.shape);
-        if (is_contiguous(input.layout.shape,input.layout.strides)) a.upload({input.data,a.bytes()});
+    std::vector<gpu::View> src;
+    std::vector<std::optional<gpu::View>> bindings;
+    for (auto input : inputs) {
+        const auto shape=compact_shape(input.layout);
+        gpu::Array a(device,input.type,shape);
+        auto logical=stored_as(input.layout.shape,shape);
+        input.layout.shape=shape;
+        if (is_contiguous(shape,input.layout.strides)) a.upload({input.data,a.bytes()});
         else {
             auto data=packed(input);
             std::visit([&](auto& x){ a.upload(std::as_bytes(x.span())); },data);
         }
-        src.emplace_back(std::move(a));
+        src.emplace_back(std::move(a),std::move(logical),0,false);
+        bindings.emplace_back(src.back());
     }
+    const auto n=p.outputs().size();
+    gpu::BoundPlan plan(std::make_shared<Executable>(exe),std::move(bindings),
+                        std::vector<std::optional<gpu::View>>(n),{},std::vector<bool>(n,true));
     std::vector<HostArray> results;
+    results.reserve(n);
+    std::vector<std::span<std::byte>> buffers;
     for (auto reg : p.outputs()) {
-        const auto& shape=exe.schedule().shapes[reg];
-        dst.emplace_back(gpu::Array(device,p.types()[reg],shape));
-        results.push_back(allocate(p.types()[reg],shape));
+        results.push_back(allocate(p.types()[reg],exe.schedule().shapes[reg]));
+        std::visit([&](auto& a){ buffers.push_back(std::as_writable_bytes(a.span())); },results.back());
     }
-    gpu::evaluate_into(exe,src,dst);
-    for (std::size_t i=0; i<results.size(); ++i)
-        std::visit([&](auto& a) { dst[i].storage().download(std::as_writable_bytes(a.span())); },results[i]);
+    auto dst=plan.run_mixed(src,buffers);
+    for (std::size_t i=0; i<n; ++i) if (dst[i]) dst[i]->storage().download(buffers[i]);
     return results;
 }
 
@@ -253,9 +261,13 @@ HostArray collect(const TypedInstruction& step, const HostView& x, const HostVie
                     axes->push_back(std::ptrdiff_t(dims.size()));
                 }
                 dims.push_back(2);
-                auto data=packed(x);
-                const auto& a=std::get<Array<T>>(data);
-                ArrayView<const R> parts({reinterpret_cast<const R*>(a.data()),2*a.size()},dims);
+                auto steps=x.layout.strides;
+                for (auto& stride:steps) stride=stride_product(stride,2);
+                steps.push_back(1);
+                const auto [lo,hi]=offset_range(dims,steps);
+                const auto* base=reinterpret_cast<const R*>(x.data);
+                ArrayView<const R> parts({lo ? base+lo : base,static_cast<std::size_t>(hi-lo+1)},
+                                         dims,steps,static_cast<std::size_t>(-lo));
                 ReductionPlan plan(parts.layout(),axes,step.keepdims);
                 Array<R> result(shape);
                 reduce_into<R>(ArrayView<R>(result.span(),plan.shape()),parts,reduction,plan);
@@ -264,30 +276,20 @@ HostArray collect(const TypedInstruction& step, const HostView& x, const HostVie
         }
         return radix::reduce(view_of<T>(x),reduction,step.axes,step.keepdims);
     }
-    Array<T> result(shape);
-    if constexpr (!Real<T>) {
-        if (op==Operation::matmul) {
-            tensor::matmul<typename T::value_type>(view_of<T>(x),view_of<T>(y),result.view());
-            return result;
-        }
-    }
-    auto left=packed(x), right=packed(y);
-    const auto& a=std::get<Array<T>>(left);
-    const auto& b=std::get<Array<T>>(right);
+    auto a=view_of<T>(x), b=view_of<T>(y);
     if constexpr (Real<T>) {
-        if (op<=Operation::vdot) result.data()[0]=linalg::dot<T>(a.span(),b.span());
-        else {
-            MatrixView<T> m(a.span(),a.shape()[0],a.shape()[1]);
-            if (op==Operation::matvec) {
-                auto z=linalg::matvec<T>(m,b.span());
-                std::copy_n(z.data(),result.size(),result.data());
-            } else {
-                auto z=linalg::matmul<T>(m,{b.span(),b.shape()[0],b.shape()[1]});
-                std::copy_n(z.data(),result.size(),result.data());
-            }
-        }
-    } else result.data()[0]=tensor::dot<typename T::value_type>(a.span(),b.span(),op==Operation::vdot);
-    return result;
+        if (op==Operation::matvec) return linalg::matvec<T>(a,b);
+        if (op==Operation::matmul) return linalg::matmul<T>(a,b);
+        Array<T> result(shape);
+        result.data()[0]=linalg::dot<T>(a,b);
+        return result;
+    } else {
+        Array<T> result(shape);
+        using R=typename T::value_type;
+        if (op==Operation::matmul) tensor::matmul<R>(a,b,result.view());
+        else result.data()[0]=tensor::dot<R>(a,b,op==Operation::vdot);
+        return result;
+    }
 }
 
 HostArray host_collective(const TypedInstruction& step, const HostView& x, const HostView& y, const Shape& shape) {
@@ -324,15 +326,20 @@ std::vector<HostArray> execute(const Executable& exe, std::span<const HostView> 
     if (exe.device()>=0) return on_device(exe,inputs);
     ctx.device=-1;
     execution::ScopedContext scope(ctx);
+    std::vector<Layout> layouts;
+    for (const auto& input:inputs) layouts.push_back(input.layout);
+    const auto storage=bind_storage(s,layouts);
     Registers owned(p.types().size());
     auto get = [&](std::size_t id) {
         if (id<inputs.size()) return inputs[id];
-        return std::visit([](auto& a){ return HostView(a.view()); },*owned[id]);
+        auto view=std::visit([](auto& a){ return HostView(a.view()); },*owned[id]);
+        view.layout=storage.layouts[id];
+        return view;
     };
     for (const auto& b:s.blocks) {
-        const auto& shape=s.shapes[b.outputs.front()];
+        const auto& shape=storage.storage[b.outputs.front()];
         if (collective(b.kind)) {
-            const auto& step=p.code()[b.begin];
+            const auto& step=p.code()[s.order[b.begin]];
             const auto& ins=step.instruction;
             owned[b.outputs.front()]=host_collective(step,get(ins.left),get(arity(ins.op)==2 ? ins.right : ins.left),shape);
         } else {

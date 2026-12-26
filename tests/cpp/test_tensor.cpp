@@ -53,6 +53,36 @@ int main() {
     check(whole.span()[0] == 8, "global sum");
     using tensor::Operation;
     {
+        Array<double> values({2,3});
+        std::iota(values.span().begin(),values.span().end(),1.);
+        const auto x=values.view().slice(1,2,3,-1);
+        const auto y=values.view().slice(0,0,1).broadcast_to({2,3});
+        check(linalg::dot<double>(x,y)==38., "logical dot on reversed and repeated rows");
+        auto column=y.slice(0,0,1).reshape({3});
+        check(linalg::matvec<double>(x,column).data()[0]==10., "signed matrix view");
+        auto gram=linalg::matmul<double>(x,x.transpose());
+        check(gram.data()[0]==14. && gram.data()[1]==32., "native transpose product");
+    }
+    {
+        tensor::TypedProgram g({DType::float32,DType::float64});
+        for (auto op:{Operation::add,Operation::multiply}) {
+            g.output(g.append({op,0,0},DType::float32));
+            g.output(g.append({op,1,1},DType::float64));
+        }
+        const tensor::Executable exe(g,{{8},{8}},{});
+        check(exe.schedule().order==std::vector<std::size_t>{0,2,1,3} &&
+              exe.schedule().blocks.size()==2,"stable ready groups");
+        check(exe.program().outputs()==g.outputs(),"register identity is independent of schedule");
+        tensor::TypedProgram widen({DType::float32,DType::float64});
+        auto promoted=widen.append({Operation::cast,0,0},DType::float64);
+        widen.output(widen.append({Operation::add,promoted,1},DType::float64));
+        const tensor::Executable plan(widen,{{8,4},{4}},{});
+        const std::array layouts{Layout{{8,4},{0,-1}},Layout{{4},{1}}};
+        auto storage=tensor::bind_storage(plan.schedule(),layouts);
+        check(storage.storage[promoted]==Shape{1,4} && storage.layouts[promoted].strides==Strides{0,1},
+              "logical broadcast survives physical conversion");
+    }
+    {
         tensor::TypedProgram graph({DType::float32});
         const auto twice=graph.append({Operation::add,0,0},DType::float32);
         const auto square=graph.append({Operation::matmul,twice,twice},DType::float32);

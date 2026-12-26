@@ -144,7 +144,7 @@ jobs:
               raise SystemExit("Apple CI requires a Metal device to validate generated kernels")
           PY
       - name: Compile Metal kernels and check device semantics
-        run: python -m pytest -q -rs tests/python/test_devices.py tests/python/test_gpu.py tests/python/test_dev19.py tests/python/test_dev20.py tests/python/test_dev21.py tests/python/test_dev22.py
+        run: python -m pytest -q -rs tests/python/test_devices.py tests/python/test_gpu.py tests/python/test_dev19.py tests/python/test_dev20.py tests/python/test_dev21.py tests/python/test_dev22.py tests/python/test_dev23.py
       - name: Check Metal elementary functions against MPFR and MPC
         if: ${{ !cancelled() && steps.apple_setup.outcome == 'success' }}
         run: python -m pytest -v -s accuracy/test_extended.py

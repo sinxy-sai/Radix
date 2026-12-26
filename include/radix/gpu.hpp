@@ -109,7 +109,12 @@ struct BoundBlock {
 };
 struct Binding {
     std::vector<std::size_t> staged, final;
+    std::vector<std::size_t> host_index, last_use;
+    std::size_t peak_intermediates{};
     std::vector<BoundBlock> blocks;
+    tensor::StoragePlan storage;
+    std::vector<bool> host; // finalized directly in a host result buffer
+    std::size_t upload_bytes{}, download_bytes{}, writeback_bytes{};
     std::size_t temporary_bytes{}, read_bytes{};
 };
 [[nodiscard]] tensor::Executable compile(int device, const tensor::TypedProgram&, std::vector<Shape> inputs);
@@ -122,11 +127,21 @@ struct Binding {
 class BoundPlan {
 public:
     BoundPlan(std::shared_ptr<const tensor::Executable>, std::vector<std::optional<View>> inputs,
-              std::vector<std::optional<View>> outputs);
+              std::vector<std::optional<View>> outputs, std::vector<Shape> upload_shapes={},
+              std::vector<bool> to_host={});
     [[nodiscard]] const Binding& description() const noexcept { return binding_; }
+    [[nodiscard]] const Shape& output_shape(std::size_t i) const {
+        return exe_->schedule().shapes.at(exe_->program().outputs().at(i));
+    }
+    [[nodiscard]] DType output_type(std::size_t i) const {
+        return exe_->program().types().at(exe_->program().outputs().at(i));
+    }
     // Each returned view describes the logical result, including the
     // origin and strides of a user-supplied destination.
     [[nodiscard]] std::vector<View> run(std::span<const View> inputs) const;
+    // Host slots receive exactly the finalized bytes and have no device output.
+    [[nodiscard]] std::vector<std::optional<View>> run_mixed(std::span<const View> inputs,
+        std::span<const std::span<std::byte>> host) const;
 private:
     std::shared_ptr<const tensor::Executable> exe_;
     std::vector<std::optional<View>> inputs_, outputs_;

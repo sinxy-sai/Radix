@@ -41,6 +41,17 @@ public:
     [[nodiscard]] std::size_t size() const { return element_count(shape()); }
     [[nodiscard]] bool contiguous() const { return is_contiguous(shape(), strides()); }
 
+    // Read in logical row-major order without reshaping noncontiguous storage.
+    T& flat(std::size_t index) const {
+        if (index>=size()) throw ShapeError("index outside view");
+        std::ptrdiff_t offset=0;
+        for (auto j=rank(); j-- && index;) {
+            offset+=static_cast<std::ptrdiff_t>(index%shape()[j])*strides()[j];
+            index/=shape()[j];
+        }
+        return data_[offset];
+    }
+
     T& at(std::span<const std::size_t> indices) const {
         if (indices.size() != rank()) throw ShapeError("incorrect number of indices");
         std::ptrdiff_t offset = 0;
