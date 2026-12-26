@@ -3,6 +3,13 @@
 
 void bind_numbers(py::module_ m);
 
+template<radix::Real T>
+static T multiply_add_scalar(T x, T y, T z) {
+    T result;
+    radix::arithmetic::multiply_add_into<T>({&x, 1}, {&y, 1}, {&z, 1}, {&result, 1});
+    return result;
+}
+
 void bind_arithmetic(py::module_ m) {
     bind_numbers(m);
     using namespace radix;
@@ -16,20 +23,11 @@ void bind_arithmetic(py::module_ m) {
     RADIX_BIND_KERNEL(binary, arithmetic, multiply, true);
     RADIX_BIND_KERNEL(binary, arithmetic, divide, true);
     RADIX_BIND_KERNEL(binary, arithmetic, fmod, false);
+    binding::fast_entry<arithmetic::multiply_add<float>, arithmetic::multiply_add<double>,
+                        arithmetic::multiply_add_into<float>, arithmetic::multiply_add_into<double>,
+                        multiply_add_scalar<float>, multiply_add_scalar<double>, true>(
+        m, "multiply_add", std::make_index_sequence<3>{});
     m.def("multiply_add_into", [](py::handle x, py::handle y, py::handle z, py::handle out, py::handle normalize) {
-        if (out.is_none()) {
-            auto scalar = [&]<class T>() -> py::object {
-                if (!binding::numpy_scalar<T>(x.ptr()) || !binding::numpy_scalar<T>(y.ptr())
-                    || !binding::numpy_scalar<T>(z.ptr())) return {};
-                const T a = static_cast<T>(binding::as_double(x)), b = static_cast<T>(binding::as_double(y));
-                const T c = static_cast<T>(binding::as_double(z));
-                T result;
-                arithmetic::multiply_add_into<T>({&a, 1}, {&b, 1}, {&c, 1}, {&result, 1});
-                return py::float_(static_cast<double>(result));
-            };
-            if (auto value = scalar.template operator()<double>()) return value;
-            if (auto value = scalar.template operator()<float>()) return value;
-        }
         auto apply = [&]<class T>(py::handle a, py::handle b, py::handle c) -> py::object {
             const auto fn = arithmetic::multiply_add_into<T>;
             if (out.is_none() && binding::ready<T>(a) && binding::ready<T>(b) && binding::ready<T>(c)) {

@@ -151,3 +151,90 @@ def test_promotion_and_scope(d):
                 el.exp(x.astype("f8"))
     lazy = el.sin(tensor.lazy(x))
     assert isinstance(lazy,tensor.Expression)
+
+
+@on_device
+def test_pool_last_owner_and_limit(d):
+    from concurrent.futures import ThreadPoolExecutor
+
+    original = gpu.pool_info(d).limit_bytes
+    data = np.arange(2048, dtype="f4")
+    gpu.clear_cache(d)
+    try:
+        gpu.set_cache_limit(data.nbytes, d)
+        before = gpu.pool_info(d)
+        a = gpu.asarray(data, device=d)
+        view = a.reshape((32, 64))
+        del a
+        assert gpu.pool_info(d).cached_bytes == 0
+        b = gpu.asarray(-data, device=d)
+        np.testing.assert_array_equal(view.numpy().ravel(), data)
+        del b
+        assert gpu.pool_info(d).cached_bytes == data.nbytes
+        a = gpu.asarray(data, device=d)
+        assert gpu.pool_info(d).hits == before.hits + 1
+        owners = [a]
+        del a
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(owners.clear).result()
+        assert gpu.pool_info(d).cached_bytes == data.nbytes
+        gpu.clear_cache(d)
+        np.testing.assert_array_equal(view.numpy().ravel(), data)
+        gpu.set_cache_limit(0, d)
+        del view
+        assert gpu.pool_info(d).cached_bytes == 0
+        with pytest.raises(ValueError):
+            gpu.set_cache_limit(-1, d)
+    finally:
+        gpu.set_cache_limit(original, d)
+
+
+@on_device
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_product_rounding_and_replay(d, dtype):
+    if dtype is np.float64 and not d.fp64:
+        pytest.skip("no native FP64")
+    # Non-multiple tiles, half-ULP ties and an extra term smaller than any
+    # product residual the destination format can store.
+    info = np.finfo(dtype)
+    tiny = info.smallest_subnormal
+    a = np.zeros((19, 65), dtype)
+    b = np.zeros((65, 35), dtype)
+    a[:, :3] = [1, info.eps/2, tiny]
+    b[:2] = 1
+    b[2, ::2] = tiny
+    expected = np.ones((19, 35), dtype)
+    expected[:, ::2] = np.nextafter(dtype(1), dtype(2))
+    np.testing.assert_array_equal(linalg.matmul(a, b, device=name(d)), expected)
+    # Only one cell overflows during accumulation. Gather and scatter must
+    # touch the corresponding row and column, including at the tile edge.
+    a.fill(0)
+    b.fill(0)
+    a[-1, [0, 1, -1]] = [info.max, 5, -info.max]
+    b[[0, 1, -1], -1] = [2, 1, 2]
+    expected.fill(0)
+    expected[-1, -1] = 5
+    np.testing.assert_array_equal(linalg.matmul(a, b, device=name(d)), expected)
+
+
+@on_device
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
+def test_parallel_dot(d, dtype):
+    if np.dtype(dtype).char in "dD" and not d.fp64:
+        pytest.skip("no native FP64")
+    complex_input = np.dtype(dtype).kind == "c"
+    n = 16387
+    x = np.zeros(n, dtype)
+    y = np.ones(n, dtype)
+    # Three different groups, including the last lane of a partial block.
+    x[[0, 1025, -1]] = [np.finfo(dtype).max, 3+2j if complex_input else 3, -np.finfo(dtype).max]
+    y[[0, -1]] = 2
+    op = cx.dot if complex_input else linalg.dot
+    a, b = gpu.asarray(x, device=d), gpu.asarray(y, device=d)
+    np.testing.assert_equal(op(a, b), x[1025])
+    np.testing.assert_equal((a.reshape((1,n)) @ b.reshape((n,1))).numpy()[0,0], x[1025])
+    if complex_input:
+        np.testing.assert_equal(cx.vdot(a,b), x[1025].conjugate())
+    np.testing.assert_equal(op(x[:0], y[:0], device=name(d)), 0)
+    with pytest.raises(core.ShapeError):
+        op(a, y[:-1])

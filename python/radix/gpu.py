@@ -84,3 +84,28 @@ def asarray(x, *, device=None, dtype=None):
 def synchronize(device=None):
     """Wait for all previously submitted work on one device."""
     _native.synchronize(_index(device))
+
+
+class PoolInfo(NamedTuple):
+    cached_bytes: int
+    limit_bytes: int
+    hits: int
+    misses: int
+
+
+def pool_info(device=None):
+    """Idle storage and cumulative allocation counters for this driver."""
+    return PoolInfo(*_native.gpu_pool_info(_index(device)))
+
+
+def clear_cache(device=None):
+    """Release unused device storage. Live arrays and views remain valid."""
+    _native.gpu_clear_cache(_index(device))
+
+
+def set_cache_limit(nbytes, device=None):
+    """Bound idle storage on one device. Zero disables caching."""
+    limit = operator.index(nbytes)
+    if limit < 0:
+        raise ValueError("negative GPU cache limit")
+    _native.gpu_set_cache_limit(_index(device), limit)

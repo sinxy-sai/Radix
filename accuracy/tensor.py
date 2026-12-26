@@ -1,4 +1,4 @@
-"""Check tensor sums, real matrix-vector and complex products against MPFR."""
+"""Check tensor sums, parallel dot products and matrix products against MPFR."""
 
 import argparse
 import csv
@@ -116,18 +116,35 @@ def rows(dtype, devices):
         result = gpu.asarray(u[:13],device=d) @ gpu.asarray(v[:9].T,device=d)
         yield check("complex_matmul",label(d),bits,result.numpy(),expected)
 
+    # Non-power-of-two lengths span several blocks. Reverse the canceling
+    # halves so the group reduction cannot rely on local cancellation.
+    n = 65539
+    x, y = random((6,n)), random((6,n))
+    for i in (1, 3, 5):
+        x[i, n//2+1:] = -x[i, :n//2][::-1]
+        y[i, n//2+1:] = y[i, :n//2][::-1]
+        x[i, n//2] = [small, -small, 1][i//2]
+        y[i, n//2] = 1
+    expected = [rounded(g.fsum([g.mpfr(float(a))*float(b) for a,b in zip(row,col)]),bits)
+                for row,col in zip(x,y)]
+    for backend, op in (("CPU",linalg.dot), ("NumPy",np.dot)):
+        yield check("long_dot",backend,bits,[op(a,b) for a,b in zip(x,y)],expected)
+    for d in devices:
+        actual = [linalg.dot(gpu.asarray(a,device=d),gpu.asarray(b,device=d)) for a,b in zip(x,y)]
+        yield check("long_dot",label(d),bits,actual,expected)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", required=True, type=Path)
     args = parser.parse_args()
-    devices = [d for d in gpu.devices() if d.fp64]
+    devices = gpu.devices()
     # Enough bits to contain the whole binary64 product range plus carries.
     with g.context(precision=4352), args.csv.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow(["operation", "backend", "component_bits", "results", "mismatched_components"])
         for dtype in (np.float32, np.float64):
-            for row in rows(dtype, devices):
+            for row in rows(dtype, [d for d in devices if dtype is np.float32 or d.fp64]):
                 print(row, flush=True)
                 writer.writerow(row)
 

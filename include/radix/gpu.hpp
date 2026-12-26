@@ -21,6 +21,13 @@ struct Device {
 [[nodiscard]] std::vector<Device> devices();
 void synchronize(int device);
 
+struct PoolInfo {
+    std::size_t cached_bytes{}, limit_bytes{}, hits{}, misses{};
+};
+[[nodiscard]] PoolInfo pool_info(int device);
+void clear_cache(int device);
+void set_cache_limit(int device, std::size_t bytes);
+
 class Array {
 public:
     Array(int device, DType type, Shape shape);
@@ -44,6 +51,8 @@ private:
 [[nodiscard]] Array component(const Array& a, bool phase);
 // Widen components or add a zero imaginary component on the same device.
 [[nodiscard]] Array cast(const Array& a, DType target);
+// Both vectors must have matching storage. Returns one host scalar.
+void dot(const Array& a, const Array& b, std::span<std::byte> dst);
 [[nodiscard]] Array matmul(const Array& a, const Array& b);
 // Compensated partials on device, with final rounding and exceptional
 // replay on the host. Destination is host memory in the input precision.

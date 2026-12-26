@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <exception>
+#include <system_error>
 #include <thread>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -86,7 +87,13 @@ void run_team(std::size_t tasks, std::size_t threads, const void* context, Task 
     }
 #else
     {
-        std::vector<std::jthread> workers;
+        // Some Apple libc++ versions lack jthread. Join even if creating
+        // another worker throws, before inspecting or destroying the Job.
+        std::vector<std::thread> workers;
+        struct Join {
+            std::vector<std::thread>& threads;
+            ~Join() { for (auto& worker : threads) worker.join(); }
+        } join{workers};
         try {
             workers.reserve(threads - 1);
             for (std::size_t i = 1; i < threads; ++i)

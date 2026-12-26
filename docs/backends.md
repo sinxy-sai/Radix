@@ -1,6 +1,6 @@
 # 执行后端
 
-Radix 0.5.0.dev17 默认在 CPU 运行。选择设备会改变表达式和支持该选项的运算的执行位置。未安装 GPU 驱动或运行时编译器时，可以继续使用 CPU。
+Radix 0.5.0.dev18 默认在 CPU 运行。选择设备会改变表达式和支持该选项的运算的执行位置。未安装 GPU 驱动或运行时编译器时，可以继续使用 CPU。
 
 ## 设备选择
 
@@ -25,6 +25,23 @@ for d in gpu.devices():
 - 主机输入在显式设备作用域内默认返回主机结果。含驻留输入的表达式、初等函数和矩阵乘法默认返回驻留数组。传入 NumPy `out=`、调用 `.numpy()`、求和和向量点积都会返回主机结果。`gpu.synchronize(d)` 等待已提交的工作。
 - `tensor.lazy`、`tensor.fuse` 和 NumPy 的对应 ufunc 可以组合成一份程序。先组图再调用一次 `.eval()` 可以复用中间寄存器。不同精度的子表达式在提升前完成舍入。
 - 同一进程内，每个设备最多缓存 64 份编译结果。首次执行和形状变化可能触发编译。计时时应分开报告编译、数据传输与重复执行，等待队列完成。
+
+## 设备内存池
+
+每个设备编号对应一个独立的池。数组、共享形状视图和临时缓冲区都按字节数精确复用。只有最后一个引用释放后，分配才可在同一有序队列中复用。池不跨驱动共享显存。默认最多缓存 64 块，上限取设备报告容量的 1/16 和 256 MiB 中较小者。新分配失败时会释放空闲缓存后重试一次。
+
+```python
+from radix import gpu
+
+for device in gpu.devices():
+    stats = gpu.pool_info(device)
+    print(stats.cached_bytes, stats.limit_bytes, stats.hits, stats.misses)
+    gpu.set_cache_limit(64 << 20, device)
+    gpu.clear_cache(device)
+    gpu.set_cache_limit(stats.limit_bytes, device)
+```
+
+设为 0 可关闭缓存。上限仅约束空闲块，清缓存不影响存活的数组、形状视图和已编译内核。命中与未命中次数按设备自初始化起累计。C++ 对应 `gpu::pool_info(device)`、`gpu::set_cache_limit(device, bytes)` 和 `gpu::clear_cache(device)`。
 
 ## 原生接口
 
@@ -57,7 +74,10 @@ GPU 上的实数分量可用 FP32，具备 FP64 能力时还可使用 FP64。Met
 
 - 设备代码关闭隐式乘加收缩。乘后加保留独立的乘法舍入。GPU 初等函数、复数除法和复数初等函数依赖设备数学实现，极端输入、非有限值、次正规数和分支切线附近的结果可能与 CPU 不同。未给出全域正确舍入保证。
 - 多轴求和在设备分组累加高位、低位和绝对误差界，由主机合并。FP64 可用时使用双精度部分和。只有 FP32 的设备使用单精度部分和，再由主机以双精度合并。
-- 矩阵乘法在每个输出单元累加乘积与残差，并检查舍入边界。每次乘法会同步读取一个状态字。如果存在不确定单元，主机取回标志、输入和结果，通过[公共补偿算法](../src/numeric/accumulator.hpp)重算标记的单元，必要时使用精确整数运算。最终结果写回原设备。该实现以验证精度为主，尚未使用厂商 BLAS 或矩阵专用指令。
+- 向量点积由最多 1,024 个工作组分段计算，每组 128 个线程。乘积、补偿项、舍入误差和下溢标志先在组内树形合并，再由主机合并各组。只有无法判定舍入或出现异常时才取回输入。C++ 的 `gpu::dot(a, b, dst)` 接收两个同设备、同精度的一维数组，结果写入主机端一个标量的字节区间。
+- 矩阵乘法按深度 16 分块，实数每组计算 16×32 个结果，复数每组计算 8×16 个结果。矩阵向量乘法使用组内并行点积。单次二维矩阵乘法的输出单元数上限为 2³²−1。
+- 在支持 FP64 的设备上，常规实数矩阵乘法先判定舍入。FP32 乘积用 FP64 累加并累计绝对值。FP64 使用 TwoSum 和显式 FMA 取得加法与乘法残差，估计累加残差时的误差。通过与相邻浮点数的实际间距比较，内核把不确定的输出索引写入队列。主机读取计数后，仅对这些单元启动设备端补偿重算。复数、较短内积和仅支持 FP32 的设备直接进入补偿路径。
+- 仍无法排除跨越舍入中点、非有限值或乘积下溢时，主机用[公共补偿算法](../src/numeric/accumulator.hpp)重算，必要时使用精确整数运算。稀疏回退只取回涉及的行列，密集回退读取两份输入。两种路径都只写回受影响的单元，无需下载原始结果矩阵。设备计算没有调用厂商 BLAS，也未启用 TF32。
 
 ## 构建与发现
 
@@ -74,15 +94,15 @@ GPU 上的实数分量可用 FP32，具备 FP64 能力时还可使用 FP64。Met
 
 ## 验证范围
 
-本次在 Windows 的 NVIDIA GeForce RTX 4050 Laptop GPU 和 AMD Radeon Graphics 上运行。两块卡分别测试 OpenCL，并额外测试 CUDA 与 HIP。下表统计 [MPFR 脚本](../accuracy/tensor.py) 的结果，复数实部和虚部分别计数。样本包括 FP32、FP64、跨量级与强消去输入，覆盖两个方向的归约、矩阵向量乘法、二维矩阵乘法、复数点积、共轭点积和复数矩阵乘法。
+本次在 Windows 的 NVIDIA GeForce RTX 4050 Laptop GPU 和 AMD Radeon Graphics 上运行。两块卡分别测试 OpenCL，并额外测试 CUDA 与 HIP。下表统计 [MPFR 脚本](../accuracy/tensor.py) 的结果，复数实部和虚部分别计数。样本包括 FP32、FP64、跨量级与强消去输入，覆盖两个方向的归约、65,539 项实数点积、矩阵向量乘法、二维矩阵乘法、复数点积、共轭点积和复数矩阵乘法。
 
 | 真机路径 | 核对分量 | 与 MPFR 不同的分量 |
 | --- | ---: | ---: |
-| NVIDIA OpenCL | 3,664 | 0 |
-| AMD OpenCL | 3,664 | 0 |
-| NVIDIA CUDA | 3,664 | 0 |
-| AMD HIP | 3,664 | 0 |
+| NVIDIA OpenCL | 3,676 | 0 |
+| AMD OpenCL | 3,676 | 0 |
+| NVIDIA CUDA | 3,676 | 0 |
+| AMD HIP | 3,676 | 0 |
 
-独立的 [CPU 对照](../benchmarks/core_accuracy.py)检查了 dev16 和 dev17 的 542,086 个共同样本，未发现输出变化。设备初等函数另用 [NumPy 容差测试](../tests/python/test_devices.py)检查。上述数字不代表吞吐量或所有输入的误差上限。
+独立的 [CPU 对照](../benchmarks/core_accuracy.py)检查了 dev17 和 dev18 的 542,086 个共同样本，未发现输出变化。设备初等函数和第三方库对照见[性能与精度报告](performance-dev18.md)。上述数字不代表吞吐量或所有输入的误差上限。
 
-AArch64 使用 GCC 15 交叉构建，在 QEMU 上验证 Cortex-A72 的 NEON、128/256/512/1024 位 SVE 和禁用指令集后的分派。未进行 ARM 真机性能测量。Metal 加入了 [macOS 构建与测试任务](../.github/workflows/ci.yml)，本次 Windows 环境无法编译或运行 Metal。无 GPU 的 CI 环境只执行构建与可用性检查。
+AArch64 使用 GCC 15 交叉构建，在 QEMU 上用 Cortex-A72 验证 NEON、线程调度、张量和设备接口。未进行 ARM 真机性能测量。Metal 加入了 [macOS 构建与测试任务](../.github/workflows/ci.yml)，本次 Windows 环境无法编译或运行 Metal。无 GPU 的 CI 环境只执行构建与可用性检查。

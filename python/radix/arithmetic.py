@@ -14,6 +14,7 @@ __all__ = ["BigInt", "FixedPoint", "abs", "trunc", "floor", "ceil", "round",
            "add", "subtract", "multiply", "divide", "fmod", "multiply_add"]
 
 
+@_native._fast_abs
 def abs(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     """Magnitude, with positive zero for either signed zero."""
     if out is not None:
@@ -21,6 +22,7 @@ def abs(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     return _native.abs(x, unary)
 
 
+@_native._fast_trunc
 def trunc(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     """Discard fractional bits toward zero."""
     if out is not None:
@@ -28,6 +30,7 @@ def trunc(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     return _native.trunc(x, unary)
 
 
+@_native._fast_floor
 def floor(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     """Largest integer no greater than x, in the input floating format."""
     if out is not None:
@@ -35,6 +38,7 @@ def floor(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     return _native.floor(x, unary)
 
 
+@_native._fast_ceil
 def ceil(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     """Smallest integer no less than x, in the input floating format."""
     if out is not None:
@@ -42,6 +46,7 @@ def ceil(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     return _native.ceil(x, unary)
 
 
+@_native._fast_round
 def round(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     """Round to nearest, with ties away from zero."""
     if out is not None:
@@ -49,6 +54,7 @@ def round(x: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     return _native.round(x, unary)
 
 
+@_native._fast_add
 def add(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Elementwise sum."""
     if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
@@ -58,6 +64,7 @@ def add(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None
     return _native.add(x, y, binary)
 
 
+@_native._fast_subtract
 def subtract(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Subtract y from x."""
     if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
@@ -67,6 +74,7 @@ def subtract(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device
     return _native.subtract(x, y, binary)
 
 
+@_native._fast_multiply
 def multiply(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Elementwise product."""
     if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
@@ -76,6 +84,7 @@ def multiply(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device
     return _native.multiply(x, y, binary)
 
 
+@_native._fast_divide
 def divide(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Floating division, with IEEE infinities and NaNs at zero."""
     if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
@@ -85,6 +94,7 @@ def divide(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=N
     return _native.divide(x, y, binary)
 
 
+@_native._fast_fmod
 def fmod(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None) -> RealArray | float:
     """Remainder after truncating the quotient, with the sign of x."""
     if out is not None:
@@ -92,6 +102,7 @@ def fmod(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None) -> RealArr
     return _native.fmod(x, y, binary)
 
 
+@_native._fast_multiply_add
 def multiply_add(x: ArrayLike, y: ArrayLike, z: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Evaluate x*y + z in one pass, rounding the product before addition."""
     if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators) or isinstance(z, Operators):

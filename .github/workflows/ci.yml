@@ -123,10 +123,11 @@ jobs:
       - name: Build NEON and Metal
         run: |
           cmake -S . -B build/apple -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DRADIX_ENABLE_METAL=ON
-          cmake --build build/apple --parallel 3 --target test_backend test_tensor test_devices
+          cmake --build build/apple --parallel 3 --target test_backend test_array test_tensor test_devices
       - name: Check CPU dispatch and available Metal devices
         run: |
           build/apple/tests/cpp/test_backend neon
+          RADIX_NUM_THREADS=4 build/apple/tests/cpp/test_array
           build/apple/tests/cpp/test_tensor
           build/apple/tests/cpp/test_devices
           python -m pip install ".[test]"

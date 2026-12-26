@@ -172,6 +172,8 @@ print(core.cpu_profile, core.kernel_for("log", x.dtype, x.size))
 
 启用自适应舍入的初等函数先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
+**0.5.0.dev18** 引入[设备内存池](docs/backends.md#设备内存池)、分块矩阵乘法、并行点积和设备端舍入复核。Python 标量、连续短数组和 `out=` 可直接进入原生内核。详见[与 dev17、NumPy、CPU 和 GPU 数学库的对照](docs/performance-dev18.md)。
+
 **0.5.0.dev17** 新增[独立的设备后端](docs/backends.md)，统一 C++ 与 Python 的表达式指令、类型提升和补偿舍入。AArch64 支持 NEON 和运行时选择的 SVE。GPU 驱动与真机验证范围见[验证记录](docs/backends.md#验证范围)。
 
 **0.5.0.dev16** 新增[表达式、按轴归约和 GPU 数组](docs/core.md#表达式与归约)，用同一套规则决定计算类型和累加精度。见[与 dev15、NumPy 和 C++ 标准库的对照](docs/performance-dev16.md)。

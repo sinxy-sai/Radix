@@ -35,7 +35,7 @@ struct Kernel : std::ostringstream {
 #define SYNC barrier(CLK_LOCAL_MEM_FENCE)
 #define LANE get_local_id(0)
 #define GROUP get_group_id(0)
-#define SET_FLAG(p) atomic_or(p,1u)
+#define TICKET(p) atomic_inc(p)
 )";
             break;
         case ApiKind::cuda:
@@ -45,7 +45,7 @@ struct Kernel : std::ostringstream {
 #define SYNC __syncthreads()
 #define LANE threadIdx.x
 #define GROUP blockIdx.x
-#define SET_FLAG(p) atomicOr(p,1u)
+#define TICKET(p) atomicAdd(p,1u)
 )";
             break;
         case ApiKind::hip:
@@ -55,7 +55,7 @@ struct Kernel : std::ostringstream {
 #define SYNC __builtin_amdgcn_s_barrier()
 #define LANE __builtin_amdgcn_workitem_id_x()
 #define GROUP __builtin_amdgcn_workgroup_id_x()
-#define SET_FLAG(p) __atomic_fetch_or(p,1u,__ATOMIC_RELAXED)
+#define TICKET(p) __atomic_fetch_add(p,1u,__ATOMIC_RELAXED)
 #define isfinite __builtin_isfinite
 )";
             // Driver COMGR supplies OCML. No HIP SDK headers are needed.
@@ -80,7 +80,7 @@ struct Kernel : std::ostringstream {
             *this << "#include <metal_stdlib>\nusing namespace metal;\n#define FN inline\n"
                   << "#define SHARED threadgroup\n#define SYNC threadgroup_barrier(mem_flags::mem_threadgroup)\n"
                   << "#define GROUP tg\n#define LANE lid\n"
-                  << "#define SET_FLAG(p) atomic_store_explicit(p,1u,memory_order_relaxed)\n";
+                  << "#define TICKET(p) atomic_fetch_add_explicit(p,1u,memory_order_relaxed)\n";
             break;
         }
         *this << "typedef " << (wide_type(type) ? "double" : "float") << " real;\n"
@@ -113,6 +113,12 @@ struct Kernel : std::ostringstream {
         *this << declaration;
         if (kind == ApiKind::metal) *this << " [[buffer(" << params << ")]]";
         ++params;
+    }
+
+    void group_body() {
+        if (kind == ApiKind::metal)
+            *this << ",uint tg [[threadgroup_position_in_grid]],uint lid [[thread_index_in_threadgroup]]";
+        *this << "){\n";
     }
 
     void body(std::size_t count) {
@@ -224,9 +230,8 @@ std::string reduction(ApiKind api, const ReductionPlan& plan, DType type, unsign
     out.begin();
     out.arg("const real* x");
     out.arg("partial_t* result");
-    if (api == ApiKind::metal)
-        out << ",uint tg [[threadgroup_position_in_grid]],uint lid [[thread_index_in_threadgroup]]";
-    out << R"(){
+    out.group_body();
+    out << R"(
     SHARED partial_t tile[LANES];
     idx_t g=GROUP,lane=LANE,row=g/GROUPS,start=base(row/CHANNELS)*CHANNELS+row%CHANNELS;
     partial_t a=zero_acc();
@@ -272,58 +277,259 @@ std::string cast(ApiKind api, DType from, DType to, std::size_t count) {
     return out.finish();
 }
 
-std::string matmul(ApiKind api, DType type, std::size_t m, std::size_t k, std::size_t n, bool fp64) {
-    Kernel out(api,type,fp64);
-    const bool complex = complex_type(type);
-    if (complex) out << pair_type;
-    out << "typedef " << (complex ? "pair_t" : "real") << " value_t;\n";
-    out << accumulator << R"(
-FN partial_t product(partial_t a, acc_t x, acc_t y) {
-    acc_t p=x*y;
-    a=add_term(a,p);
-)";
-    if (wide_type(type) || !fp64) {
-        out << "if(x!=0 && y!=0 && fabs(p)<" << (fp64 ? "0x1p-969" : "0x1p-102f") << ")a.pad=1;\n"
-            << "a=add_term(a,fma(x,y,-p));\n";
-    }
-    out << R"(
-    return a;
+namespace {
+
+void values(Kernel& out, DType type) {
+    if (complex_type(type)) out << pair_type;
+    out << "typedef " << (complex_type(type) ? "pair_t" : "real") << " value_t;\n";
 }
+
+void rounding(Kernel& out, DType type) {
+    // Use the actual smaller adjacent gap, including at binade boundaries.
+    // Device-specific bit casts avoid depending on nextafter in OCML.
+    const bool wide = wide_type(type);
+    out << "FN real previous(real x){return ";
+    switch (out.kind) {
+    case ApiKind::cuda:
+        out << (wide ? "__longlong_as_double(__double_as_longlong(x)-1)" : "__uint_as_float(__float_as_uint(x)-1u)");
+        break;
+    case ApiKind::hip:
+        out << "__builtin_bit_cast(real,__builtin_bit_cast(" << (wide ? "idx_t" : "unsigned") << ",x)-1u)";
+        break;
+    case ApiKind::metal:
+        out << "as_type<float>(as_type<uint>(x)-1u)";
+        break;
+    case ApiKind::opencl:
+        out << (wide ? "as_double(as_ulong(x)-1UL)" : "as_float(as_uint(x)-1u)");
+        break;
+    }
+    out << R"(;}
 FN int retry(partial_t a,real rounded) {
     acc_t s=a.hi+a.lo,v=s-a.hi,t=(a.hi-(s-v))+(a.lo-v);
     if(a.pad!=0 || !isfinite(rounded) || !isfinite(a.lost))return 1;
-    if(a.lost==0 && t==0 && s==(acc_t)rounded)return 0;
+    if(a.lost==0 && t==0)return 0;
+    if(rounded==0)return 1;
+    real mag=fabs(rounded);
+    acc_t radius=((acc_t)mag-(acc_t)previous(mag))*(acc_t)0.5f;
     acc_t distance=fabs(s-(acc_t)rounded)+fabs(t)+(acc_t)4*a.lost;
+    return !(distance<radius);
+}
 )";
-    // |x| * epsilon / 4 is no larger than half the narrower neighboring gap.
-    out << "return !(distance<fabs((acc_t)rounded)*" << (wide_type(type) ? "0x1p-54" : "0x1p-25f")
-        << ");}\n#define K " << k << "ULL\n#define N " << n << "ULL\n";
+}
+
+void product_ops(Kernel& out, const Product& p, bool screen) {
+    out << accumulator << R"(
+FN partial_t product(partial_t a, acc_t x, acc_t y) {
+)";
+    if (screen && p.type == DType::float32) {
+        // A binary32 product fits exactly in binary64, even for subnormals.
+        // For k <= 2^40, gamma_k/(1-gamma_k) < 4*k*2^-53. The factor four
+        // is applied once by retry. The bound also covers the absolute sum.
+        out << R"(
+    a.hi=fma(x,y,a.hi);
+    a.lost=fma(fabs(x),fabs(y),a.lost);
+)";
+    } else if (screen) {
+        // TwoSum and the explicit FMA give the exact residuals t and r.
+        // Only the sum of these corrections is approximate. Bound it using
+        // their absolute sum and the k+1 roundings on the longest path.
+        out << R"(
+    acc_t p=x*y,r=fma(x,y,-p);
+    acc_t s=a.hi+p,v=s-a.hi,t=(a.hi-(s-v))+(p-v);
+    if(x!=0 && y!=0 && fabs(p)<0x1p-969)a.pad=1;
+    a.hi=s;
+    a.lo+=t+r;
+    a.lost+=fabs(t)+fabs(r);
+)";
+    } else {
+        out << "    acc_t p=x*y;\n    a=add_term(a,p);\n";
+        if (wide_type(p.type) || !p.fp64) {
+            out << "    if(x!=0 && y!=0 && fabs(p)<" << (p.fp64 ? "0x1p-969" : "0x1p-102f") << ")a.pad=1;\n";
+            out << R"(
+    acc_t t=fma(x,y,-p),l=a.lo+t,u=l-a.lo;
+    a.lost+=fabs((a.lo-(l-u))+(t-u));
+    a.lo=l;
+)";
+        }
+    }
+    out << "    return a;\n}\n";
+    if (complex_type(p.type)) {
+        out << R"(
+typedef struct { partial_t x,y; } total_t;
+FN total_t init_total(){total_t a={zero_acc(),zero_acc()};return a;}
+FN total_t step_product(total_t a,pair_t u,pair_t v) {
+    a.x=product(product(a.x,u.x,v.x),-u.y,v.y);
+    a.y=product(product(a.y,u.x,v.y),u.y,v.x);
+    return a;
+}
+)";
+    } else {
+        out << "#define total_t partial_t\n#define init_total zero_acc\n#define step_product product\n";
+    }
+}
+
+void store_result(Kernel& out, const Product& p, bool screen) {
+    const auto space = out.kind == ApiKind::metal ? "device " : out.kind == ApiKind::opencl ? "__global " : "";
+    const auto counter = out.kind == ApiKind::metal ? "atomic_uint" : "unsigned";
+    out << "FN void save(total_t a,idx_t i," << space << "value_t* c," << space << "unsigned* ids,"
+        << space << counter << "* pending){\n";
+    if (screen) out << R"(
+    if(a.lost!=0) {
+        a.lost*=((acc_t)(K+1)*0x1p-53);
+        if(a.lost<0x1p-1022)a.lost=0x1p-1022;
+    }
+)";
+    if (complex_type(p.type)) out << R"(
+    pair_t z=pair_make((real)(a.x.hi+a.x.lo),(real)(a.y.hi+a.y.lo));
+    c[i]=z;
+    int bad=retry(a.x,z.x)||retry(a.y,z.y);
+)";
+    else out << R"(
+    real z=(real)(a.hi+a.lo);
+    c[i]=z;
+    int bad=retry(a,z);
+)";
+    out << "    if(bad)ids[TICKET(pending)]=(unsigned)i;\n}\n";
+}
+
+void tiled(Kernel& out, const Product& p) {
+    // Cooperatively load both operands. All threads participate in both
+    // barriers, even on edge tiles. Real kernels reuse each load in a 2x2
+    // register tile, complex kernels devote the registers to two channels.
+    out << "#define TM " << p.rows() << "\n#define TN " << p.cols() << "\n";
+    out << R"(
+    SHARED value_t left[TM][16], right[16][TN];
+    idx_t tiles=(N+TN-1)/TN;
+    idx_t r=(GROUP/tiles)*TM, c=(GROUP%tiles)*TN;
+    unsigned lane=LANE, y=lane/16, x=lane%16;
+    total_t s00=init_total();
+)";
+    const bool multi = !complex_type(p.type);
+    if (multi) out << "    total_t s01=init_total(),s10=init_total(),s11=init_total();\n";
+    out << "    value_t zero=" << (multi ? "(real)0" : "pair_make(0,0)") << ";\n";
+    out << R"(
+    for(idx_t base=0;base<K;base+=16){
+        for(unsigned t=lane;t<TM*16;t+=128){
+            idx_t row=r+t/16, k=base+t%16;
+            left[t/16][t%16]=(row<M && k<K)?a[row*K+k]:zero;
+        }
+        for(unsigned t=lane;t<16*TN;t+=128){
+            idx_t k=base+t/TN, col=c+t%TN;
+            right[t/TN][t%TN]=(col<N && k<K)?b[k*N+col]:zero;
+        }
+        SYNC;
+        for(unsigned j=0;j<16;j++){
+            value_t u=left[y][j],v=right[j][x];
+            s00=step_product(s00,u,v);
+)";
+    if (multi) out << R"(
+            value_t w=left[y+8][j],z=right[j][x+16];
+            s01=step_product(s01,u,z);
+            s10=step_product(s10,w,v);
+            s11=step_product(s11,w,z);
+)";
+    out << R"(
+        }
+        SYNC;
+    }
+    r+=y;c+=x;
+    if(r<M && c<N)save(s00,r*N+c,dst,ids,pending);
+)";
+    if (multi) out << R"(
+    if(r<M && c+16<N)save(s01,r*N+c+16,dst,ids,pending);
+    if(r+8<M && c<N)save(s10,(r+8)*N+c,dst,ids,pending);
+    if(r+8<M && c+16<N)save(s11,(r+8)*N+c+16,dst,ids,pending);
+)";
+}
+
+void parallel_inner(Kernel& out, const Product& p, Pass pass, std::size_t groups) {
+    const bool complex = complex_type(p.type);
+    out << "    idx_t lane=LANE, g=GROUP;\n";
+    if (pass == Pass::dot) out << "    idx_t i=0;\n";
+    else if (pass == Pass::refine) out << "    idx_t i=retry_ids[g];\n";
+    else out << "    idx_t i=g;\n";
+    out << "    idx_t row=i/N,col=i%N;\n    SHARED total_t tile[128];\n    total_t s=init_total();\n"
+        << "    for(idx_t j=" << (pass==Pass::dot ? "g*128+" : "") << "lane;j<K;j+=" << groups*128 << "ULL)\n"
+        << "        s=step_product(s,a[row*K+j],b[j*N+col]);\n";
+    out << R"(
+    tile[lane]=s;
+    SYNC;
+    for(unsigned jump=64;jump;jump>>=1){
+        if(lane<jump){
+            total_t other=tile[lane+jump];
+)";
+    if (complex) out << "            s.x=merge_acc(s.x,other.x);s.y=merge_acc(s.y,other.y);\n";
+    else out << "            s=merge_acc(s,other);\n";
+    out << R"(
+            tile[lane]=s;
+        }
+        SYNC;
+    }
+    if(!lane) )";
+    out << (pass == Pass::dot ? "parts[g]=s;\n" : "save(s,i,dst,ids,pending);\n");
+}
+
+}  // namespace
+
+std::string product(ApiKind api, const Product& p, Pass pass, std::size_t groups) {
+    Kernel out(api,p.type,p.fp64);
+    values(out,p.type);
+    out << "#define M " << p.m << "ULL\n#define K " << p.k << "ULL\n#define N " << p.n << "ULL\n";
+    const bool screen = pass == Pass::tiled && p.screen();
+    product_ops(out,p,screen);
+    if (pass != Pass::dot) {
+        rounding(out,p.type);
+        store_result(out,p,screen);
+    }
+    if (pass != Pass::tiled) out << R"(
+FN partial_t merge_acc(partial_t a,partial_t b) {
+    a=add_term(add_term(a,b.hi),b.lo);
+    a.lost+=b.lost;
+    a.pad+=b.pad;
+    return a;
+}
+)";
     out.begin();
     out.arg("const value_t* a");
     out.arg("const value_t* b");
-    out.arg("value_t* c");
-    out.arg("unsigned* flags");
-    out.arg(api==ApiKind::metal ? "atomic_uint* pending" : "unsigned* pending");
-    out.body(m*n);
-    out << "idx_t row=i/N,col=i%N;partial_t x=zero_acc();\n";
-    if (complex) out << R"(
-    partial_t y=zero_acc();
-    for(idx_t j=0;j<K;j++){
-        pair_t u=a[row*K+j],v=b[j*N+col];
-        x=product(product(x,u.x,v.x),-u.y,v.y);
-        y=product(product(y,u.x,v.y),u.y,v.x);
+    if (pass == Pass::dot) out.arg("total_t* parts");
+    else {
+        out.arg("value_t* dst");
+        out.arg("unsigned* ids");
+        out.arg(api==ApiKind::metal ? "atomic_uint* pending" : "unsigned* pending");
+        if (pass == Pass::refine) out.arg("const unsigned* retry_ids");
     }
-    pair_t z=pair_make((real)(x.hi+x.lo),(real)(y.hi+y.lo));
-    c[i]=z;
-    unsigned bad=retry(x,z.x)||retry(y,z.y);
-)";
-    else out << R"(
-    for(idx_t j=0;j<K;j++)x=product(x,a[row*K+j],b[j*N+col]);
-    real z=(real)(x.hi+x.lo);
-    c[i]=z;
-    unsigned bad=retry(x,z);
-)";
-    out << "flags[i]=bad;if(bad){SET_FLAG(pending);}}";
+    out.group_body();
+    if (pass == Pass::tiled) tiled(out,p);
+    else parallel_inner(out,p,pass,groups);
+    out << "}\n";
+    return out.finish();
+}
+
+std::string gather(ApiKind api, const Product& p, std::size_t count) {
+    Kernel out(api,p.type);
+    values(out,p.type);
+    out.begin();
+    out.arg("const value_t* a");
+    out.arg("const value_t* b");
+    out.arg("const unsigned* ids");
+    out.arg("value_t* pairs");
+    out.body(count*p.k);
+    out << "idx_t cell=ids[i/" << p.k << "ULL], j=i%" << p.k << "ULL;\n"
+        << "pairs[2*i]=a[(cell/" << p.n << "ULL)*" << p.k << "ULL+j];\n"
+        << "pairs[2*i+1]=b[j*" << p.n << "ULL+cell%" << p.n << "ULL];}";
+    return out.finish();
+}
+
+std::string scatter(ApiKind api, DType type, std::size_t count) {
+    Kernel out(api,type);
+    values(out,type);
+    out.begin();
+    out.arg("const unsigned* ids");
+    out.arg("const value_t* corrected");
+    out.arg("value_t* result");
+    out.body(count);
+    out << "result[ids[i]]=corrected[i];}";
     return out.finish();
 }
 

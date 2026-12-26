@@ -69,8 +69,18 @@ def _operand(value, device):
     return value if isinstance(value, gpu.Array) else np.asarray(value)
 
 
+def _product_device(values, target, device):
+    from . import gpu
+    resident = {x.device for x in values if isinstance(x, gpu.Array)}
+    if resident:
+        if len(resident) > 1 or device == "cpu" or (target >= 0 and target not in resident):
+            raise ValueError("product inputs must share a device")
+        target = next(iter(resident))
+    return target
+
+
 def _inner(a, b, *, device=None, conjugate=False, matvec=False):
-    """Reuse the product kernel. On a device these reshapes only change metadata."""
+    """Reduce vectors directly to host scalars and retain resident matvec outputs."""
     from . import gpu
     resident = _resident(a) or _resident(b)
     a,b = _operand(a,device), _operand(b,device)
@@ -79,6 +89,12 @@ def _inner(a, b, *, device=None, conjugate=False, matvec=False):
         b = b.reshape((math.prod(b.shape),))
     if len(a.shape) != (2 if matvec else 1) or len(b.shape) != 1:
         raise ShapeError("incorrect vector dimensions")
+    if not matvec:
+        target = _product_device((a, b), _device(device), device)
+        if target >= 0:
+            dtype = _result_type((a.dtype, b.dtype))
+            left, right = (gpu.asarray(x, device=target, dtype=dtype) for x in (a, b))
+            return _native.gpu_dot(left._handle, right._handle)[()]
     lhs = a if matvec else a.reshape((1,a.shape[0]))
     result = matmul(lhs,b.reshape((b.shape[0],1)),device=device)
     if isinstance(result,gpu.Array) and (not resident or not matvec):
@@ -98,11 +114,7 @@ def matmul(a, b, *, device=None, out=None):
         raise ShapeError("matmul requires (m,k) and (k,n)")
     if out is not None:
         _validate_out(out, (a.shape[0],b.shape[1]), dtype)
-    resident = {x.device for x in values if isinstance(x, gpu.Array)}
-    if resident:
-        if len(resident) > 1 or device == "cpu" or (target >= 0 and target not in resident):
-            raise ValueError("matmul inputs must share a device")
-        target = next(iter(resident))
+    target = _product_device(values, target, device)
     if target < 0:
         if dtype.kind == "c":
             return _write(_native.complex_matmul(*cx._inputs(a,b)), out)

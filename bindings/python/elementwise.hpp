@@ -1,6 +1,7 @@
 #pragma once
 
 #include "strided.hpp"
+#include <radix/core/execution.hpp>
 #include <algorithm>
 #include <tuple>
 #include <string>
@@ -46,67 +47,61 @@ py::object run(Binary<T> fn, Into write, py::handle left, py::handle right) {
     return strided<T>(write, py::none(), left, right);
 }
 
-// Python's public wrappers supply the normalizer positionally. Avoid
-// pybind11 argument tuple construction for already normalized arrays.
-// The original callable handles all other inputs and keyword arguments.
-template<bool Short, class Fn, class... Args>
-py::object direct(Fn fn, const Args&... args) {
-    const auto& x = std::get<0>(std::tie(args...));
-    if constexpr (sizeof...(args) == 2) {
-        const auto& y = std::get<1>(std::tie(args...));
-        if (x.ndim() != y.ndim() ||
-            (x.ndim() && !std::equal(x.shape(), x.shape() + x.ndim(), y.shape()))) return {};
-    }
-    // Releasing and reacquiring the GIL can cost more than several
-    // SIMD instructions. Only bounded, simple arithmetic qualifies.
-    if constexpr (Short)
-        if (x.nbytes() <= 65536) return restore(fn(values(args)...), x);
-    return restore(compute(fn, values(args)...), x);
-}
-
-template<bool Short, class T>
-py::object direct_array(Unary<T> fn, PyObject* const* args) {
-    if (!ready<T>(args[0])) return {};
-    return direct<Short>(fn, py::reinterpret_borrow<Array<T>>(args[0]));
-}
-
-template<bool Short, class T>
-py::object direct_array(Binary<T> fn, PyObject* const* args) {
-    if (!ready<T>(args[0]) || !ready<T>(args[1])) return {};
-    return direct<Short>(fn, py::reinterpret_borrow<Array<T>>(args[0]),
-                         py::reinterpret_borrow<Array<T>>(args[1]));
-}
-
-// Match exact NumPy scalar types only. Subclasses and mixed inputs still
-// use the public normalization rules. NumPy owns both type objects.
+// The public function is the fallback. Common positional calls need neither
+// a Python frame nor a separate device query through pybind11. Only accept
+// exact built-in types here so expression objects always reach Python.
 template<class T>
 bool numpy_scalar(PyObject* obj) {
     static auto* type = py::dtype::of<T>().attr("type").ptr();
     return reinterpret_cast<PyObject*>(Py_TYPE(obj)) == type;
 }
 
-template<class T, auto Scalar, bool BinaryOp>
-PyObject* direct_scalar(PyObject* const* args) {
-    if (!numpy_scalar<T>(args[0])) return nullptr;
-    if constexpr (BinaryOp) {
-        if (!numpy_scalar<T>(args[1])) return nullptr;
-        return PyFloat_FromDouble(Scalar(static_cast<T>(as_double(args[0])), static_cast<T>(as_double(args[1]))));
-    } else {
-        return PyFloat_FromDouble(Scalar(static_cast<T>(as_double(args[0]))));
-    }
+template<class T, auto Kernel, auto Write, auto Scalar, bool Short, std::size_t... I>
+py::object direct(PyObject* const* args, PyObject* out, std::index_sequence<I...>) {
+    if (!out && (numpy_scalar<T>(args[I]) && ...))
+        return py::float_(static_cast<double>(Scalar(static_cast<T>(as_double(args[I]))...)));
+    const auto* type = py::detail::npy_api::get().PyArray_Type_;
+    if (!((Py_TYPE(args[I]) == type && ready<T>(args[I])) && ...)) return {};
+    auto run = [&](const Array<T>& x, const auto&... rest) -> py::object {
+        if (!(equal_shape(x, rest) && ...)) return {};
+        // Limit GIL retention for operations with expensive rounding repairs.
+        const bool small = x.nbytes() <= (Short ? 65536 : 256);
+        if (out) {
+            if (Py_TYPE(out) != type || !ready<T>(out)) return {};
+            auto dst = py::reinterpret_borrow<Array<T>>(out);
+            if (!dst.writeable() || !equal_shape(x, dst)) return {};
+            // Leave partial overlap and its exception translation to pybind11.
+            auto safe = [&](const Array<T>& src) {
+                auto a = reinterpret_cast<std::uintptr_t>(src.data());
+                auto b = reinterpret_cast<std::uintptr_t>(dst.data());
+                return a == b || std::max(a,b)-std::min(a,b) >= static_cast<std::size_t>(dst.nbytes());
+            };
+            if (!safe(x) || !(safe(rest) && ...)) return {};
+            std::span<T> data(dst.mutable_data(), static_cast<std::size_t>(dst.size()));
+            if (small) Write(values(x), values(rest)..., data);
+            else compute(Write, values(x), values(rest)..., data);
+            return dst;
+        }
+        if (small) return restore(Kernel(values(x), values(rest)...), x);
+        return restore(compute(Kernel, values(x), values(rest)...), x);
+    };
+    return run(py::reinterpret_borrow<Array<T>>(args[I])...);
 }
 
-template<auto F32, auto F64, auto S32, auto S64, bool Short>
-void expose(py::module_ m, const char* name, py::cpp_function fallback) {
+template<auto F32, auto F64, auto I32, auto I64, auto S32, auto S64, bool Short, std::size_t... I>
+void fast_entry(py::module_ m, const char* name, std::index_sequence<I...>) {
     constexpr auto dispatch = +[](PyObject* slow, PyObject* const* args, Py_ssize_t n,
                                    PyObject* keywords) -> PyObject* {
-        constexpr int expected = std::same_as<decltype(F32), Unary<float>> ? 2 : 3;
-        if (n == expected && !keywords) {
+        const bool output = keywords && PyTuple_GET_SIZE(keywords) == 1 &&
+                            PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(keywords,0),"out") == 0;
+        if (n == sizeof...(I) && (!keywords || output) && radix::execution::current_context().device < 0) {
             try {
-                if (auto v = direct_array<Short>(F64, args)) return v.release().ptr();
-                if (auto v = direct_array<Short>(F32, args)) return v.release().ptr();
-                if (auto* v = direct_scalar<double, S64, expected == 3>(args)) return v;
-                if (auto* v = direct_scalar<float, S32, expected == 3>(args)) return v;
+                auto* out = output && args[n]!=Py_None ? args[n] : nullptr;
+                if (!out && (scalar_input(args[I]) && ...))
+                    return PyFloat_FromDouble(S64(as_double(args[I])...));
+                using Indices = std::index_sequence<I...>;
+                if (auto v = direct<double, F64, I64, S64, Short>(args, out, Indices{})) return v.release().ptr();
+                if (auto v = direct<float, F32, I32, S32, Short>(args, out, Indices{})) return v.release().ptr();
             } catch (py::error_already_set& e) {
                 e.restore();
                 return nullptr;
@@ -119,11 +114,15 @@ void expose(py::module_ m, const char* name, py::cpp_function fallback) {
         }
         return PyObject_Vectorcall(slow, args, static_cast<std::size_t>(n), keywords);
     };
-    static PyMethodDef method{name, reinterpret_cast<PyCFunction>(dispatch),
-                              METH_FASTCALL | METH_KEYWORDS, nullptr};
-    PyObject* callable = PyCFunction_New(&method, fallback.ptr());
-    if (!callable) throw py::error_already_set();
-    m.add_object(name, py::reinterpret_steal<py::object>(callable));
+    m.def((std::string("_fast_") + name).c_str(), [name, dispatch](py::function fallback) {
+        // PyCFunction keeps the original Python function alive as its self.
+        static const auto doc = py::str(fallback.attr("__doc__")).cast<std::string>();
+        static PyMethodDef method{name, reinterpret_cast<PyCFunction>(dispatch),
+                                  METH_FASTCALL | METH_KEYWORDS, doc.c_str()};
+        auto* fn = PyCFunction_NewEx(&method, fallback.ptr(), fallback.attr("__module__").ptr());
+        if (!fn) throw py::error_already_set();
+        return py::reinterpret_steal<py::object>(fn);
+    });
 }
 
 template<Unary<float> f32, Unary<double> f64, auto I32, auto I64,
@@ -135,14 +134,15 @@ void unary(py::module_ m, const char* name) {
         const auto a = normalize(x);
         return py::array_t<float, 0>::check_(a) ? into<float>(I32, out, a) : into<double>(I64, out, a);
     });
-    expose<f32, f64, S32, S64, Short>(m, name, py::cpp_function([=](py::handle x, py::handle normalize) -> py::object {
+    fast_entry<f32, f64, I32, I64, S32, S64, Short>(m, name, std::make_index_sequence<1>{});
+    m.def(name, [=](py::handle x, py::handle normalize) -> py::object {
         if (scalar_input(x)) return py::float_(S64(as_double(x)));
         const auto a = normalize.is_none() ? py::reinterpret_borrow<py::object>(x) : normalize(x);
         if (ready<double>(a)) return run(f64, a);
         if (ready<float>(a)) return run(f32, a);
         if (py::array_t<float, 0>::check_(a)) return strided<float>(I32, py::none(), a);
         return strided<double>(I64, py::none(), a);
-    }, py::name(name), py::arg("x"), py::arg("normalize") = py::none()));
+    }, py::arg("x"), py::arg("normalize") = py::none());
 }
 
 template<Binary<float> f32, Binary<double> f64, auto I32, auto I64,
@@ -157,7 +157,8 @@ void binary(py::module_ m, const char* name) {
         return py::array_t<float, 0>::check_(args[0]) ? into<float>(I32, out, args[0], args[1])
                                                       : into<double>(I64, out, args[0], args[1]);
     });
-    expose<f32, f64, S32, S64, Short>(m, name, py::cpp_function([=](py::handle x, py::handle y, py::handle normalize) -> py::object {
+    fast_entry<f32, f64, I32, I64, S32, S64, Short>(m, name, std::make_index_sequence<2>{});
+    m.def(name, [=](py::handle x, py::handle y, py::handle normalize) -> py::object {
         if (scalar_input(x) && scalar_input(y))
             return py::float_(S64(as_double(x), as_double(y)));
         const auto args = normalize.is_none() ? py::make_tuple(x, y) : normalize(x, y).cast<py::tuple>();
@@ -169,7 +170,7 @@ void binary(py::module_ m, const char* name) {
         if (py::array_t<float, 0>::check_(args[0]))
             return strided<float>(I32, py::none(), args[0], args[1]);
         return strided<double>(I64, py::none(), args[0], args[1]);
-    }, py::name(name), py::arg("x"), py::arg("y"), py::arg("normalize") = py::none()));
+    }, py::arg("x"), py::arg("y"), py::arg("normalize") = py::none());
 }
 
 // The operation name is shared by the allocating and preallocated APIs.

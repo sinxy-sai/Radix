@@ -1,0 +1,13 @@
+index,backend,device,op,disabled_us,enabled_us,hits_in_40_calls
+0,opencl,NVIDIA GeForce RTX 4050 Laptop GPU,add,993.3,118.5,40
+0,opencl,NVIDIA GeForce RTX 4050 Laptop GPU,dot,684.3,666.8,40
+0,opencl,NVIDIA GeForce RTX 4050 Laptop GPU,matmul,360.65,305.1,120
+1,opencl,gfx1103,add,753.3,818.4,40
+1,opencl,gfx1103,dot,3061.3,2943.85,40
+1,opencl,gfx1103,matmul,1240.35,1133.05,120
+2,cuda,NVIDIA GeForce RTX 4050 Laptop GPU,add,2033.75,197.3,40
+2,cuda,NVIDIA GeForce RTX 4050 Laptop GPU,dot,4072.8,2288.65,40
+2,cuda,NVIDIA GeForce RTX 4050 Laptop GPU,matmul,383.3,360.05,120
+3,hip,AMD Radeon(TM) Graphics,add,1056.25,940.05,40
+3,hip,AMD Radeon(TM) Graphics,dot,2739.4,2730.65,40
+3,hip,AMD Radeon(TM) Graphics,matmul,1120.45,1082.55,120

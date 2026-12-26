@@ -13,6 +13,7 @@ __all__ = [
 ]
 
 
+@_native._fast_sqrt
 def sqrt(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Nonnegative square root. Negative arguments yield NaN."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -22,6 +23,7 @@ def sqrt(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArra
     return _native.sqrt(x, unary)
 
 
+@_native._fast_exp
 def exp(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Natural exponential."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -31,6 +33,7 @@ def exp(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray
     return _native.exp(x, unary)
 
 
+@_native._fast_expm1
 def expm1(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """exp(x) - 1 with a direct expansion near zero."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -40,6 +43,7 @@ def expm1(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArr
     return _native.expm1(x, unary)
 
 
+@_native._fast_exp2
 def exp2(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Base-two exponential."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -49,6 +53,7 @@ def exp2(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArra
     return _native.exp2(x, unary)
 
 
+@_native._fast_log
 def log(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Natural logarithm. Zero gives negative infinity."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -58,6 +63,7 @@ def log(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray
     return _native.log(x, unary)
 
 
+@_native._fast_log1p
 def log1p(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Natural logarithm of 1 + x with a correction near zero."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -67,6 +73,7 @@ def log1p(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArr
     return _native.log1p(x, unary)
 
 
+@_native._fast_log2
 def log2(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Base-two logarithm."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -76,6 +83,7 @@ def log2(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArra
     return _native.log2(x, unary)
 
 
+@_native._fast_log10
 def log10(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Base-ten logarithm."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -85,6 +93,7 @@ def log10(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArr
     return _native.log10(x, unary)
 
 
+@_native._fast_sin
 def sin(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Sine of x in radians."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -94,6 +103,7 @@ def sin(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray
     return _native.sin(x, unary)
 
 
+@_native._fast_cos
 def cos(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Cosine of x in radians."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -103,6 +113,7 @@ def cos(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray
     return _native.cos(x, unary)
 
 
+@_native._fast_tan
 def tan(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Tangent of x in radians."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -112,6 +123,7 @@ def tan(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray
     return _native.tan(x, unary)
 
 
+@_native._fast_asin
 def asin(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Principal arcsine in radians on [-1, 1]."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -121,6 +133,7 @@ def asin(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArra
     return _native.asin(x, unary)
 
 
+@_native._fast_acos
 def acos(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Principal arccosine in radians on [-1, 1]."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -130,6 +143,7 @@ def acos(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArra
     return _native.acos(x, unary)
 
 
+@_native._fast_atan
 def atan(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Principal arctangent in radians."""
     if device is not None or _on_gpu() or isinstance(x, Operators):
@@ -139,6 +153,7 @@ def atan(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArra
     return _native.atan(x, unary)
 
 
+@_native._fast_pow
 def pow(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Real x raised to y. Negative finite bases require integer exponents."""
     if device is not None or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
@@ -148,6 +163,7 @@ def pow(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None
     return _native.pow(x, y, binary)
 
 
+@_native._fast_atan2
 def atan2(y: ArrayLike, x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
     """Signed angle of (x, y) in radians, taking y first."""
     if device is not None or _on_gpu() or isinstance(y, Operators) or isinstance(x, Operators):

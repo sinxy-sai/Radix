@@ -74,6 +74,12 @@ void bind_gpu(py::module_ m) {
         return result;
     });
     m.def("synchronize", &gpu::synchronize, py::call_guard<py::gil_scoped_release>());
+    m.def("gpu_pool_info", [](int device) {
+        auto info = gpu::pool_info(device);
+        return py::make_tuple(info.cached_bytes, info.limit_bytes, info.hits, info.misses);
+    });
+    m.def("gpu_clear_cache", &gpu::clear_cache, py::call_guard<py::gil_scoped_release>());
+    m.def("gpu_set_cache_limit", &gpu::set_cache_limit, py::call_guard<py::gil_scoped_release>());
     m.def("gpu_eval", [](const std::vector<DeviceArray>& data, const Steps& steps) {
         auto p = program(data.size(), steps);
         py::gil_scoped_release release;
@@ -84,6 +90,13 @@ void bind_gpu(py::module_ m) {
         auto target = binding::code(t);
         py::gil_scoped_release release;
         return gpu::cast(a,target);
+    });
+    m.def("gpu_dot", [](const DeviceArray& a, const DeviceArray& b) {
+        py::array out(binding::dtype(a.dtype()), std::vector<py::ssize_t>{});
+        auto data = std::span{static_cast<std::byte*>(out.mutable_data()), static_cast<std::size_t>(out.nbytes())};
+        py::gil_scoped_release release;
+        gpu::dot(a,b,data);
+        return out;
     });
     m.def("gpu_matmul", &gpu::matmul, py::call_guard<py::gil_scoped_release>());
     m.def("gpu_sum", [](const DeviceArray& a, const std::optional<Axes>& axes, bool keepdims) {

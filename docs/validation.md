@@ -196,7 +196,19 @@ python -m benchmarks.regression build/reports/paired --out build/reports/paired-
 
 `vs_before` 是候选版本除以基线的逐轮耗时比中位数，`vs_std` 使用同轮的标准库时间作分母。数值小于 1 表示候选更快。`vs_min` 使用每轮最快一批，`std_control` 反映相同标准库循环的波动。汇总对各函数等权使用几何平均。耗时受机器状态影响，先复测异常项并检查对照，再判断是否回退。
 
-## dev17 设备与分派验证
+## dev18 设备与分派验证
+
+先保存带独立扩展的 dev17 包，再安装 dev18。在同一 Python 环境下分进程测量。下面用 `build/dev17/compare/live17` 表示包含旧版 `radix/` 的目录。
+
+```sh
+python -m benchmarks.dispatch --package build/dev17/compare/live17 --csv build/dispatch-17.csv
+python -m benchmarks.dispatch --csv build/dispatch-18.csv
+python -m benchmarks.device_pool --csv build/pool-18.csv
+python -m benchmarks.core_compare --baseline build/dev17/compare/live17 --json build/interleaved.json --threads 1 --rounds 9
+python -m pytest -q tests/python/test_devices.py tests/python/test_outputs.py
+```
+
+`dispatch` 对标量、1/16/64 元素数组以及预分配结果计时。每组保留逐轮耗时和循环次数。`core_compare` 轮换两个独立进程和 NumPy，核对返回值摘要。设备测试覆盖共享分配的最后一个引用、跨线程归还、缓存上限和关闭缓存，还检查矩阵边缘块、舍入中点、极小乘积与跨组消去。具体实验条件见[本版对照](performance-dev18.md)。
 
 - `ctest --test-dir build/native -C Release -R "radix[.](devices|backend|tensor)" --output-on-failure` 检查受支持的 SIMD 路由、分块上限、跨类型舍入及模板表达式在各设备上的执行。
 - `python -m pytest -v tests/python/test_devices.py tests/python/test_gpu.py` 枚举本机设备，执行实数与复数、跨精度、矩阵、广播、空输入和异常样例。用 `gpu.devices()` 确认本次运行包含哪些后端。
