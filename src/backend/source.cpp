@@ -56,6 +56,45 @@ FN float rdx_nextafter(float a, float b) {
     bool grow=((x^y)&0x80000000u)==0 && ax<ay;
     return as_type<float>(grow ? x+1u : x-1u);
 }
+// MSL lacks IEEE remainder. Divide the two significands exactly and
+// retain the low quotient bit to break half-way ties toward an even integer.
+// The exponent gap is at most 276, including subnormal inputs.
+FN float rdx_ieee_remainder(float a, float b) {
+    uint bits=as_type<uint>(a), sign=bits&0x80000000u;
+    uint x=bits&0x7fffffffu, y=as_type<uint>(b)&0x7fffffffu;
+    if(x>=0x7f800000u || y>0x7f800000u || y==0) return as_type<float>(0x7fc00000u);
+    if(y==0x7f800000u || x==0) return a;
+
+    int ex=int(x>>23), ey=int(y>>23);
+    if(ex) x=(x&0x7fffffu)|0x800000u;
+    else {int n=int(clz(x))-8; x<<=n; ex=1-n;}
+    if(ey) y=(y&0x7fffffu)|0x800000u;
+    else {int n=int(clz(y))-8; y<<=n; ey=1-n;}
+
+    if(ex<ey) {
+        if(ex+1<ey || x<=y) return a;
+        x=2u*y-x;
+        sign^=0x80000000u;
+    } else {
+        while(ex>ey) {
+            if(x>=y) x-=y;
+            x<<=1;
+            --ex;
+        }
+        bool odd=x>=y;
+        if(odd) x-=y;
+        if(2u*x>y || (2u*x==y && odd)) {
+            x=y-x;
+            sign^=0x80000000u;
+        }
+    }
+    if(!x) return as_type<float>(sign);
+    int shift=int(clz(x))-8;
+    x<<=shift;
+    ex-=shift;
+    uint magnitude=ex<=0 ? x>>(1-ex) : (uint(ex)<<23)|(x&0x7fffffu);
+    return as_type<float>(sign|magnitude);
+}
 // Some Metal devices flush subnormals even with fast math disabled. For a
 // tiny input or result, form the exact 48-bit product and round once to
 // binary32, including the transition to the smallest normal.
@@ -402,7 +441,9 @@ std::string program(ApiKind api, const tensor::Program& p, std::span<const Array
                 case Operation::nextafter:
                     out << (api==ApiKind::metal ? "rdx_nextafter" : "nextafter");
                     break;
-                case Operation::ieee_remainder: out << "remainder"; break;
+                case Operation::ieee_remainder:
+                    out << (api==ApiKind::metal ? "rdx_ieee_remainder" : "remainder");
+                    break;
                 case Operation::rint: case Operation::floor_divide: case Operation::remainder:
                 case Operation::minimum: case Operation::maximum: case Operation::fmin:
                 case Operation::fmax: case Operation::clip: case Operation::sinpi: case Operation::cospi:

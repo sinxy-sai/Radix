@@ -56,6 +56,16 @@ dev19 的[运算定义](../include/radix/core/program.hpp)为每个操作记录�
 - [初等函数内核](../src/elementary/kernels)保存向量代码、系数和查找表。[模块分派](../src/elementary/dispatch.cpp)管理标量表和普通 AVX2 入口，[数组入口](../src/elementary/elementwise.hpp)单独选择短数组实现。
 - [构建规则](../cmake/Backends.cmake)只在指定源文件上启用 AVX2、FMA3、AVX-512 或 VNNI。模块先检查运行时特性，再进入对应的翻译单元。构建禁用 SIMD 时不引入任何向量实现。
 
+### CUDA 内核如何编译
+
+[构建规则](../cmake/Devices.cmake)用 C++ 编译 CUDA 宿主驱动。内核取决于表达式、类型、布局和形状，因此没有预先编译的 `.cu` 源文件。执行过程如下。
+
+1. [代码生成器](../src/backend/source.cpp)把已校验的指令与布局写成设备源码。CUDA 入口是 `extern "C" __global__ void run(...)`。
+2. [CUDA 驱动](../src/backend/cuda/driver.cpp)动态加载驱动库和 NVRTC，选择编译器与当前设备都支持的计算能力。它将源码字符串以虚拟文件名 `radix.cu` 提交给 NVRTC，取得 PTX。编译选项关闭隐式乘加收缩和次正规数清零。
+3. [CUDA 与 HIP 共用的启动层](../src/backend/native.hpp)将 PTX 交给 CUDA 驱动，查找 `run` 并启动内核。同一设备按生成源码缓存至多 64 个模块。新形状或新表达式可能再次触发编译。
+
+编译宿主库时无须调用 `nvcc`。运行 CUDA 路径需要驱动和可用的 NVRTC。Metal 也会在运行时编译生成的着色器，因而 C++ 构建通过后仍需实际提交设备运算。
+
 ### 运行时分派与硬件加速
 
 [运行时分派](../src/backend/simd/features.cpp) 在第一次使用时检测 CPU 和操作系统对 AVX2 寄存器的支持。在此基础上独立检测 FMA3。基础算术、初等函数和线性代数还会检查 CPU 和操作系统能否使用 AVX-512，包括掩码和 ZMM 寄存器状态。整数点积额外检测 AVX-512 VNNI，构建时也会检查编译器是否支持该指令。`core.backend` 报告可用的最高逐元素后端。具体运算可用 `core.kernel_for(name, dtype, size, broadcast=False)` 或 C++ 的 `backend::select(op, bits, size, broadcast)` 查询。结果描述独立、连续输出的主路径，尾部和异常元素仍可能转入标量函数。

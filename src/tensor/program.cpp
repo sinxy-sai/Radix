@@ -110,6 +110,24 @@ template<Real T> Complex<T> complex_sqrt(Complex<T> z) {
     return std::sqrt(z);
 }
 
+// The double-angle denominator cos(2*x)+cosh(2*y) loses its significant
+// bits at a pole. Use cos(x)^2+sinh(y)^2 there for both tan and tanh.
+template<Real T> Complex<T> complex_tangent(Complex<T> z, bool hyperbolic) {
+    const T x = hyperbolic ? z.imag() : z.real();
+    const T y = hyperbolic ? z.real() : z.imag();
+    if (std::abs(y) < T(0.5) && std::isfinite(x)) {
+        const T c = std::cos(x);
+        if (std::abs(c) < T(0.5)) {
+            const T s = std::sinh(y);
+            const T d = std::fma(s, s, c*c);
+            const T circular = std::sin(x)*c/d;
+            const T hyper = s*std::cosh(y)/d;
+            return hyperbolic ? Complex<T>{hyper, circular} : Complex<T>{circular, hyper};
+        }
+    }
+    return hyperbolic ? std::tanh(z) : std::tan(z);
+}
+
 template<Real T> Complex<T> complex_expm1(Complex<T> z) {
     const auto x=z.real(), y=z.imag();
     if (std::abs(x)>T(.5) || std::abs(y)>T(.5)) return std::exp(z)-T(1);
@@ -150,13 +168,13 @@ void step(Operation op, VectorView<Complex<T>> x, VectorView<Complex<T>> y, std:
             case Operation::expm1: z[i] = complex_expm1(a); break;
             case Operation::log1p: z[i] = complex_log1p(a); break;
             case Operation::pow: z[i] = b==Complex<T>{} ? Complex<T>{1} : std::pow(a,b); break;
-            case Operation::tan: z[i] = std::tan(a); break;
+            case Operation::tan: z[i] = complex_tangent(a, false); break;
             case Operation::asin: z[i] = std::asin(a); break;
             case Operation::acos: z[i] = std::acos(a); break;
             case Operation::atan: z[i] = std::atan(a); break;
             case Operation::sinh: z[i] = std::sinh(a); break;
             case Operation::cosh: z[i] = std::cosh(a); break;
-            case Operation::tanh: z[i] = std::tanh(a); break;
+            case Operation::tanh: z[i] = complex_tangent(a, true); break;
             case Operation::asinh: z[i] = std::asinh(a); break;
             case Operation::acosh: z[i] = std::acosh(a); break;
             case Operation::atanh: z[i] = std::atanh(a); break;

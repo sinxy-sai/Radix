@@ -85,9 +85,9 @@ for d in gpu.devices():
 
 ## 本机验证
 
-Windows、Python 3.12.9、NumPy 2.5.5。NVIDIA GeForce RTX 4050 Laptop GPU 和 AMD Radeon Graphics 各有两个驱动入口。新增的 Apple 测试已列入 [CI](../.github/workflows/ci.yml)，这次没有在 macOS 或 Metal 上运行 dev19。
+Windows、Python 3.12.9、NumPy 2.5.5。NVIDIA GeForce RTX 4050 Laptop GPU 和 AMD Radeon Graphics 各有两个驱动入口。下列本地数据来自 Windows。另设的 [Apple CI](../.github/workflows/ci.yml) 要求检测到 Metal 设备，并独立检查运行时内核编译、实数 MPFR、复数 MPC 和张量精度。Metal 仅验证 FP32 与 complex64。
 
-- 在独立安装的 Windows CPython 3.12 wheel 上，Python 和精度测试通过 570 项。原生 CTest 通过 23 项，独立 CMake 安装使用方通过 7 项。另行关闭所有 GPU 后端和 SIMD 构建，设备发现、张量和单线程张量测试均通过。
+- 在首轮独立安装的 Windows CPython 3.12 wheel 上，Python 和精度测试通过 570 项。原生 CTest 通过 23 项，独立 CMake 安装使用方通过 7 项。另行关闭所有 GPU 后端和 SIMD 构建，设备发现、张量和单线程张量测试均通过。
 - 对原有 51 组操作复跑 dev18 审查中的 1,224 种调用，沿用 FP32 和 FP64 两档分量精度。1,176 种返回预期结果，48 种复数 `min/max` 请求均按约定拒绝。另对本版 103 个逐元素入口检查了两种精度下的延迟输入和非连续输出。接口检查的容差与下列高精度测试分开。
 - dev18 与 dev19 的 [CPU 对照](../benchmarks/core_accuracy.py) 在 542,086 个共同样本上未发现变化。原有 MPFR 常规检查 296,786 项，压力检查 47,104 项，两组最大 ULP 均为 0。关闭 SIMD 重跑常规检查，关闭 FMA 并更换种子重跑压力检查，最大 ULP 仍均为 0。六组舍入中点和边界测试覆盖 1,914 项，标量及批量结果均与参考相符。
 - [张量 MPFR 数据](accuracy-tensor-dev19.csv)包含求和、65,539 项点积、矩阵向量乘法、实数与复数矩阵乘法、复数点积和共轭点积。每个 GPU 入口核对 3,676 个实数分量，合计 14,704 个，未发现不一致。CSV 的 `results` 按结果个数计，复数的两个分量分别核对。

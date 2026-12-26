@@ -1,12 +1,13 @@
 """Independent references for dev19, separate from the original 27 real kernels."""
 import math
 
+import gmpy2 as g
 import numpy as np
 import pytest
 
 from accuracy.check import ulps
 from accuracy.extended import complex_cases, real_cases
-from radix import arithmetic as ar, core, elementary as el, gpu
+from radix import arithmetic as ar, complex as cx, core, elementary as el, gpu
 
 
 def execution_cases(single, double):
@@ -55,6 +56,33 @@ def test_complex_mpc(dtype, device):
     eps = np.finfo(dtype).eps
     for name, op, inputs, expected in complex_cases(dtype, 128):
         np.testing.assert_allclose(op(*inputs, device=device), expected, rtol=16*eps, atol=4*eps, err_msg=name)
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_tangent_poles(dtype, device):
+    eps = np.finfo(dtype).eps
+    poles = np.array([complex(side * math.pi / 2 + offset, height)
+                      for side in (-1, 1)
+                      for offset, height in ((0., eps), (eps, -eps), (.0125, -.075), (-.03125, .125))], dtype)
+    with g.context(precision=256):
+        for operation, reference, z in ((cx.tan, g.tan, poles), (cx.tanh, g.tanh, 1j*poles)):
+            expected = [complex(reference(g.mpc(complex(v)))) for v in z]
+            np.testing.assert_allclose(operation(z, device=device), expected, rtol=16*eps, atol=4*eps)
+
+
+@pytest.mark.parametrize("dtype,device", REAL_CASES)
+def test_remainder_boundaries(dtype, device):
+    tiny = np.finfo(dtype).smallest_subnormal
+    top = np.finfo(dtype).max
+    x = np.array([1, 3, 5, 7, -3, -5, -4, -0., 0., top, -top, tiny, tiny*3, tiny*5, 1.5], dtype)
+    y = np.array([2, 2, -2, -2, 2, -2, 2, -1., 1., tiny*3, 7., tiny*2, tiny*2, tiny*2, np.inf], dtype)
+    expected = np.array([math.remainder(float(a), float(b)) for a, b in zip(x, y)], dtype)
+    got = ar.ieee_remainder(x, y, device=device)
+    np.testing.assert_array_equal(got, expected)
+    np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
+    invalid = ar.ieee_remainder(np.array([np.inf, 1, np.nan], dtype), np.array([1, 0, 1], dtype),
+                                device=device)
+    assert np.isnan(invalid).all()
 
 
 @pytest.mark.parametrize("dtype,device", REAL_CASES)
