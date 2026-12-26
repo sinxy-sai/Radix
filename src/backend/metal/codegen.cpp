@@ -128,6 +128,37 @@ FN float rdx_add(float a,float b) {
 }
 )";
 
+// Scaling by the largest component directly requires an inexact division
+// even for small integer triples (5, 12, 13). Pick reciprocal powers of two
+// that are both normal. The largest scaled component lies in [2^-23, 4).
+// Inspect the bits before doing arithmetic on devices that flush subnormals.
+constexpr auto metal_norm = R"(
+    uint largest=0;
+    bool has_nan=false;
+    for(idx_t k=0;k<N;++k)for(unsigned c=0;c<C;++c){
+        uint bits=as_type<uint>(x[base+offset(k)*C+c])&0x7fffffffu;
+        if(bits==0x7f800000u){y[i]=as_type<float>(bits);return;}
+        if(bits>0x7f800000u)has_nan=true;
+        largest=max(largest,bits);
+    }
+    if(has_nan){y[i]=as_type<float>(0x7fc00000u);return;}
+    if(!largest){y[i]=0.0f;return;}
+    uint e=clamp(largest>>23,1u,253u);
+    float factor=as_type<float>((254u-e)<<23);
+    partial_t squares=zero_acc();
+    for(idx_t k=0;k<N;++k)for(unsigned c=0;c<C;++c){
+        float a=rdx_mul(x[base+offset(k)*C+c],factor);
+        float p=a*a;
+        squares=add_term(squares,p);
+        squares=add_term(squares,fma(a,a,-p));
+    }
+    // Correct the root using both the square residual and the low sum.
+    float r=sqrt(squares.hi);
+    float residual=fma(-r,r,squares.hi)+squares.lo;
+    r+=0.5f*residual/r;
+    y[i]=rdx_mul(r,as_type<float>(e<<23));
+)";
+
 bool special(std::ostream& out, tensor::Operation op, const std::string& x,
              const std::string& y, const std::string& z) {
     using tensor::Operation;
@@ -165,7 +196,7 @@ const Dialect& metal() {
         "ulong", "atomic_uint", metal_math, metal_arithmetic, R"(
     uint ax=as_type<uint>(x)&0x7fffffffu, ay=as_type<uint>(y)&0x7fffffffu;
     if(ax && ay && (ax<0x800000u || ay<0x800000u || fabs(p)<0x1p-102f)) a.pad=1;
-)", true, special};
+)", true, special, metal_norm};
     return value;
 }
 }  // namespace radix::gpu::source

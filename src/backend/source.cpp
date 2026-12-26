@@ -433,6 +433,8 @@ KernelCode reduce(ApiKind api, DType type, const ReductionPlan& plan, Reduction 
     out << "#define N " << out.param(plan.length()) << "\n#define C " << channels << "\n"
         << "#define offset(k) (" << (plan.length()?out.index(plan.inner(),"k"):"0") << ")\n";
     if (op==Reduction::mean) out << accumulator;
+    if (op==Reduction::norm && out.lang.norm_body && plan.length())
+        out << out.lang.arithmetic << accumulator;
     out.begin();
     out.arg("const real* x");
     out.arg("real* y");
@@ -461,6 +463,8 @@ KernelCode reduce(ApiKind api, DType type, const ReductionPlan& plan, Reduction 
     } else if (op==Reduction::minimum || op==Reduction::maximum) {
         out << "real v=x[base];for(idx_t k=1;k<N;++k){real a=x[base+offset(k)];"
             << "if(isnan(a)||a" << (op==Reduction::minimum?"<=":">=") << "v)v=a;}y[i]=v;";
+    } else if (op==Reduction::norm && out.lang.norm_body) {
+        out << out.lang.norm_body;
     } else if (op==Reduction::norm) {
         out << R"(
         acc_t scale=0,squares=0;

@@ -134,6 +134,25 @@ def test_reduction_types_and_empty_inputs(d):
 
 
 @on_backend
+def test_norm_scaled_triples_and_specials(d):
+    # Scaling by 12 on a float-only device previously lost one ULP.
+    scales = np.ldexp(np.ones(5, "f4"), [-126, -65, 0, 65, 124]).astype("f4")
+    pairs = scales[:, None] * np.array([[5, -12]], "f4")
+    expected = scales * 13
+    for h in (pairs, pairs.view("c8")):
+        x = array(h, d)[::-1, ::-1]
+        np.testing.assert_equal(host(t.norm(x, axis=1)), expected[::-1])
+        np.testing.assert_equal(host(t.plan(t.lazy(x).norm(-1))()), expected[::-1])
+
+    h = np.array([[0., -0.], [np.nan, 1], [np.nan, -np.inf],
+                  [np.finfo("f4").max, 0]], "f4")
+    values = host(t.plan(t.lazy(array(h, d)).norm(1))())
+    assert values[0] == 0 and not np.signbit(values[0])
+    assert np.isnan(values[1]) and np.isposinf(values[2])
+    assert values[3] == h[3, 0]
+
+
+@on_backend
 def test_complex_and_conjugated_products(d):
     h = np.array([[3+4j, 0], [0, 5-12j]], "c8")
     x = t.lazy(array(h, d))
