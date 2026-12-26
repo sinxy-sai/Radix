@@ -1,135 +1,9 @@
-#include "driver.hpp"
+#include "dialect.hpp"
 #include "math_source.hpp"
 #include <sstream>
 
 namespace radix::gpu::source {
 namespace {
-
-// MSL does not expose all the libm entry points used by the other generators.
-// Keep these local to elementwise and component kernels.
-constexpr auto metal_math = R"(
-FN float rdx_log1p(float x) {
-    if(fabs(x)<0x1p-24f) return x;
-    float s=1.0f+x;
-    if(!(s>0.0f) || !isfinite(s)) return log(s);
-    return log(s)+(x-(s-1.0f))/s;
-}
-FN float rdx_expm1(float x) {
-    if(fabs(x)<0x1p-24f) return x;
-    if(fabs(x)>0.5f) return exp(x)-1.0f;
-    // Degree 10 at zero, avoiding cancellation near zero.
-    float p=1.0f/3628800.0f;
-    p=fma(x,p,1.0f/362880.0f);
-    p=fma(x,p,1.0f/40320.0f);
-    p=fma(x,p,1.0f/5040.0f);
-    p=fma(x,p,1.0f/720.0f);
-    p=fma(x,p,1.0f/120.0f);
-    p=fma(x,p,1.0f/24.0f);
-    p=fma(x,p,1.0f/6.0f);
-    p=fma(x,p,0.5f);
-    return fma(x*x,p,x);
-}
-FN float rdx_hypot(float a,float b) {
-    float x=fabs(a),y=fabs(b);
-    if(isinf(x) || isinf(y)) return as_type<float>(0x7f800000u);
-    if(isnan(x) || isnan(y)) return x+y;
-    float s=max(x,y);
-    if(s==0.0f) return s;
-    float r=min(x,y)/s;
-    return s*sqrt(fma(r,r,1.0f));
-}
-#define log1p rdx_log1p
-#define expm1 rdx_expm1
-#define hypot rdx_hypot
-)";
-
-constexpr auto metal_arithmetic = R"(
-// Use binary32 encodings throughout. In particular the GPU may flush
-// both operands of a floating comparison to zero for subnormals.
-FN float rdx_nextafter(float a, float b) {
-    uint x=as_type<uint>(a), y=as_type<uint>(b);
-    uint ax=x&0x7fffffffu, ay=y&0x7fffffffu;
-    if(ax>0x7f800000u) return as_type<float>(x|0x00400000u);
-    if(ay>0x7f800000u) return as_type<float>(y|0x00400000u);
-    if(x==y || (ax==0 && ay==0)) return b;
-    if(ax==0) return as_type<float>((y&0x80000000u)|1u);
-    bool grow=((x^y)&0x80000000u)==0 && ax<ay;
-    return as_type<float>(grow ? x+1u : x-1u);
-}
-// MSL lacks IEEE remainder. Divide the two significands exactly and
-// retain the low quotient bit to break half-way ties toward an even integer.
-// The exponent gap is at most 276, including subnormal inputs.
-FN float rdx_ieee_remainder(float a, float b) {
-    uint bits=as_type<uint>(a), sign=bits&0x80000000u;
-    uint x=bits&0x7fffffffu, y=as_type<uint>(b)&0x7fffffffu;
-    if(x>=0x7f800000u || y>0x7f800000u || y==0) return as_type<float>(0x7fc00000u);
-    if(y==0x7f800000u || x==0) return a;
-
-    int ex=int(x>>23), ey=int(y>>23);
-    if(ex) x=(x&0x7fffffu)|0x800000u;
-    else {int n=int(clz(x))-8; x<<=n; ex=1-n;}
-    if(ey) y=(y&0x7fffffu)|0x800000u;
-    else {int n=int(clz(y))-8; y<<=n; ey=1-n;}
-
-    if(ex<ey) {
-        if(ex+1<ey || x<=y) return a;
-        x=2u*y-x;
-        sign^=0x80000000u;
-    } else {
-        while(ex>ey) {
-            if(x>=y) x-=y;
-            x<<=1;
-            --ex;
-        }
-        bool odd=x>=y;
-        if(odd) x-=y;
-        if(2u*x>y || (2u*x==y && odd)) {
-            x=y-x;
-            sign^=0x80000000u;
-        }
-    }
-    if(!x) return as_type<float>(sign);
-    int shift=int(clz(x))-8;
-    x<<=shift;
-    ex-=shift;
-    uint magnitude=ex<=0 ? x>>(1-ex) : (uint(ex)<<23)|(x&0x7fffffu);
-    return as_type<float>(sign|magnitude);
-}
-// Some Metal devices flush subnormals even with fast math disabled. For a
-// tiny input or result, form the exact 48-bit product and round once to
-// binary32, including the transition to the smallest normal.
-FN float rdx_mul(float a,float b) {
-    uint x=as_type<uint>(a), y=as_type<uint>(b), sign=(x^y)&0x80000000u;
-    x&=0x7fffffffu; y&=0x7fffffffu;
-    int ex=int(x>>23), ey=int(y>>23);
-    if(ex && ey && ex+ey>=128) return a*b;
-    if(ex==255 || ey==255) {
-        if(!x || !y || x>0x7f800000u || y>0x7f800000u) return a*b;
-        return as_type<float>(sign|0x7f800000u);
-    }
-    if(!x || !y) return as_type<float>(sign);
-    uint mx=(x&0x7fffffu)|(ex ? 0x800000u : 0u);
-    uint my=(y&0x7fffffu)|(ey ? 0x800000u : 0u);
-    ulong m=ulong(mx)*ulong(my);
-    int scale=max(ex,1)+max(ey,1)-300;
-    uint hi=uint(m>>32);
-    int top=hi ? 63-int(clz(hi)) : 31-int(clz(uint(m)));
-    int power=max(top+scale,-126);
-    int shift=power-23-scale;
-    if(shift>48) return as_type<float>(sign);
-    if(shift>0) {
-        ulong bias=(ulong(1)<<(shift-1))-ulong(1)+((m>>shift)&ulong(1));
-        m=(m+bias)>>shift;
-    }
-    return as_type<float>(sign|((uint(power+126)<<23)+uint(m)));
-}
-FN float rdx_add(float a,float b) {
-    uint x=as_type<uint>(a)&0x7fffffffu, y=as_type<uint>(b)&0x7fffffffu;
-    // Above 2^-100 even the smaller adjacent gap exceeds two subnormals.
-    if(max(x,y)>=0x0d800000u) return a+b;
-    return rdx_mul(rdx_mul(a,0x1p32f)+rdx_mul(b,0x1p32f),0x1p-32f);
-}
-)";
 
 // Kernels contain only library-defined operations and validated numeric
 // extents. No device name, pointer or user source is interpolated.
@@ -148,116 +22,41 @@ std::string index(const Layout& layout, const char* variable) {
 }
 
 struct Kernel : std::ostringstream {
-    ApiKind kind;
+    const Dialect& lang;
     unsigned params{};
-    Kernel(ApiKind api, DType type, bool wide = false) : kind(api) {
+    Kernel(ApiKind api, DType type, bool wide = false) : lang(dialect(api)) {
         imbue(std::locale::classic());
-        switch (kind) {
-        case ApiKind::opencl:
-            if (wide || wide_type(type)) *this << "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n";
-            *this << R"(
-#pragma OPENCL FP_CONTRACT OFF
-#define FN static inline
-#define SHARED __local
-#define SYNC barrier(CLK_LOCAL_MEM_FENCE)
-#define LANE get_local_id(0)
-#define GROUP get_group_id(0)
-#define TICKET(p) atomic_inc(p)
-)";
-            break;
-        case ApiKind::cuda:
-            *this << R"(
-#define FN __device__ inline
-#define SHARED __shared__
-#define SYNC __syncthreads()
-#define LANE threadIdx.x
-#define GROUP blockIdx.x
-#define TICKET(p) atomicAdd(p,1u)
-)";
-            break;
-        case ApiKind::hip:
-            *this << R"(
-#define FN __attribute__((device)) inline
-#define SHARED __attribute__((shared))
-#define SYNC __builtin_amdgcn_s_barrier()
-#define LANE __builtin_amdgcn_workitem_id_x()
-#define GROUP __builtin_amdgcn_workgroup_id_x()
-#define TICKET(p) __atomic_fetch_add(p,1u,__ATOMIC_RELAXED)
-#define isfinite __builtin_isfinite
-#define isnan __builtin_isnan
-#define isinf __builtin_isinf
-)";
-            // Driver COMGR supplies OCML. No HIP SDK headers are needed.
-            for (auto name : {"sqrt","sin","cos","exp","log","cosh","sinh","fabs","exp2","log2",
-                              "expm1","log1p","log10","tan","asin","acos","atan","hypot","atan2",
-                              "copysign","pow","fma","trunc","floor","ceil","round","fmod","cbrt",
-                              "nextafter","remainder","tanh","asinh","acosh","atanh"}) {
-                const auto op = std::string_view(name);
-                const bool multi_arg = op=="hypot" || op=="atan2" || op=="pow" || op=="copysign" || op=="fma" ||
-                                       op=="fmod" || op=="nextafter" || op=="remainder";
-                for (bool fp64 : {false,true}) {
-                    auto t = fp64 ? "double" : "float";
-                    auto args = std::string(t)+" a";
-                    if (multi_arg) args += std::string(",")+t+" b";
-                    if (op=="fma") args += std::string(",")+t+" c";
-                    auto symbol = "__ocml_"+std::string(name)+(fp64 ? "_f64" : "_f32");
-                    *this << "extern \"C\" __attribute__((device)) " << t << ' ' << symbol << '(' << args << ");\n"
-                          << "FN " << t << ' ' << name << '(' << args << "){return " << symbol
-                          << "(a" << (multi_arg ? ",b" : "") << (op=="fma" ? ",c" : "") << ");}\n";
-                }
-            }
-            break;
-        case ApiKind::metal:
-            *this << "#include <metal_stdlib>\nusing namespace metal;\n#define FN inline\n"
-                  << "#define SHARED threadgroup\n#define SYNC threadgroup_barrier(mem_flags::mem_threadgroup)\n"
-                  << "#define GROUP tg\n#define LANE lid\n"
-                  << "#define TICKET(p) atomic_fetch_add_explicit(p,1u,memory_order_relaxed)\n";
-            break;
-        }
+        lang.preamble(*this, wide || wide_type(type));
         *this << "typedef " << (wide_type(type) ? "double" : "float") << " real;\n"
               << "typedef " << (wide ? "double" : "float") << " acc_t;\n"
-              << "typedef " << (kind == ApiKind::metal ? "ulong" : "unsigned long long") << " idx_t;\n";
+              << "typedef " << lang.index_type << " idx_t;\n";
     }
 
     std::string finish() const {
         auto src = str();
         // Metal uses unsigned long for its 64-bit index literals.
-        if (kind == ApiKind::metal)
+        if (lang.buffer_attributes)
             for (auto i = src.find("ULL"); i != std::string::npos; i = src.find("ULL",i+2)) src.erase(i+2,1);
         return src;
     }
 
-    void begin() {
-        switch (kind) {
-            case ApiKind::opencl: *this << "__kernel "; break;
-            case ApiKind::cuda: *this << "extern \"C\" __global__ "; break;
-            case ApiKind::hip: *this << "extern \"C\" __attribute__((global)) "; break;
-            case ApiKind::metal: *this << "kernel "; break;
-        }
-        *this << "void run(";
-    }
+    void begin() { *this << lang.entry << "void run("; }
 
     void arg(const std::string& declaration) {
         if (params) *this << ',';
-        if (kind == ApiKind::opencl) *this << "__global ";
-        if (kind == ApiKind::metal) *this << "device ";
-        *this << declaration;
-        if (kind == ApiKind::metal) *this << " [[buffer(" << params << ")]]";
+        *this << lang.space << declaration;
+        if (lang.buffer_attributes) {
+            if (params >= 31) throw ShapeError("Metal buffer limit exceeded");
+            *this << " [[buffer(" << params << ")]]";
+        }
         ++params;
     }
 
-    void group_body() {
-        if (kind == ApiKind::metal)
-            *this << ",uint tg [[threadgroup_position_in_grid]],uint lid [[thread_index_in_threadgroup]]";
-        *this << "){\n";
-    }
+    void group_body() { *this << lang.group << "){\n"; }
 
     void body(std::size_t count) {
-        if (kind == ApiKind::metal) {
-            if (params > 31 || count > 0xffffffffULL) throw ShapeError("Metal kernel limits exceeded");
-            *this << ",uint tid [[thread_position_in_grid]]){idx_t i=tid;\n";
-        } else if (kind == ApiKind::opencl) *this << "){idx_t i=get_global_id(0);\n";
-        else *this << "){idx_t i=(idx_t)GROUP*128+LANE;\n";
+        if (lang.buffer_attributes && count > 0xffffffffULL) throw ShapeError("Metal grid limit exceeded");
+        *this << lang.index;
         *this << "if(i>=" << count << "ULL) return;\n";
     }
 };
@@ -340,44 +139,78 @@ FN partial_t add_term(partial_t a,acc_t b) {
 )";
 }  // namespace
 
-std::string program(ApiKind api, const tensor::Program& p, std::span<const Array> arrays, const Shape& shape) {
+namespace {
+const char* reg_type(DType t) {
+    if (t==DType::boolean) return "unsigned char";
+    if (t==DType::int32) return "int";
+    return complex_type(t) ? "pair_t" : "real";
+}
+
+void convert_register(Kernel& out, const std::string& value, DType from, DType to) {
+    auto x = value + (complex_type(from) ? ".x" : "");
+    if (from==to) out << value;
+    else if (to==DType::boolean)
+        out << "(" << x << "!=0" << (complex_type(from) ? "||"+value+".y!=0" : "") << ")";
+    else if (complex_type(to)) out << "pair_make((real)" << x << ",(real)0)";
+    else if (to==DType::int32 && from!=DType::boolean)
+        out << "(" << x << ">=-2147483648.0f && " << x << "<2147483648.0f)?(int)" << x << ":(-2147483647-1)";
+    else out << "(" << reg_type(to) << ")" << x;
+}
+
+std::string address(const View& view, const Shape& shape) {
+    if (view.shape()==shape && is_contiguous(shape,view.layout().strides))
+        return std::to_string(view.origin())+"ULL+i";
+    return std::to_string(view.origin())+"ULL+"+index({shape,broadcast_strides(view.layout(),shape)},"i");
+}
+}  // namespace
+
+std::string program(ApiKind api, const tensor::TypedProgram& p,
+                    std::span<const View> arrays, std::span<const View> outputs) {
     using tensor::Operation;
-    const auto type = arrays.front().dtype();
-    const bool complex = complex_type(type);
-    Kernel out(api, type);
-    if (api == ApiKind::metal) {
-        out << metal_math;
-        if (!complex) out << metal_arithmetic;
+    const auto& shape = outputs.front().shape();
+    bool wide=false, single=false, pairs=false, reals=false;
+    for (auto type : p.types()) {
+        wide |= wide_type(type);
+        single |= type==DType::float32 || type==DType::complex64;
+        pairs |= complex_type(type);
+        reals |= type==DType::float32 || type==DType::float64;
     }
-    if (wide_type(type))
+    if (wide && single) throw ShapeError("split the kernel at a component precision change");
+    Kernel out(api, wide ? DType::float64 : DType::float32);
+    out << out.lang.math;
+    if (reals) out << out.lang.arithmetic;
+    if (wide)
         out << "#define RDX_PI 3.14159265358979323846\n#define RDX_LN2 0.6931471805599453\n#define RDX_LN10 2.302585092994046\n";
     else
         out << "#define RDX_PI 3.14159265358979323846f\n#define RDX_LN2 0.6931471805599453f\n#define RDX_LN10 2.302585092994046f\n";
     out << scale_ops;
-    if (complex) out << pair_type << complex_ops << complex_extra;
-    else out << real_ops;
-    out << "typedef " << (complex ? "pair_t" : "real") << " value_t;\n";
+    if (pairs) out << pair_type << complex_ops << complex_extra;
+    if (reals) out << real_ops;
     out.begin();
-    for (std::size_t i = 0; i < arrays.size(); ++i) out.arg("const value_t *x"+std::to_string(i));
-    out.arg("value_t *result");
+    for (std::size_t i=0; i<arrays.size(); ++i)
+        out.arg(std::string("const ")+reg_type(arrays[i].dtype())+" *x"+std::to_string(i));
+    for (std::size_t i=0; i<outputs.size(); ++i)
+        out.arg(std::string(reg_type(outputs[i].dtype()))+" *dst"+std::to_string(i));
     out.body(element_count(shape));
-    for (std::size_t j = 0; j < arrays.size(); ++j) {
-        const auto& input = arrays[j].shape();
-        out << "value_t v" << j << "=x" << j << "[";
-        if (input == shape) out << "i";
-        else out << index({shape, broadcast_strides({input, contiguous_strides(input)}, shape)}, "i");
-        out << "];\n";
-    }
+    for (std::size_t j=0; j<arrays.size(); ++j)
+        out << reg_type(arrays[j].dtype()) << " v" << j << "=x" << j << "[" << address(arrays[j],shape) << "];\n";
     auto next = arrays.size();
-    for (auto ins : p.code()) {
+    for (const auto& [ins,compute] : p.code()) {
         const auto op=ins.op;
-        const auto& spec=tensor::info(op);
+        const bool complex=complex_type(compute);
         const auto x="v"+std::to_string(ins.left), y="v"+std::to_string(ins.right);
         const auto z="v"+std::to_string(ins.third);
-        out << "value_t v" << next++ << "=";
+        out << reg_type(p.types()[next]) << " v" << next << "=";
+        ++next;
+        if (tensor::conversion(op)) {
+            if (op==Operation::scale_exponent) out << "rdx_scale_exponent(" << x << ")";
+            else convert_register(out,x,p.types()[ins.left],compute);
+            out << ";\n";
+            continue;
+        }
+        const auto& spec=tensor::info(op);
         if (spec.rule==tensor::ResultRule::predicate || spec.rule==tensor::ResultRule::logical) {
-            if (complex) out << "pair_make(";
-            out << "(real)(";
+            out << "(";
             switch (op) {
                 case Operation::isfinite: case Operation::isinf: case Operation::isnan:
                     if (complex)
@@ -401,16 +234,15 @@ std::string program(ApiKind api, const tensor::Program& p, std::span<const Array
                 case Operation::logical_not: out << x << "==0"; break;
                 default: throw std::invalid_argument("unknown predicate");
             }
-            out << (complex ? "),0)" : ")");
+            out << ")";
         } else if (op==Operation::where) {
-            out << x << (complex ? ".x" : "") << "!=0?" << y << ":" << z;
+            out << x << "!=0?" << y << ":" << z;
         } else if (complex) {
             switch (op) {
-                case Operation::real: out << "pair_make(" << x << ".x,0)"; break;
-                case Operation::imag: out << "pair_make(" << x << ".y,0)"; break;
+                case Operation::real: out << x << ".x"; break;
+                case Operation::imag: out << x << ".y"; break;
                 case Operation::angle: case Operation::magnitude:
-                    out << "pair_make(" << (op==Operation::angle?"atan2":"hypot") << "(" << x
-                        << ".y," << x << ".x),0)";
+                    out << (op==Operation::angle?"atan2":"hypot") << "(" << x << ".y," << x << ".x)";
                     break;
                 default: {
                     auto name=spec.name;
@@ -423,50 +255,48 @@ std::string program(ApiKind api, const tensor::Program& p, std::span<const Array
                     out << ")";
                 }
             }
-        } else if (api==ApiKind::metal && op<=Operation::multiply) {
-            out << (op==Operation::multiply ? "rdx_mul(" : "rdx_add(")
-                << x << (op==Operation::subtract ? ",-" : ",") << y << ")";
+        } else if (out.lang.special && out.lang.special(out,op,x,y,z)) {
+            // The dialect emitted a replacement for the entire expression.
         } else if (op<=Operation::divide) out << x << "+-*/"[static_cast<unsigned>(op)] << y;
         else if (op==Operation::negate) out << "-" << x;
         else if (op==Operation::conj) out << x;
-        else if (op==Operation::multiply_add) {
-            if (api==ApiKind::metal) out << "rdx_add(rdx_mul(" << x << "," << y << ")," << z << ")";
-            else out << "(" << x << "*" << y << ")+" << z;
-        } else if (op==Operation::cbrt && api==ApiKind::metal) {
-            out << "copysign(pow(fabs(" << x << "),1.0f/3.0f)," << x << ")";
-        } else {
+        else if (op==Operation::multiply_add) out << "(" << x << "*" << y << ")+" << z;
+        else {
             if (op==Operation::log1p || op==Operation::expm1) out << x << "==(real)0?" << x << ":";
-            switch (op) {
-                case Operation::abs: out << "fabs"; break;
-                case Operation::nextafter:
-                    out << (api==ApiKind::metal ? "rdx_nextafter" : "nextafter");
-                    break;
-                case Operation::ieee_remainder:
-                    out << (api==ApiKind::metal ? "rdx_ieee_remainder" : "remainder");
-                    break;
-                case Operation::rint: case Operation::floor_divide: case Operation::remainder:
-                case Operation::minimum: case Operation::maximum: case Operation::fmin:
-                case Operation::fmax: case Operation::clip: case Operation::sinpi: case Operation::cospi:
-                case Operation::fractional: case Operation::integral: case Operation::mantissa:
-                case Operation::exponent: case Operation::ldexp: out << "rdx_" << spec.name; break;
-                default: out << spec.name;
-            }
-            out << "(" << x;
+            if (spec.real_symbol.empty()) throw std::invalid_argument("missing real lowering");
+            out << spec.real_symbol << "(" << x;
             if (spec.arity>=2) out << "," << y;
             if (spec.arity==3) out << "," << z;
             out << ")";
         }
         out << ";\n";
     }
-    out << "result[i]=v" << next-1 << ";}";
+    for (std::size_t i=0; i<outputs.size(); ++i)
+        out << "dst" << i << "[" << address(outputs[i],shape) << "]=v" << p.outputs()[i] << ";\n";
+    out << "}";
     return out.finish();
 }
 
-std::string reduction(ApiKind api, const ReductionPlan& plan, DType type, unsigned block, std::size_t groups, bool fp64) {
+std::string mask(ApiKind api, const ReductionPlan& plan, std::size_t origin, bool every) {
+    Kernel out(api,DType::boolean);
+    out.begin();
+    out.arg("const unsigned char* x");
+    out.arg("unsigned char* dst");
+    out.body(plan.rows());
+    out << "unsigned char v=" << (every ? 1 : 0) << ";\n";
+    if (plan.length())
+        out << "idx_t base=" << origin << "ULL+" << index(plan.outer(),"i") << ";\n"
+            << "for(idx_t k=0;k<" << plan.length() << "ULL;++k)v" << (every ? "&=" : "|=")
+            << "(x[base+" << index(plan.inner(),"k") << "]!=0);\n";
+    out << "dst[i]=v;}";
+    return out.finish();
+}
+
+std::string reduction(ApiKind api, const ReductionPlan& plan, DType type, unsigned block, std::size_t groups, bool fp64, std::size_t origin) {
     Kernel out(api,type,fp64);
     out << "#define LANES " << block << "\n#define GROUPS " << groups << "ULL\n#define N "
         << plan.length() << "ULL\n#define CHANNELS " << (complex_type(type) ? 2 : 1) << "\n";
-    out << "FN idx_t base(idx_t r){return " << index(plan.outer(),"r") << ";}\n"
+    out << "FN idx_t base(idx_t r){return " << origin << "ULL+" << index(plan.outer(),"r") << ";}\n"
         << "FN idx_t offset(idx_t k){return " << index(plan.inner(),"k") << ";}\n" << accumulator;
     out.begin();
     out.arg("const real* x");
@@ -495,17 +325,6 @@ std::string reduction(ApiKind api, const ReductionPlan& plan, DType type, unsign
     return out.finish();
 }
 
-std::string component(ApiKind api, DType type, bool phase, std::size_t count) {
-    Kernel out(api,type);
-    if (api == ApiKind::metal && !phase) out << metal_math;
-    out.begin();
-    out.arg("const real* x");
-    out.arg("real* y");
-    out.body(count);
-    out << "y[i]=" << (phase ? "atan2" : "hypot") << "(x[2*i+1],x[2*i]);}";
-    return out.finish();
-}
-
 namespace {
 const char* component_type(DType type) {
     if (type==DType::boolean) return "unsigned char";
@@ -514,17 +333,19 @@ const char* component_type(DType type) {
 }
 } // namespace
 
-std::string cast(ApiKind api, DType from, DType to, std::size_t count) {
+std::string cast(ApiKind api, const View& src, DType to) {
+    const auto from=src.dtype();
     Kernel out(api,to,wide_type(from));
     out.begin();
     out.arg(std::string("const ")+component_type(from)+"* x");
     out.arg(std::string(component_type(to))+"* y");
-    out.body(count);
-    const auto x=complex_type(from) ? "x[2*i]" : "x[i]";
+    out.body(element_count(src.shape()));
+    out << "idx_t j=" << address(src,src.shape()) << ";";
+    const auto x=complex_type(from) ? "x[2*j]" : "x[j]";
     if (to==DType::boolean) {
-        out << "y[i]=(" << x << "!=0" << (complex_type(from) ? " || x[2*i+1]!=0" : "") << ");";
+        out << "y[i]=(" << x << "!=0" << (complex_type(from) ? " || x[2*j+1]!=0" : "") << ");";
     } else if (complex_type(to)) {
-        out << "y[2*i]=" << x << ";y[2*i+1]=" << (complex_type(from) ? "x[2*i+1]" : "0") << ";";
+        out << "y[2*i]=" << x << ";y[2*i+1]=" << (complex_type(from) ? "x[2*j+1]" : "0") << ";";
     } else if (to==DType::int32) {
         // Exponent outputs are always in range. Make accidental invalid
         // conversions deterministic as well.
@@ -553,7 +374,7 @@ std::string copy(ApiKind api, DType type, const Layout& from, std::size_t start,
     return out.finish();
 }
 
-std::string reduce(ApiKind api, DType type, const ReductionPlan& plan, Reduction op, bool wide) {
+std::string reduce(ApiKind api, DType type, const ReductionPlan& plan, Reduction op, bool wide, std::size_t origin) {
     Kernel out(api,type,wide);
     const unsigned channels=complex_type(type) ? 2 : 1;
     out << "#define N " << plan.length() << "ULL\n#define C " << channels << "\n"
@@ -572,7 +393,7 @@ std::string reduce(ApiKind api, DType type, const ReductionPlan& plan, Reduction
         out << ";}";
         return out.finish();
     }
-    out << "idx_t base=(" << index(plan.outer(),"i") << ")*C;\n";
+    out << "idx_t base=(" << origin << "ULL+" << index(plan.outer(),"i") << ")*C;\n";
     if (op==Reduction::product) {
         if (channels==1) out << "real v=1;for(idx_t k=0;k<N;++k)v*=x[base+offset(k)];y[i]=v;";
         else out << R"(
@@ -647,20 +468,7 @@ void rounding(Kernel& out, DType type) {
     // Device-specific bit casts avoid depending on nextafter in OCML.
     const bool wide = wide_type(type);
     out << "FN real previous(real x){return ";
-    switch (out.kind) {
-    case ApiKind::cuda:
-        out << (wide ? "__longlong_as_double(__double_as_longlong(x)-1)" : "__uint_as_float(__float_as_uint(x)-1u)");
-        break;
-    case ApiKind::hip:
-        out << "__builtin_bit_cast(real,__builtin_bit_cast(" << (wide ? "idx_t" : "unsigned") << ",x)-1u)";
-        break;
-    case ApiKind::metal:
-        out << "as_type<float>(as_type<uint>(x)-1u)";
-        break;
-    case ApiKind::opencl:
-        out << (wide ? "as_double(as_ulong(x)-1UL)" : "as_float(as_uint(x)-1u)");
-        break;
-    }
+    out << (wide ? out.lang.previous64 : out.lang.previous32);
     out << R"(;}
 FN int retry(partial_t a,real rounded) {
     acc_t s=a.hi+a.lo,v=s-a.hi,t=(a.hi-(s-v))+(a.lo-v);
@@ -702,12 +510,8 @@ FN partial_t product(partial_t a, acc_t x, acc_t y) {
     } else {
         out << "    acc_t p=x*y;\n    a=add_term(a,p);\n";
         if (wide_type(p.type) || !p.fp64) {
-            if (out.kind == ApiKind::metal) {
-                out << R"(
-    uint ax=as_type<uint>(x)&0x7fffffffu, ay=as_type<uint>(y)&0x7fffffffu;
-    if(ax && ay && (ax<0x800000u || ay<0x800000u || fabs(p)<0x1p-102f)) a.pad=1;
-)";
-            } else {
+            if (out.lang.product_guard) out << out.lang.product_guard;
+            else {
                 out << "    if(x!=0 && y!=0 && fabs(p)<" << (p.fp64 ? "0x1p-969" : "0x1p-102f") << ")a.pad=1;\n";
             }
             out << R"(
@@ -734,8 +538,8 @@ FN total_t step_product(total_t a,pair_t u,pair_t v) {
 }
 
 void store_result(Kernel& out, const Product& p, bool screen) {
-    const auto space = out.kind == ApiKind::metal ? "device " : out.kind == ApiKind::opencl ? "__global " : "";
-    const auto counter = out.kind == ApiKind::metal ? "atomic_uint" : "unsigned";
+    const auto space = out.lang.space;
+    const auto counter = out.lang.counter;
     out << "FN void save(total_t a,idx_t i," << space << "value_t* c," << space << "unsigned* ids,"
         << space << counter << "* pending){\n";
     if (screen) out << R"(
@@ -861,7 +665,7 @@ FN partial_t merge_acc(partial_t a,partial_t b) {
     else {
         out.arg("value_t* dst");
         out.arg("unsigned* ids");
-        out.arg(api==ApiKind::metal ? "atomic_uint* pending" : "unsigned* pending");
+        out.arg(std::string(out.lang.counter)+"* pending");
         if (pass == Pass::refine) out.arg("const unsigned* retry_ids");
     }
     out.group_body();

@@ -8,17 +8,19 @@ namespace {
 
 using namespace radix;
 
-using Steps = std::vector<std::tuple<std::string, std::size_t, std::size_t, std::size_t>>;
-
-tensor::Program program(std::size_t inputs, const Steps& steps) {
-    const auto& names = tensor::operation_names;
+// CPU vector kernels consume a homogeneous block. The adapter packs
+// logical and integer operands into this storage type at its boundary.
+tensor::Program cpu_block(const tensor::TypedProgram& p, DType storage) {
+    if (p.outputs().size()!=1 || p.outputs()[0]+1!=p.types().size())
+        throw ShapeError("expected a single terminal register");
     std::vector<tensor::Instruction> code;
-    for (const auto& [name, i, j, k] : steps) {
-        const auto p = std::find(std::begin(names), std::end(names), name);
-        if (p == std::end(names)) throw py::value_error("unknown expression operation");
-        code.push_back({static_cast<tensor::Operation>(p - names.begin()), i, j, k});
+    for (const auto& [ins,type] : p.code()) {
+        if (tensor::conversion(ins.op) ||
+            (type==DType::boolean ? DType::float32 : type)!=storage)
+            throw ShapeError("invalid CPU register block");
+        code.push_back(ins);
     }
-    return tensor::Program(inputs, std::move(code));
+    return tensor::Program(p.inputs(),std::move(code));
 }
 
 template<class T, class Compute>
@@ -57,22 +59,40 @@ void bind_gpu(py::module_ m) {
     m.def("gpu_empty", [](int device, const py::dtype& dt, Shape shape) {
         return DeviceArray(device,binding::code(dt),std::move(shape));
     });
-    m.def("gpu_copy", [](const DeviceArray& src, const Shape& shape, const Strides& from,
-                         std::size_t start, DeviceArray& dst, const Strides& to, std::size_t origin) {
-        gpu::copy_into(src,{shape,from},start,dst,{shape,to},origin);
+    py::class_<gpu::View>(m,"DeviceView")
+        .def(py::init<DeviceArray>())
+        .def(py::init([](DeviceArray a, Shape shape, Strides steps, std::size_t offset, bool writable) {
+            return gpu::View(std::move(a),{std::move(shape),std::move(steps)},offset,writable);
+        }))
+        .def_property_readonly("shape", [](const gpu::View& v){ return py::tuple(py::cast(v.shape())); })
+        .def_property_readonly("steps", [](const gpu::View& v){ return py::tuple(py::cast(v.layout().strides)); })
+        .def_property_readonly("origin", &gpu::View::origin)
+        .def_property_readonly("writable", &gpu::View::writable)
+        .def("overlaps", &gpu::View::overlaps);
+    m.def("gpu_copy", [](const gpu::View& src, const gpu::View& dst) {
+        gpu::copy_into(src,dst);
     }, py::call_guard<py::gil_scoped_release>());
-    m.def("gpu_reduce", [](const DeviceArray& a, int op, const std::optional<Axes>& axes, bool keep) {
+    m.def("gpu_mask", &gpu::reduce_mask, py::call_guard<py::gil_scoped_release>());
+    m.def("gpu_reduce_into", [](const gpu::View& a, int op, const std::optional<Axes>& axes,
+                               bool keep, const gpu::View& out) {
+        gpu::reduce_into(a,static_cast<Reduction>(op),axes,keep,out);
+    }, py::call_guard<py::gil_scoped_release>());
+    m.def("gpu_reduce", [](const gpu::View& a, int op, const std::optional<Axes>& axes, bool keep) {
         return gpu::reduce(a,static_cast<Reduction>(op),axes,keep);
     }, py::call_guard<py::gil_scoped_release>());
-    m.def("gpu_convert", [](const DeviceArray& a, const py::dtype& dt) {
+    m.def("gpu_convert", [](const gpu::View& a, const py::dtype& dt) {
         const auto target=binding::code(dt);
         py::gil_scoped_release release;
         return gpu::convert(a,target);
     });
-    m.def("gpu_supports", [](int device, const std::string& name, const py::dtype& dt) {
-        const auto& names=tensor::operation_names;
-        auto it=std::find(names.begin(),names.end(),name);
-        return it!=names.end() && gpu::supports(device,static_cast<tensor::Operation>(it-names.begin()),binding::code(dt));
+    m.def("gpu_capability", [](int device, const std::string& name, const py::dtype& dt) {
+        const auto c=gpu::capability(device,name,binding::code(dt));
+        return py::make_tuple(c.supported,c.reason,c.result,c.implementation,c.review);
+    });
+    m.def("gpu_statistics", [](int device) {
+        auto s=gpu::statistics(device);
+        return py::make_tuple(s.launches,s.static_launches,s.compilations,s.synchronizations,s.copies,
+                              s.read_bytes,s.written_bytes,s.host_reviews,s.replayed,s.cuda_static);
     });
     m.def("backend_status", [] {
         py::list out;
@@ -107,13 +127,11 @@ void bind_gpu(py::module_ m) {
     });
     m.def("gpu_clear_cache", &gpu::clear_cache, py::call_guard<py::gil_scoped_release>());
     m.def("gpu_set_cache_limit", &gpu::set_cache_limit, py::call_guard<py::gil_scoped_release>());
-    m.def("gpu_eval", [](const std::vector<DeviceArray>& data, const Steps& steps) {
-        auto p = program(data.size(), steps);
-        py::gil_scoped_release release;
-        return gpu::evaluate(p, data);
-    });
-    m.def("gpu_component", &gpu::component, py::call_guard<py::gil_scoped_release>());
-    m.def("gpu_cast", [](const DeviceArray& a, const py::dtype& t) {
+    m.def("gpu_eval", [](const tensor::TypedProgram& p, const std::vector<gpu::View>& data,
+                        const std::vector<gpu::View>& dest) {
+        gpu::evaluate_into(p,data,dest);
+    }, py::call_guard<py::gil_scoped_release>());
+    m.def("gpu_cast", [](const gpu::View& a, const py::dtype& t) {
         auto target = binding::code(t);
         py::gil_scoped_release release;
         return gpu::cast(a,target);
@@ -126,9 +144,9 @@ void bind_gpu(py::module_ m) {
         return out;
     });
     m.def("gpu_matmul", &gpu::matmul, py::call_guard<py::gil_scoped_release>());
-    m.def("gpu_sum", [](const DeviceArray& a, const std::optional<Axes>& axes, bool keepdims) {
+    m.def("gpu_sum", [](const gpu::View& a, const std::optional<Axes>& axes, bool keepdims) {
         if (a.dtype()<DType::float32) throw py::type_error("sum requires floating inputs");
-        ReductionPlan plan({a.shape(), contiguous_strides(a.shape())}, axes, keepdims);
+        ReductionPlan plan(a.layout(), axes, keepdims);
         auto fn = [&](auto dst) { gpu::sum(a, axes, keepdims,
                                            std::as_writable_bytes(std::span{dst.data(),dst.size()})); };
         if (a.dtype() == DType::complex64) return output<Complex<float>>(plan.shape(), fn);
@@ -141,7 +159,49 @@ void bind_gpu(py::module_ m) {
 
 void bind_tensor(py::module_ m) {
     using namespace radix;
+    using TypedSteps = std::vector<std::tuple<std::string,py::dtype,std::size_t,std::size_t,std::size_t>>;
+    py::class_<tensor::TypedProgram>(m,"TypedProgram")
+        .def(py::init([](const std::vector<py::dtype>& types, const TypedSteps& steps,
+                        const std::vector<std::size_t>& outputs) {
+            std::vector<DType> inputs;
+            for (const auto& t : types) inputs.push_back(binding::code(t));
+            tensor::TypedProgram p(std::move(inputs));
+            for (const auto& [name,t,i,j,k] : steps) {
+                const auto op = name=="cast" ? tensor::Operation::cast : tensor::operation(name);
+                p.append({op,i,j,k},binding::code(t));
+            }
+            for (auto reg : outputs) p.output(reg);
+            return p;
+        }))
+        .def_property_readonly("types", [](const tensor::TypedProgram& p) {
+            py::list result;
+            for (auto type : p.types()) result.append(binding::dtype(type));
+            return py::tuple(result);
+        })
+        .def_property_readonly("outputs", &tensor::TypedProgram::outputs);
     bind_gpu(m);
+    m.def("resolve", [](const std::string& name, const std::vector<py::dtype>& types, bool complex_api) {
+        std::vector<DType> args;
+        for (const auto& t : types) args.push_back(binding::code(t));
+        try {
+            const auto op = tensor::operation(name);
+            if (op==tensor::Operation::none) throw py::value_error("unknown operation");
+            const auto s = tensor::resolve(op,args,complex_api);
+            py::tuple operands(args.size());
+            for (std::size_t i=0; i<args.size(); ++i) operands[i]=binding::dtype(s.operands[i]);
+            return py::make_tuple(binding::dtype(s.compute),binding::dtype(s.result),operands);
+        } catch (const std::invalid_argument& e) {
+            throw py::type_error(e.what());
+        }
+    });
+    m.def("frontends", [] {
+        py::dict result;
+        constexpr const char* names[]{"internal","arithmetic_real","arithmetic","elementary"};
+        for (const auto& op : tensor::operations)
+            result[py::str(op.name)]=py::make_tuple(names[static_cast<int>(op.frontend)],op.complex_api,
+                                                  op.cpu!=tensor::CpuGroup::scalar);
+        return result;
+    });
     m.def("operation_info", [] {
         py::dict result;
         constexpr const char* domains[]{"real","complex","both"};
@@ -151,8 +211,9 @@ void bind_tensor(py::module_ m) {
                                                        rules[static_cast<int>(op.rule)]);
         return result;
     });
-    m.def("evaluate", [](py::tuple args, const Steps& steps, py::handle out) {
-        const auto p = program(args.size(), steps);
+    m.def("evaluate", [](py::tuple args, const tensor::TypedProgram& plan, py::handle out) {
+        if (args.size()!=plan.inputs()) throw ShapeError("incorrect CPU register count");
+        const auto p = cpu_block(plan,binding::code(py::cast<py::array>(args[0]).dtype()));
         return binding::visit_type(args[0], [&]<class T>() -> py::object {
             std::vector<ArrayView<const T>> inputs;
             Shape shape;

@@ -4,7 +4,7 @@ import numpy as np
 
 from . import core
 from ._core import core as _native
-from ._expression import Expression, Operators, function as _function
+from ._expression import FRONTENDS as _frontends, Expression, Operators, function as _function
 from ._core.core import on_gpu as _on_gpu
 
 
@@ -24,10 +24,7 @@ def _operands(*args):
                  else core.astype(x, dt, casting="unsafe") if isinstance(x,Expression) else np.asarray(x,dtype=dt) for x in values)
 
 
-_elementwise = ("add", "subtract", "multiply", "divide", "negate", "conj", "real", "imag",
-                "angle", "sqrt", "exp", "exp2", "expm1", "log", "log1p", "log2", "log10",
-                "pow", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
-                "asinh", "acosh", "atanh", "sincos")
+_elementwise = (*(op for op, (_, cx, _) in _frontends.items() if cx), "sincos")
 for _op in _elementwise:
     globals()[_op] = _function(_op, complex_domain=True)
 abs = _function("magnitude", complex_domain=True)

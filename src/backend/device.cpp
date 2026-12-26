@@ -1,7 +1,7 @@
 #include "driver.hpp"
 #include <radix/core/execution.hpp>
 #include <limits>
-#include "numeric/accumulator.hpp"
+#include "review.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -92,12 +92,12 @@ struct Discovery {
 const Discovery& discovery() {
     static const auto value=[] {
         Discovery result;
-        auto probe=[&](const char* name, void (*discover)(Drivers&)) {
+        auto probe=[&](const char* name, void (*discover)(Drivers&, std::string&)) {
             auto before=result.drivers.size();
             std::string reason;
             if (!discover) reason="backend not built";
             else {
-                try { discover(result.drivers); }
+                try { discover(result.drivers,reason); }
                 catch (const std::runtime_error& e) { reason=e.what(); }
                 if (result.drivers.size()==before && reason.empty())
                     reason="no usable device or runtime found";
@@ -132,6 +132,8 @@ const Discovery& discovery() {
 
 const Drivers& drivers() { return discovery().drivers; }
 
+}  // namespace
+
 Driver& driver(int device) {
     if (device < 0 || static_cast<std::size_t>(device) >= drivers().size())
         throw std::invalid_argument("GPU index unavailable");
@@ -144,19 +146,6 @@ std::size_t width(DType type) {
     return (wide_type(type) ? 8u : 4u) * (complex_type(type) ? 2u : 1u);
 }
 
-template<Real T>
-std::vector<T> host_copy(const Array& array) {
-    std::vector<T> data(array.bytes()/sizeof(T));
-    array.download(std::as_writable_bytes(std::span{data}));
-    return data;
-}
-
-}  // namespace
-
-struct Access {
-    static void* get(const Array& a) { return a.memory_.get(); }
-};
-
 std::vector<Device> devices() {
     std::vector<Device> result;
     for (auto& d : drivers()) result.push_back(d->desc);
@@ -165,19 +154,11 @@ std::vector<Device> devices() {
 
 std::vector<BackendStatus> backend_status() { return discovery().status; }
 
-bool supports(int device, tensor::Operation op, DType type) {
-    const auto& d=driver(device).desc;
-    if (op<tensor::Operation::add || op>=tensor::Operation::count ||
-        type<DType::float32 || type>DType::complex128 || (wide_type(type) && !d.fp64)) return false;
-    const auto excluded=complex_type(type) ? tensor::Domain::real : tensor::Domain::complex;
-    return tensor::info(op).domain!=excluded &&
-        (op!=tensor::Operation::divide || type!=DType::float32 || d.accurate_divide);
-}
-
 void synchronize(int device) {
     auto& d = driver(device);
     std::lock_guard lock(d.mutex);
     d.synchronize();
+    ++d.stats.synchronizations;
 }
 
 PoolInfo pool_info(int device) { return driver(device).pool->info(); }
@@ -211,6 +192,7 @@ void Array::upload(std::span<const std::byte> data) {
     auto& d = driver(device_);
     std::lock_guard lock(d.mutex);
     d.write(memory_.get(), data);
+    d.stats.written_bytes += data.size();
 }
 
 void Array::download(std::span<std::byte> data) const {
@@ -219,151 +201,17 @@ void Array::download(std::span<std::byte> data) const {
     auto& d = driver(device_);
     std::lock_guard lock(d.mutex);
     d.read(memory_.get(), data);
-}
-
-Array evaluate(const tensor::Program& p, std::span<const Array> inputs) {
-    if (inputs.empty() || inputs.size() != p.inputs()) throw ShapeError("incorrect GPU input count");
-    const auto device = inputs.front().device();
-    const auto type = inputs.front().dtype();
-    auto& d = driver(device);
-    if (d.api_kind==ApiKind::metal && p.inputs()>30) throw ShapeError("Metal input limit exceeded");
-    Shape shape;
-    std::vector<void*> args;
-    for (const auto& a : inputs) {
-        if (a.device() != device || a.dtype() != type) throw std::invalid_argument("GPU inputs must match");
-        shape = broadcast_shape(shape, a.shape());
-        args.push_back(Access::get(a));
-    }
-    if (type<DType::float32) throw std::invalid_argument("invalid expression computation type");
-    p.validate_domain(complex_type(type));
-    for (auto op : p.code())
-        if (op.op == tensor::Operation::divide && type == DType::float32 && !d.desc.accurate_divide)
-            throw std::invalid_argument("device cannot guarantee correctly rounded FP32 division");
-    Array result(device, type, shape);
-    if (!result.bytes()) return result;
-    args.push_back(Access::get(result));
-    auto src = source::program(d.api_kind, p, inputs, shape);
-    std::lock_guard lock(d.mutex);
-    d.launch(src, args, element_count(shape), 0);
-    return result;
-}
-
-namespace {
-
-template<Real T, Real Partial>
-void finish_sum(const Array& src, const ReductionPlan& plan, std::size_t groups,
-                const std::vector<std::array<Partial,4>>& partials, std::span<std::byte> dst) {
-    std::vector<T> host;
-    const auto channels = complex_type(src.dtype()) ? 2u : 1u;
-    for (std::size_t row = 0; row < plan.rows()*channels; ++row) {
-        using Acc = numeric::Accumulator<T>;
-        Acc value;
-        for (auto i = row*groups; i < (row+1)*groups; ++i) {
-            const auto& v = partials[i];
-            value.merge(Acc::bounded(v[0], v[1], v[2]));
-        }
-        const auto result = value.finish(plan.length(), [&](std::size_t i) {
-            if (host.empty()) host = host_copy<T>(src);
-            const auto index = plan.base(row/channels) + plan.offset(i);
-            return std::pair{host[channels*index + row%channels], T{1}};
-        });
-        std::memcpy(dst.data()+row*sizeof(T), &result, sizeof(T));
-    }
+    d.stats.read_bytes += data.size();
 }
 
 using source::Product;
 using source::Pass;
 
 void submit(Driver& d, const std::string& code, std::span<void* const> args,
-            std::size_t count, unsigned block = 0) {
+            std::size_t count, unsigned block) {
     std::lock_guard lock(d.mutex);
     d.launch(code, args, count, block);
 }
-
-template<Real T, class Pair>
-T channel_product(std::size_t k, unsigned channels, unsigned ch, const Pair& pair) {
-    return numeric::products<T>(k*channels, [&](auto term) {
-        const auto part = term%channels;
-        const auto [x,y] = pair(term/channels);
-        return std::pair{part && !ch ? -x[part] : x[part], y[part^ch]};
-    });
-}
-
-// Fetch just the requested row/column pairs for sparse exceptions. For a
-// dense replay it is cheaper to download each input once. Neither path
-// needs the old output, even if only one component was ambiguous.
-template<Real T>
-void repair(const Array& left, const Array& right, Array& dst, const Array& ids,
-            const Product& p, std::size_t count) {
-    const unsigned channels = complex_type(p.type) ? 2 : 1;
-    const auto device = left.device();
-    auto& d = driver(device);
-    std::vector<T> a, b, pairs, corrected(count*channels);
-    std::vector<unsigned> cells;
-    if (count < (p.m + p.n)/2 && count <= (8u << 20)/width(p.type)/p.k) {
-        Array packed(device, p.type, {count, p.k, 2});
-        void* args[]{Access::get(left), Access::get(right), Access::get(ids), Access::get(packed)};
-        submit(d,source::gather(d.api_kind,p,count),args,count*p.k);
-        pairs = host_copy<T>(packed);
-    } else {
-        cells.resize(count);
-        {
-            std::lock_guard lock(d.mutex);
-            d.read(Access::get(ids), std::as_writable_bytes(std::span{cells}));
-        }
-        a = host_copy<T>(left);
-        b = host_copy<T>(right);
-    }
-    const auto work = count > std::numeric_limits<std::size_t>::max()/p.k
-        ? std::numeric_limits<std::size_t>::max() : count*p.k;
-    const auto team = execution::current_context().schedule(work,count,2*sizeof(T),execution::Work::reduction);
-    execution::parallel_for(count, team.workers, [&](std::size_t i) {
-        for (unsigned ch=0; ch<channels; ++ch) {
-            corrected[i*channels+ch] = channel_product<T>(p.k,channels,ch,[&](auto j) {
-                if (!pairs.empty()) {
-                    auto x = pairs.data()+2*channels*(i*p.k+j);
-                    return std::pair{x,x+channels};
-                }
-                const auto cell=cells[i];
-                return std::pair{a.data()+channels*((cell/p.n)*p.k+j),
-                                 b.data()+channels*(j*p.n+cell%p.n)};
-            });
-        }
-    });
-    Array patch(device,p.type,{count});
-    patch.upload(std::as_bytes(std::span{corrected}));
-    void* args[]{Access::get(ids),Access::get(patch),Access::get(dst)};
-    submit(d,source::scatter(d.api_kind,p.type,count),args,count);
-}
-
-template<Real T, Real Partial>
-void finish_dot(const Array& left, const Array& right, const Array& parts, std::span<std::byte> dst) {
-    const auto channels = complex_type(left.dtype()) ? 2u : 1u;
-    const auto k = left.shape()[0];
-    std::vector<std::array<Partial,4>> sums(parts.bytes()/(4*sizeof(Partial)));
-    parts.download(std::as_writable_bytes(std::span{sums}));
-    std::vector<T> x,y;
-    for (unsigned ch=0; ch<channels; ++ch) {
-        using Acc = numeric::Accumulator<T>;
-        Acc total;
-        bool underflow = false;
-        for (auto i=ch; i<sums.size(); i+=channels) {
-            const auto& v=sums[i];
-            total.merge(Acc::bounded(v[0],v[1],v[2]));
-            underflow |= v[3]!=0;
-        }
-        auto terms = [&](std::size_t term) {
-            if (x.empty()) { x=host_copy<T>(left); y=host_copy<T>(right); }
-            const auto part = term%channels;
-            return std::pair{part && !ch ? -x[term] : x[term], y[term-part+(part^ch)]};
-        };
-        const T result = underflow ? numeric::exact<T>(k*channels,terms)
-                                   : total.finish(k*channels,terms);
-        std::memcpy(dst.data()+ch*sizeof(T),&result,sizeof(T));
-    }
-}
-
-}  // namespace
 
 void dot(const Array& a, const Array& b, std::span<std::byte> dst) {
     if (a.dtype()<DType::float32 || a.device()!=b.device() || a.dtype()!=b.dtype())
@@ -378,15 +226,23 @@ void dot(const Array& a, const Array& b, std::span<std::byte> dst) {
     Array parts(a.device(),plan.fp64 ? DType::float64 : DType::float32,
                 {groups,complex_type(plan.type) ? 8u : 4u});
     void* args[]{Access::get(a),Access::get(b),Access::get(parts)};
-    submit(d,source::product(d.api_kind,plan,Pass::dot,groups),args,groups*plan.lanes,plan.lanes);
-    if (!plan.fp64) finish_dot<float,float>(a,b,parts,dst);
-    else if (wide_type(plan.type)) finish_dot<double,double>(a,b,parts,dst);
-    else finish_dot<float,double>(a,b,parts,dst);
+    bool submitted = false;
+    if (d.api_kind==ApiKind::cuda && !complex_type(plan.type)) {
+        std::lock_guard lock(d.mutex);
+        submitted = d.fixed(wide_type(plan.type) ? "dot_f64" : "dot_f32",args,groups*plan.lanes,k);
+    }
+    if (!submitted)
+        submit(d,source::product(d.api_kind,plan,Pass::dot,groups),args,groups*plan.lanes,plan.lanes);
+    review::dot(a,b,parts,dst);
 }
 
 void sum(const Array& src, const std::optional<Axes>& axes, bool keepdims, std::span<std::byte> dst) {
+    sum(View(src),axes,keepdims,dst);
+}
+
+void sum(const View& src, const std::optional<Axes>& axes, bool keepdims, std::span<std::byte> dst) {
     if (src.dtype()<DType::float32) throw std::invalid_argument("sum requires floating inputs");
-    const ReductionPlan plan({src.shape(), contiguous_strides(src.shape())}, axes, keepdims);
+    const ReductionPlan plan(src.layout(), axes, keepdims);
     if (dst.size() != memory::checked_product(plan.rows(), width(src.dtype())))
         throw ShapeError("incorrect GPU reduction output size");
     if (!plan.rows()) return;
@@ -397,101 +253,79 @@ void sum(const Array& src, const std::optional<Axes>& axes, bool keepdims, std::
     const auto count = memory::checked_product(plan.rows(), groups*(complex_type(src.dtype()) ? 2 : 1));
     const auto n = memory::checked_product(count, block);
     Array temp(src.device(), d.desc.fp64 ? DType::float64 : DType::float32, {count,4});
-    const auto code = source::reduction(d.api_kind, plan, src.dtype(), block, groups, d.desc.fp64);
+    const auto code = source::reduction(d.api_kind, plan, src.dtype(), block, groups, d.desc.fp64, src.origin());
     {
         std::lock_guard lock(d.mutex);
-        void* args[]{Access::get(src), Access::get(temp)};
+        void* args[]{Access::get(src.storage()), Access::get(temp)};
         d.launch(code, args, n, block);
     }
-    if (!d.desc.fp64) {
-        // FP32-only hardware. Merge the two components and their absolute
-        // error bounds in binary64 on the host, with the same replay guard.
-        std::vector<std::array<float,4>> partials(count);
-        temp.download(std::as_writable_bytes(std::span{partials}));
-        return finish_sum<float>(src, plan, groups, partials, dst);
-    }
-    std::vector<std::array<double,4>> partials(count);
-    temp.download(std::as_writable_bytes(std::span{partials}));
-    if (wide_type(src.dtype())) finish_sum<double>(src, plan, groups, partials, dst);
-    else finish_sum<float>(src, plan, groups, partials, dst);
+    review::sum(src,plan,groups,temp,dst);
 }
 
-Array component(const Array& a, bool phase) {
-    if (!complex_type(a.dtype())) throw std::invalid_argument("expected a complex device array");
-    Array result(a.device(), wide_type(a.dtype()) ? DType::float64 : DType::float32, a.shape());
-    if (!a.bytes()) return result;
-    auto& d = driver(a.device());
-    const auto n = element_count(a.shape());
-    const auto src = source::component(d.api_kind,a.dtype(),phase,n);
-    void* args[]{Access::get(a),Access::get(result)};
-    std::lock_guard lock(d.mutex);
-    d.launch(src,args,n,0);
-    return result;
-}
-
-Array cast(const Array& a, DType target) {
-    if (target == a.dtype()) return a;
+Array cast(const View& a, DType target) {
     if (!can_cast(a.dtype(), target)) throw std::invalid_argument("lossy GPU conversion");
     return convert(a,target);
 }
 
-Array convert(const Array& a, DType target) {
-    if (target==a.dtype()) return a;
+Array convert(const View& a, DType target) {
     Array result(a.device(),target,a.shape());
-    if (!a.bytes()) return result;
-    auto& d = driver(a.device());
-    const auto n = element_count(a.shape());
-    const auto src = source::cast(d.api_kind,a.dtype(),target,n);
-    void* args[]{Access::get(a),Access::get(result)};
-    std::lock_guard lock(d.mutex);
-    d.launch(src,args,n,0);
+    if (!result.bytes()) return result;
+    if (a.dtype()==target) {
+        copy_into(a,View(result));
+        return result;
+    }
+    auto& d=driver(a.device());
+    void* args[]{Access::get(a.storage()),Access::get(result)};
+    submit(d,source::cast(d.api_kind,a,target),args,element_count(a.shape()));
     return result;
 }
 
-void copy_into(const Array& src, const Layout& from, std::size_t start,
-               Array& dst, const Layout& to, std::size_t origin) {
-    if (src.device()!=dst.device() || src.dtype()!=dst.dtype() || from.shape!=to.shape)
-        throw ShapeError("copy requires matching devices, formats and shapes");
-    auto validate=[](const Array& a, const Layout& view, std::size_t offset) {
-        auto [lo,hi]=offset_range(view.shape,view.strides);
-        auto n=element_count(a.shape());
-        if (offset>n || (hi>=0 && (static_cast<std::size_t>(-lo)>offset ||
-            static_cast<std::size_t>(hi)>=n-offset))) throw ShapeError("device view exceeds storage");
-    };
-    validate(src,from,start);
-    validate(dst,to,origin);
-    const auto n=element_count(from.shape);
-    if (!n) return;
-    if (!non_overlapping(to.shape,to.strides) || Access::get(src)==Access::get(dst))
-        throw ShapeError("overlapping device output");
-    auto& d=driver(src.device());
-    void* args[]{Access::get(src),Access::get(dst)};
-    submit(d,source::copy(d.api_kind,src.dtype(),from,start,to,origin),args,n);
-}
-
-Array reduce(const Array& a, Reduction op, const std::optional<Axes>& axes, bool keep) {
-    if (a.dtype()<DType::float32 || op<Reduction::sum || op>Reduction::norm)
+namespace {
+DType reduction_type(DType t, Reduction op) {
+    if (t<DType::float32 || op<Reduction::sum || op>Reduction::norm)
         throw std::invalid_argument("invalid reduction type or operation");
-    const ReductionPlan plan({a.shape(),contiguous_strides(a.shape())},axes,keep);
+    if (op==Reduction::norm) return wide_type(t) ? DType::float64 : DType::float32;
+    return t;
+}
+}  // namespace
+
+void reduce_into(const View& a, Reduction op, const std::optional<Axes>& axes, bool keep, const View& dst) {
+    const ReductionPlan plan(a.layout(),axes,keep);
+    const auto type=reduction_type(a.dtype(),op);
+    if (dst.dtype()!=type || a.device()!=dst.device() || !dst.writable() || dst.shape()!=plan.shape())
+        throw ShapeError("invalid reduction destination");
     if (op==Reduction::minimum || op==Reduction::maximum) {
         if (complex_type(a.dtype())) throw std::invalid_argument("unordered complex reduction");
         if (!plan.length() && plan.rows()) throw ShapeError("empty extrema reduction");
     }
-    auto type=op==Reduction::norm ? (wide_type(a.dtype())?DType::float64:DType::float32) : a.dtype();
-    Array dst(a.device(),type,plan.shape());
-    if (!dst.bytes()) return dst;
+    if (!plan.rows()) return;
+    if (dst.origin() || !is_contiguous(dst.shape(),dst.layout().strides) ||
+        element_count(dst.storage().shape())!=plan.rows() || (op!=Reduction::sum && a.overlaps(dst))) {
+        copy_into(View(reduce(a,op,axes,keep)),dst);
+        return;
+    }
     if (op==Reduction::sum) {
-        std::vector<std::byte> data(dst.bytes());
+        auto storage=dst.storage();
+        std::vector<std::byte> data(storage.bytes());
         sum(a,axes,keep,data);
-        dst.upload(data);
-        return dst;
+        storage.upload(data);
+        return;
     }
     auto& d=driver(a.device());
-    // Empty groups use a kernel with no source reads. Some drivers require
-    // a valid buffer for every argument even when the group length is zero.
-    void* args[]{Access::get(a.bytes()?a:dst),Access::get(dst)};
-    submit(d,source::reduce(d.api_kind,a.dtype(),plan,op,d.desc.fp64),args,plan.rows());
+    // Empty groups need a valid dummy buffer on some drivers.
+    void* args[]{Access::get(plan.length()?a.storage():dst.storage()),Access::get(dst.storage())};
+    submit(d,source::reduce(d.api_kind,a.dtype(),plan,op,d.desc.fp64,a.origin()),args,plan.rows());
+}
+
+Array reduce(const View& a, Reduction op, const std::optional<Axes>& axes, bool keep) {
+    const ReductionPlan plan(a.layout(),axes,keep);
+    Array dst(a.device(),reduction_type(a.dtype(),op),plan.shape());
+    reduce_into(a,op,axes,keep,View(dst));
     return dst;
+}
+
+Array reduce(const Array& a, Reduction op, const std::optional<Axes>& axes, bool keep) {
+    return reduce(View(a),op,axes,keep);
 }
 
 Array matmul(const Array& a, const Array& b) {
@@ -540,10 +374,7 @@ Array matmul(const Array& a, const Array& b) {
         ids = Array(a.device(),DType::float32,{count});
         count = run(Pass::refine,count,&previous);
     }
-    if (count) {
-        if (wide_type(a.dtype())) repair<double>(a,b,result,ids,p,count);
-        else repair<float>(a,b,result,ids,p,count);
-    }
+    if (count) review::matrix(a,b,result,ids,p,count);
     return result;
 }
 

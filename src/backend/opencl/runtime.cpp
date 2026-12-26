@@ -64,6 +64,7 @@ struct Runtime final : Driver {
 
     cl_kernel compile(const std::string& src) {
         if (auto it = kernels.find(src); it != kernels.end()) return it->second;
+        ++stats.compilations;
         const char* string = src.c_str();
         cl_int status{};
         auto prog = api().CreateProgramWithSource(context, 1, &string, nullptr, &status);
@@ -119,6 +120,7 @@ struct Runtime final : Driver {
     void launch(const std::string& source, std::span<void* const> args, std::size_t count,
                 unsigned block) override {
         auto kernel = compile(source);
+        ++stats.launches;
         for (cl_uint i = 0; i < args.size(); ++i) {
             auto arg = static_cast<cl_mem>(args[i]);
             check(api().SetKernelArg(kernel, i, sizeof(arg), &arg), "set buffer argument");
@@ -137,7 +139,7 @@ struct Runtime final : Driver {
 
 }  // namespace
 
-void discover_opencl(Drivers& result) {
+void discover_opencl(Drivers& result, std::string& reason) {
     if (!api().available) return;
     cl_uint n{};
     auto status = api().GetPlatformIDs(0,nullptr,&n);
@@ -146,17 +148,17 @@ void discover_opencl(Drivers& result) {
     if (!n) return;
     std::vector<cl_platform_id> platforms(n);
     check(api().GetPlatformIDs(n, platforms.data(), nullptr), "platforms");
+    int i = -1;
     for (auto platform : platforms) {
         if (api().GetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 0, nullptr, &n) != CL_SUCCESS || !n) continue;
         std::vector<cl_device_id> ids(n);
         check(api().GetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, n, ids.data(), nullptr), "devices");
         for (auto id : ids) {
+            ++i;
             try {
                 if (info<cl_bool>(id, CL_DEVICE_AVAILABLE) && info<cl_bool>(id, CL_DEVICE_COMPILER_AVAILABLE))
                     result.push_back(std::make_unique<Runtime>(id));
-            } catch (const std::runtime_error&) {
-                // A nonconforming device must not disable another vendor's ICD.
-            }
+            } catch (const std::runtime_error& e) { reason += "device "+std::to_string(i)+": "+e.what()+"\n"; }
         }
     }
 }

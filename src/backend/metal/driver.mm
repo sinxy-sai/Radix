@@ -50,6 +50,7 @@ struct MetalDriver final : Driver {
     id<MTLComputePipelineState> pipeline(const std::string& src) {
         NSString* key = [NSString stringWithUTF8String:src.c_str()];
         if (auto existing = pipelines[key]) return existing;
+        ++stats.compilations;
         MTLCompileOptions* options = [MTLCompileOptions new];
         options.fastMathEnabled = NO;
         NSError* error = nil;
@@ -81,18 +82,22 @@ struct MetalDriver final : Driver {
             [encoder endEncoding];
             [cmd commit];
             [cmd waitUntilCompleted];
+            ++stats.launches;
+            ++stats.synchronizations;
             if (cmd.status != MTLCommandBufferStatusCompleted) fail(@"execution",cmd.error);
         }
     }
 };
 }  // namespace
 
-void discover_metal(Drivers& result) {
+void discover_metal(Drivers& result, std::string& reason) {
     @autoreleasepool {
 #if TARGET_OS_OSX
+        int i = -1;
         for (id<MTLDevice> device in MTLCopyAllDevices()) {
+            ++i;
             try { result.push_back(std::make_unique<MetalDriver>(device)); }
-            catch (const std::runtime_error&) {}
+            catch (const std::runtime_error& e) { reason += "device "+std::to_string(i)+": "+e.what()+"\n"; }
         }
 #else
         if (auto device = MTLCreateSystemDefaultDevice()) result.push_back(std::make_unique<MetalDriver>(device));

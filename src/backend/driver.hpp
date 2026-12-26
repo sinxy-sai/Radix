@@ -13,6 +13,7 @@ class Pool;
 struct Driver {
     const ApiKind api_kind;
     Device desc{};
+    Statistics stats{};  // Protected by mutex, including module-cache updates.
     std::mutex mutex;
     std::shared_ptr<Pool> pool;
     explicit Driver(ApiKind kind) : api_kind(kind) {}
@@ -21,15 +22,24 @@ struct Driver {
     virtual void write(void*, std::span<const std::byte>) = 0;
     virtual void read(void*, std::span<std::byte>) = 0;
     virtual void synchronize() = 0;
+    // Return false only before submission. A launch failure is never retried.
+    virtual bool fixed(std::string_view, std::span<void* const>, std::size_t, std::size_t) { return false; }
     virtual void launch(const std::string& source, std::span<void* const> params,
                         std::size_t count, unsigned block) = 0;
 };
 
+struct Access {
+    static void* get(const Array& a) { return a.memory_.get(); }
+};
+Driver& driver(int device);
+std::size_t width(DType type);
+void submit(Driver&, const std::string&, std::span<void* const>, std::size_t, unsigned block = 0);
+
 using Drivers = std::vector<std::unique_ptr<Driver>>;
-void discover_opencl(Drivers&);
-void discover_cuda(Drivers&);
-void discover_hip(Drivers&);
-void discover_metal(Drivers&);
+void discover_opencl(Drivers&, std::string&);
+void discover_cuda(Drivers&, std::string&);
+void discover_hip(Drivers&, std::string&);
+void discover_metal(Drivers&, std::string&);
 
 inline bool complex_type(DType type) { return type == DType::complex64 || type == DType::complex128; }
 inline bool wide_type(DType type) { return type == DType::float64 || type == DType::complex128; }
@@ -51,11 +61,11 @@ enum class Pass { tiled, row, refine, dot };
 std::string product(ApiKind, const Product&, Pass, std::size_t groups = 1);
 std::string gather(ApiKind, const Product&, std::size_t count);
 std::string scatter(ApiKind, DType, std::size_t count);
-std::string program(ApiKind, const tensor::Program&, std::span<const Array>, const Shape&);
-std::string reduction(ApiKind, const ReductionPlan&, DType, unsigned block, std::size_t groups, bool fp64);
-std::string component(ApiKind, DType, bool phase, std::size_t count);
+std::string program(ApiKind, const tensor::TypedProgram&, std::span<const View>, std::span<const View>);
+std::string mask(ApiKind, const ReductionPlan&, std::size_t origin, bool every);
+std::string reduction(ApiKind, const ReductionPlan&, DType, unsigned block, std::size_t groups, bool fp64, std::size_t origin);
 std::string copy(ApiKind, DType, const Layout&, std::size_t, const Layout&, std::size_t);
-std::string reduce(ApiKind, DType, const ReductionPlan&, Reduction, bool);
-std::string cast(ApiKind, DType from, DType to, std::size_t count);
+std::string reduce(ApiKind, DType, const ReductionPlan&, Reduction, bool, std::size_t origin);
+std::string cast(ApiKind, const View& src, DType to);
 }  // namespace source
 }  // namespace radix::gpu

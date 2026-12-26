@@ -5,6 +5,7 @@ from . import core
 from ._core import core as _native
 
 OPS = _native.operation_info()
+FRONTENDS = _native.frontends()
 ALIASES = dict(negative="negate", absolute="abs", fabs="abs", conjugate="conj",
                power="pow", arcsin="asin", arccos="acos", arctan="atan",
                arctan2="atan2", arcsinh="asinh", arccosh="acosh", arctanh="atanh",
@@ -100,7 +101,7 @@ def operand(x):
 
 class Expression(Operators):
     """The register precision and public result dtype may differ, e.g. for predicates."""
-    __slots__ = ("op", "args", "dtype", "compute", "shape", "_metadata")
+    __slots__ = ("op", "args", "dtype", "compute", "shape", "_metadata", "operands")
 
     def __init__(self, op, *args, dtype=None, complex_domain=False, real_only=False):
         self.op = op
@@ -116,73 +117,107 @@ class Expression(Operators):
             if len(args) != 1:
                 raise ValueError("expected one input")
             self.compute = self.dtype = np.dtype(dtype) if op else types[0]
+            self.operands = types
             return
         if op not in OPS:
             raise ValueError(f"unknown operation {op}")
-        n, domain, rule = OPS[op]
-        if len(args) != n:
-            raise TypeError(f"{op} requires {n} inputs")
-        if rule == "select":
-            if types[0].kind != "b":
-                raise TypeError("where requires a boolean mask")
-            types = types[1:]
-        if rule == "scale":
-            if types[1].kind not in "iu":
-                raise TypeError("ldexp requires an integer exponent")
-            types = types[:1]
-        if rule == "logical" and any(t.kind != "b" for t in types):
-            raise TypeError("logical operations require boolean masks")
-        if complex_domain:
-            types = (np.dtype("c8"), *types)
-        comp = core._result_type(types)
-        mask = all(t.kind == "b" for t in types)
-        if rule == "logical" or mask and (rule == "select" or rule == "predicate"):
-            comp = np.dtype("f4")
-        if (comp.kind == "c" and domain == "real") or (comp.kind != "c" and domain == "complex"):
-            raise TypeError(f"{op} requires {domain} inputs")
-        self.compute = self.dtype = comp
-        if rule in ("predicate", "logical") or rule == "select" and mask:
-            self.dtype = np.dtype(bool)
-        elif rule == "component":
-            self.dtype = np.dtype("f4" if comp.itemsize == 8 else "f8")
-        elif rule == "exponent":
-            self.dtype = np.dtype("i4")
+        self.compute, self.dtype, self.operands = _native.resolve(op, types, complex_domain)
 
 
 def lazy(x):
     return x if isinstance(x, Expression) else Expression(None, x)
 
 
-def _lower(root, device):
-    # A cast, mask, component extraction or precision change ends the current
-    # homogeneous register block. Evaluate those children on the same device.
-    inputs, steps, seen = [], [], {}
+def _validate_node(value):
+    if value._metadata != tuple((a.shape, a.dtype) for a in value.args):
+        raise core.ShapeError("borrowed input shape or dtype changed")
 
-    def emit(value):
-        key = id(value)
+
+def _lower(roots, selected):
+    """Lower a DAG into registers. Boundaries retain the child's original precision."""
+    from . import gpu
+    inputs, steps, seen, materialized = [], [], {}, {}
+    device = f"gpu:{selected}" if selected >= 0 else "cpu"
+
+    def append(op, compute, regs):
+        steps.append((op, compute, *(regs + [regs[0]]*(3-len(regs)))))
+        return -len(steps)
+
+    def emit(value, required):
+        key = id(value), required
         if key in seen:
             return seen[key]
         if isinstance(value, Expression):
-            if value._metadata != tuple((a.shape, a.dtype) for a in value.args):
-                raise core.ShapeError("borrowed input shape or dtype changed")
-        if isinstance(value, Expression) and value.op is None:
-            index = emit(value.args[0])
-        elif (isinstance(value, Expression) and value.op != "cast" and
-              (value is root or value.dtype == value.compute == root.compute)):
-            regs = [emit(a) for a in value.args]
-            steps.append((value.op, *(regs + [regs[0]]*(3-len(regs)))))
-            index = -len(steps)
+            _validate_node(value)
+            if value.op is None:
+                return emit(value.args[0], required)
+            if selected < 0:
+                # CPU vector kernels take one homogeneous register block.
+                inline = value.op != "cast" and (value is roots[0] or
+                          value.dtype == value.compute == roots[0].compute == required)
+            else:
+                # Device precision transitions are scheduled by the native planner.
+                inline = value.op != "cast" or value.operands[0] in gpu._STORAGE
+            if inline and value.op == "cast" and not isinstance(value.args[0], gpu.Array):
+                # Host casts must apply before an unsupported source type reaches the GPU.
+                child = value.args[0]
+                inline = isinstance(child, Expression) and (child.op is not None or
+                                                            isinstance(child.args[0], gpu.Array))
+            if inline:
+                if required != value.dtype:
+                    # Reuse the original register even when another consumer
+                    # requests this node at a different precision.
+                    reg = append("cast", required, [emit(value, value.dtype)])
+                else:
+                    regs = [emit(a, dt) for a, dt in zip(value.args, value.operands)]
+                    reg = append(value.op, value.compute, regs)
+                seen[key] = reg
+                return reg
+            if id(value) not in materialized:
+                materialized[id(value)] = _evaluate(value, None, device, True)
+            value = materialized[id(value)]
+        if required == np.dtype("i4") and value.dtype != required:
+            # Saturate wide exponents before conversion. Wrapping an int64
+            # into int32 changes the direction of overflow or underflow.
+            lower = 0 if value.dtype.kind == "u" else -4096
+            value = np.clip(value, lower, 4096)
+        if selected >= 0:
+            if isinstance(value, gpu.Array) and value.dtype != required:
+                reg = append("cast", required, [emit(value, value.dtype)])
+                seen[key] = reg
+                return reg
+            value = gpu._coerce(value, selected, required)
         else:
-            if isinstance(value, Expression):
-                value = _evaluate(value, None, device, True)
-            inputs.append(value)
-            index = len(inputs) - 1
-        seen[key] = index
-        return index
+            value = np.require(value, dtype=required, requirements=["A"])
+        seen[key] = len(inputs)
+        inputs.append(value)
+        return seen[key]
 
-    emit(root)
-    n = len(inputs)
-    return inputs, [(op, *(i if i >= 0 else n-i-1 for i in regs)) for op, *regs in steps]
+    outputs = [emit(root, root.dtype) for root in roots]
+    def register(i):
+        return i if i >= 0 else len(inputs)-i-1
+    code = [(op, dt, *map(register, regs)) for op, dt, *regs in steps]
+    plan = _native.TypedProgram([x.dtype for x in inputs], code, list(map(register, outputs)))
+    return inputs, plan
+
+
+def _device_graph(roots, outputs, selected, keep):
+    from . import gpu
+    inputs, plan = _lower(roots, selected)
+    targets = [dst if isinstance(dst, gpu.Array) else gpu.empty(x.shape, x.dtype, device=selected)
+               for x, dst in zip(roots, outputs)]
+    _native.gpu_eval(plan, [v._native_view for v in inputs], [v._native_view for v in targets])
+
+    def result(x, target, dst):
+        if isinstance(dst, gpu.Array):
+            return dst
+        if dst is None and (keep or _resident(x)):
+            return target
+        host = target.numpy()
+        if dst is None and not host.ndim:
+            return host.item()
+        return core._write(host, dst)
+    return tuple(map(result, roots, targets, outputs))
 
 
 def _devices(value):
@@ -230,6 +265,13 @@ def function(name, *, complex_domain=False, real_only=False):
     return call
 
 
+def _overlaps(a, b):
+    from . import gpu
+    if isinstance(a, gpu.Array) and isinstance(b, gpu.Array):
+        return a._native_view.overlaps(b._native_view)
+    return isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and np.shares_memory(a, b)
+
+
 def evaluate(expr, *, out=None, device=None):
     """Evaluate single or multiple output graphs, validating destinations first."""
     if isinstance(expr, tuple):
@@ -251,16 +293,20 @@ def evaluate(expr, *, out=None, device=None):
             device = f"gpu:{actual}"
         for i, dst in enumerate(outputs):
             for prev in outputs[:i]:
-                if dst is None or prev is None:
-                    continue
-                if isinstance(dst, gpu.Array) and isinstance(prev, gpu.Array):
-                    overlap = dst._base is prev._base and dst.size and prev.size
-                else:
-                    overlap = isinstance(dst,np.ndarray) and isinstance(prev,np.ndarray) and np.shares_memory(dst,prev)
-                if overlap:
+                if _overlaps(dst, prev):
                     raise core.ShapeError("overlapping tuple outputs")
-        # Evaluate both before writing an output that may alias an input.
-        values = tuple(_evaluate(x, None, device, dst is not None) for x,dst in zip(expr,outputs))
+        selected = core._device(device)
+        if (selected >= 0 and expr and
+                all(isinstance(x, Expression) and x.op not in (None, "cast") for x in expr) and
+                len({x.shape for x in expr}) == 1):
+            return _device_graph(expr, outputs, selected, False)
+        # Evaluate all regions before writing an output that may alias an input.
+        values = [_evaluate(x, None, device, dst is not None) for x, dst in zip(expr, outputs)]
+        # A leaf or no-op cast may return borrowed storage. Snapshot it before
+        # another destination overwrites it, including results without an out.
+        for i, value in enumerate(values):
+            if any(j != i and _overlaps(value, dst) for j, dst in enumerate(outputs)):
+                values[i] = value.copy()
         return tuple(core._write(v, dst) for v, dst in zip(values, outputs))
     return _evaluate(expr, out, device, False)
 
@@ -282,40 +328,38 @@ def _evaluate(expr, out, device, keep_on_device):
         core._validate_out(out, root.shape, root.dtype)
     if isinstance(root, gpu.Array):
         return core._write(root, out)
-    target = f"gpu:{selected}" if selected >= 0 else "cpu"
-    if root.op == "cast":
+    _validate_node(root)
+    if root.op in (None, "cast"):
         child = root.args[0]
         if isinstance(child, Expression) and child.op is None:
-            # Convert a borrowed host input before upload, even for source
-            # types (int64, float16) without resident storage.
-            inputs, steps = _lower(child, target)
+            _validate_node(child)
+            child = child.args[0]
+        if isinstance(child, Expression):
+            child = _evaluate(child, None, device if selected < 0 else f"gpu:{selected}", True)
+        if root.op == "cast":
+            if child.dtype == root.dtype:
+                child = child.copy()
+            elif not isinstance(child, gpu.Array):
+                child = child.astype(root.dtype)
+        if selected >= 0:
+            result = gpu._coerce(child, selected, root.dtype)
+            if resident or keep_on_device or isinstance(out, gpu.Array):
+                return core._write(result, out)
+            result = result.numpy()
         else:
-            inputs, steps = [_evaluate(child, None, target, True)], []
-        # Same-type copy=False is already elided in core.astype. A cast
-        # left in the graph must not return a borrowed view to the caller.
-        if inputs[0].dtype == root.dtype:
-            inputs = [inputs[0].copy()]
-        elif selected >= 0 and not isinstance(inputs[0], gpu.Array):
-            # The casting policy was checked at construction. Do this
-            # explicit host conversion before gpu.asarray's lossless checks.
-            inputs = [inputs[0].astype(root.dtype)]
+            result = np.require(child, dtype=root.dtype, requirements=["A"])
+    elif selected >= 0:
+        return _device_graph((root,), (out,), selected, keep_on_device)[0]
     else:
-        inputs, steps = _lower(root, target)
-    if selected >= 0:
-        values = [gpu._coerce(x, selected, root.compute) for x in inputs]
-        result = gpu.Array(_native.gpu_eval([v._handle for v in values], steps)) if steps else values[0]
-        if result.dtype != root.dtype:
-            result = gpu.Array(_native.gpu_convert(result._handle, root.dtype))
-        if resident or keep_on_device or isinstance(out, gpu.Array):
-            return core._write(result, out)
-        result = result.numpy()
-    else:
-        arrays = tuple(np.require(x, dtype=root.compute, requirements=["A"]) for x in inputs)
-        if steps and out is not None and root.dtype == root.compute:
-            return _native.evaluate(arrays, steps, out)
-        result = _native.evaluate(arrays, steps, None) if steps else arrays[0]
-        if result.dtype != root.dtype:
-            result = result.real.astype(root.dtype)
+        inputs, plan = _lower((root,), selected)
+        compute = np.dtype("f4") if root.compute.kind == "b" else root.compute
+        arrays = tuple(np.require(x, dtype=compute, requirements=["A"]) for x in inputs)
+        if out is not None and root.dtype == compute:
+            return _native.evaluate(arrays, plan, out)
+        result = _native.evaluate(arrays, plan, None)
+        result_type = plan.types[plan.outputs[0]]
+        if result.dtype != result_type:
+            result = result.real.astype(result_type)
     if result.shape != root.shape:
         raise core.ShapeError("borrowed input shape changed")
     if out is None and not keep_on_device and result.ndim == 0:

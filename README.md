@@ -177,6 +177,8 @@ print(core.cpu_profile, core.kernel_for("log", x.dtype, x.size))
 
 启用自适应舍入的初等函数先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
+**0.5.0.dev20** 统一运算注册与类型推导。GPU 逐元素程序直接读写带步长的视图，多输出共享寄存器，CUDA 可同时使用静态 PTX 和 NVRTC。见[执行架构与精度验证](docs/dev20.md)。
+
 **0.5.0.dev19** 修复混合精度乘后加、延迟表达式的复数类型和复数极值计算，扩展基础运算、实数与复数初等函数以及设备数组。见[调用约定与精度验证](docs/dev19.md)。
 
 **0.5.0.dev18** 引入[设备内存池](docs/backends.md#设备内存池)、分块矩阵乘法、并行点积和设备端舍入复核。Python 标量、连续短数组和 `out=` 可直接进入原生内核。详见[与 dev17、NumPy、CPU 和 GPU 数学库的对照](docs/performance-dev18.md)。

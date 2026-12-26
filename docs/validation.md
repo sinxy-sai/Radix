@@ -196,6 +196,10 @@ python -m benchmarks.regression build/reports/paired --out build/reports/paired-
 
 `vs_before` 是候选版本除以基线的逐轮耗时比中位数，`vs_std` 使用同轮的标准库时间作分母。数值小于 1 表示候选更快。`vs_min` 使用每轮最快一批，`std_control` 反映相同标准库循环的波动。汇总对各函数等权使用几何平均。耗时受机器状态影响，先复测异常项并检查对照，再判断是否回退。
 
+## dev20 执行路径验证
+
+[原生测试](../tests/cpp/test_devices.cpp)检查寄存器类型、非法引用、视图范围和四种设备语言的入口。[Python 测试](../tests/python/test_dev20.py)遍历公开支持的实数及复数运算，执行小批量多输出图，验证有符号步长、重叠、独立舍入点、精度复核和 CUDA 两条路径。可分别配置 `RADIX_CUDA_STATIC=ON` 和 `OFF` 后运行同一组测试。运行记录见 [dev20](dev20.md)。
+
 ## dev19 运算和设备验证
 
 [接口回归](../tests/python/test_dev19.py)覆盖乘后加、延迟复数运算、极大值、布尔掩码、类型转换、非连续输出、驻留数组与归约。设备参数按当前可用的驱动入口展开。`gpu.backend_status()` 可以区分未构建和没有发现可用设备的后端。

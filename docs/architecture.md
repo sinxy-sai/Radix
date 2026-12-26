@@ -35,9 +35,9 @@ graph LR
 
 Core 提供[表达式模板](../include/radix/core/expression.hpp)、[指令与寄存器校验](../src/core/array/program.cpp)和[按轴遍历计划](../src/core/array/reduction.cpp)。独立链接 Core 可用内联表达式和 `fold_into`。链接 Tensor 后，[C++ 的 `tensor::execute`](../include/radix/tensor/execute.hpp) 与 [Python 表达式](../python/radix/_expression.py) 都把运算转换为 `tensor::Program`。两者在类型提升前先完成较低精度子树的舍入。CPU 按缓存分块执行，GPU 从同一份指令生成设备代码。Python 的公开运算放在 [tensor.py](../python/radix/tensor.py)，Core 负责类型、布局、内存和执行配置。
 
-[设备层](../src/backend/device.cpp)负责输入校验、广播、存储、编译请求与补偿结果的舍入。[驱动接口](../src/backend/driver.hpp)隔离 OpenCL、CUDA、HIP、Metal 的上下文、缓冲区和命令提交。CPU 保留原生数组、视图和 SIMD 分派。显式设备选择、传输边界及各后端的覆盖范围见[执行后端](backends.md)。
+[设备层](../src/backend/device.cpp)负责设备发现、存储和归约与矩阵计算的提交。[视图和执行计划](../src/backend/execute.cpp)负责校验布局、别名和能力，选择预编译内核或生成设备程序。[复核层](../src/backend/review.cpp)接收带误差界的部分和或需要修正的矩阵元素。它负责主机合并、必要的原始输入回读和结果修正。[驱动接口](../src/backend/driver.hpp)隔离 OpenCL、CUDA、HIP、Metal 的上下文、缓冲区和命令提交。
 
-dev19 的[运算定义](../include/radix/core/program.hpp)为每个操作记录名称、参数个数、数域和结果类型规则。C++ 的 [`tensor::apply`](../include/radix/tensor/apply.hpp) 和 [Python 表达式](../python/radix/_expression.py)根据值参数提升计算类型，在同类型子图之间单独处理转换、布尔掩码、实数分量和整数指数。原有向量内核继续走模块分派，新操作由 [CPU 程序执行器](../src/tensor/program.cpp)或[设备代码生成器](../src/backend/source.cpp)实现。多输出函数由关联的输出节点表示，写回前先完成各结果求值。
+[运算表](../include/radix/core/program.hpp)统一指令标识、输入数量、数域、存储规则、CPU 分派组、公开模块和设备函数符号。C++ 的 [`tensor::apply`](../include/radix/tensor/apply.hpp) 和 [Python 表达式](../python/radix/_expression.py)共用 `resolve`。`TypedProgram` 给每个寄存器记录存储类型，指令保留计算精度，多个结果可以引用同一子图。CPU 适配器将同精度块交给[向量执行器](../src/tensor/program.cpp)。同分量精度下的 GPU 内核可以同时包含实数、复数、布尔和整数寄存器，详见 [dev20](dev20.md)。
 
 [线性代数](linalg.md)、Tensor 与设备层共用[补偿累加器](../src/numeric/accumulator.hpp)及[误差自由变换](../src/numeric/compensated.hpp)。线性代数将 CPU 矩阵乘法的容量、分块与并行预算集中在[打包和调度计划](../src/linalg/kernels/plan.hpp)中，通过初等函数模块计算开方，通过基础算术模块执行精确整数重算。它和初等函数共享[二进制有理数舍入](../src/arithmetic/dyadic.hpp)。单独链接基础算术或初等函数的应用无需依赖线性代数模块。
 
@@ -58,13 +58,13 @@ dev19 的[运算定义](../include/radix/core/program.hpp)为每个操作记录�
 
 ### CUDA 内核如何编译
 
-[构建规则](../cmake/Devices.cmake)用 C++ 编译 CUDA 宿主驱动。内核取决于表达式、类型、布局和形状，因此没有预先编译的 `.cu` 源文件。执行过程如下。
+[构建规则](../cmake/Devices.cmake)保持 CUDA Driver 动态加载。静态和动态两条路径都关闭隐式乘加收缩与次正规数清零，并启用精确除法和开方。
 
-1. [代码生成器](../src/backend/source.cpp)把已校验的指令与布局写成设备源码。CUDA 入口是 `extern "C" __global__ void run(...)`。
-2. [CUDA 驱动](../src/backend/cuda/driver.cpp)动态加载驱动库和 NVRTC，选择编译器与当前设备都支持的计算能力。它将源码字符串以虚拟文件名 `radix.cu` 提交给 NVRTC，取得 PTX。编译选项关闭隐式乘加收缩和次正规数清零。
-3. [CUDA 与 HIP 共用的启动层](../src/backend/native.hpp)将 PTX 交给 CUDA 驱动，查找 `run` 并启动内核。同一设备按生成源码缓存至多 64 个模块。新形状或新表达式可能再次触发编译。
+1. 构建时可由 `nvcc --ptx` 编译 [static.cu](../src/backend/cuda/static.cu)。[嵌入脚本](../cmake/CudaPTX.cmake)将结果写入构建目录下的头文件。连续实数四则、乘后加、显式 FMA 和实数点积可以使用该模块，长度通过内核实参传入。
+2. [通用算法](../src/backend/source.cpp)配合 [CUDA](../src/backend/cuda/codegen.cpp)、[HIP](../src/backend/hip/codegen.cpp)、[OpenCL](../src/backend/opencl/codegen.cpp) 和 [Metal](../src/backend/metal/codegen.cpp) 的语言适配器生成动态内核。融合图、任意布局、复数和分块乘法等使用此路径。[CUDA 驱动](../src/backend/cuda/driver.cpp)选择 NVRTC 和设备共同支持的计算能力，使用虚拟文件名 `radix.cu` 编译为 PTX。
+3. CUDA 驱动加载 PTX 后查找内核并提交。静态模块按设备单独持有。[动态启动层](../src/backend/native.hpp)每个设备按源码缓存至多 64 个模块。已经提交的内核出错会报告失败，避免重复写回。
 
-编译宿主库时无须调用 `nvcc`。运行 CUDA 路径需要驱动和可用的 NVRTC。Metal 也会在运行时编译生成的着色器，因而 C++ 构建通过后仍需实际提交设备运算。
+运行 CUDA 后端需要 NVIDIA 驱动和 NVRTC。无 `nvcc` 时默认只构建动态路径。Metal 运行时还会编译着色器，因此 Apple CI 要求发现设备、实际执行内核并运行独立精度检查。
 
 ### 运行时分派与硬件加速
 

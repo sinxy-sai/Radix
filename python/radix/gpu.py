@@ -43,6 +43,26 @@ class Capability(NamedTuple):
     supported: bool
     reason: str
     result: str
+    implementation: str = ""
+    review: str = "none"
+
+
+class Statistics(NamedTuple):
+    launches: int
+    static_launches: int
+    compilations: int
+    synchronizations: int
+    copies: int
+    read_bytes: int
+    written_bytes: int
+    host_reviews: int
+    replayed: int
+    cuda_static: bool
+
+
+def statistics(device=None):
+    """Cumulative driver counters. Reading them does not wait for the GPU."""
+    return Statistics(*_native.gpu_statistics(_index(device)))
 
 
 _STORAGE = tuple(map(np.dtype, ("?", "i4", "f4", "f8", "c8", "c16")))
@@ -61,8 +81,6 @@ def explain(operation, dtype=np.float32, *, device=None, layout="contiguous"):
         return Capability(False, reason, "")
     if dt not in _STORAGE:
         return no("unsupported device storage")
-    if dt in (np.dtype("f8"), np.dtype("c16")) and not d.fp64:
-        return no("FP64 unavailable")
     if layout not in ("contiguous", "strided", "broadcast"):
         return no("unsupported layout")
     # Unqualified names refer to the native catalogue. A qualified call
@@ -86,40 +104,12 @@ def explain(operation, dtype=np.float32, *, device=None, layout="contiguous"):
         if namespace == "complex" and dt.kind in "fc":
             # The complex frontend promotes real arguments before dispatch.
             dt = np.dtype("c8" if dt in (np.dtype("f4"), np.dtype("c8")) else "c16")
-    if op == "abs" and dt.kind == "c":
-        op = "magnitude"
-    if op == "scalbn":
-        op = "ldexp"
-    if op in MULTI:
-        op = MULTI[op][0]
-    if op in _CREATION or op == "copy":
-        pass
-    elif op in ("all", "any"):
-        if dt.kind != "b":
-            return no("boolean mask required")
-    elif op in ("sum", "mean", "prod", "norm", "min", "max", "dot", "vdot", "matmul", "matvec"):
-        if dt.kind not in "fc":
-            return no("floating computation required")
-        if dt.kind == "c" and op in ("min", "max", "matvec"):
-            return no("real inputs required")
-    elif op in OPS:
-        _, domain, rule = OPS[op]
-        if rule == "logical" and dt.kind != "b":
-            return no("boolean mask required")
-        if domain == "complex" and dt.kind != "c":
-            return no("complex inputs required")
-        if domain == "real" and dt.kind == "c":
-            return no("real inputs required")
-        if dt.kind == "i" or dt.kind == "b" and rule not in ("select", "logical", "predicate"):
-            return no("specify floating computation dtype after promotion")
-        if op == "divide" and dt == np.dtype("f4") and not d.accurate_divide:
-            return no("correctly rounded FP32 division unavailable")
-        if dt.kind in "fc" and not _native.gpu_supports(d.index, op, dt):
-            return no("unsupported computation type")
-    else:
-        return no("unknown operation")
-    location = "host" if op in (*_REDUCTIONS, "dot", "vdot") else "device"
-    return Capability(True, "", location)
+    parts = MULTI.get(op, (op,))
+    for part in parts:
+        status = Capability(*_native.gpu_capability(d.index, part, dt))
+        if not status.supported:
+            return no(status.reason)
+    return status
 
 
 def supports(operation, dtype=np.float32, *, device=None, layout="contiguous"):
@@ -153,19 +143,20 @@ def _strides(shape):
 
 class Array(Operators):
     """A signed-stride view retaining its device allocation, including for empty slices."""
-    __slots__ = ("_base", "_shape", "_steps", "_origin", "_writeable")
+    __slots__ = ("_base", "_native_view")
 
     def __init__(self, handle):
         self._base = handle
-        self._shape = handle.shape
-        self._steps = _strides(self.shape)
-        self._origin = 0
-        self._writeable = True
+        self._native_view = _native.DeviceView(handle)
 
+    @property
+    def _steps(self): return self._native_view.steps
+    @property
+    def _origin(self): return self._native_view.origin
     @property
     def device(self): return self._base.device
     @property
-    def shape(self): return self._shape
+    def shape(self): return self._native_view.shape
     @property
     def dtype(self): return self._base.dtype
     @property
@@ -177,7 +168,7 @@ class Array(Operators):
     @property
     def strides(self): return tuple(s*self.dtype.itemsize for s in self._steps)
     @property
-    def writeable(self): return self._writeable
+    def writeable(self): return self._native_view.writable
     @property
     def T(self): return self.transpose()
     @property
@@ -185,11 +176,10 @@ class Array(Operators):
         return not self.size or all(n <= 1 or a == b for n,a,b in zip(self.shape,self._steps,_strides(self.shape)))
 
     def _view(self, shape, steps, origin, writeable=None):
-        v = Array(self._base)
-        v._shape = tuple(shape)
-        v._steps = tuple(steps)
-        v._origin = origin if v.size else 0
-        v._writeable = self.writeable if writeable is None else writeable
+        v = Array.__new__(Array)
+        v._base = self._base
+        v._native_view = _native.DeviceView(self._base, shape, steps, origin if math.prod(shape) else 0,
+                                            self.writeable and writeable is not False)
         return v
 
     def __getitem__(self, key):
@@ -263,11 +253,7 @@ class Array(Operators):
         core._validate_out(self, src.shape, src.dtype)
         if src.device != self.device:
             raise ValueError("cross-device output")
-        if src is self:
-            return self
-        if src._base is self._base:
-            src = src.copy()
-        _native.gpu_copy(src._base, self.shape, src._steps, src._origin, self._base, self._steps, self._origin)
+        _native.gpu_copy(src._native_view, self._native_view)
         return self
 
     def copy(self):
@@ -331,7 +317,7 @@ def _coerce(x, device, dtype):
     if isinstance(x, Array):
         if x.device != device:
             raise ValueError("cross-device input")
-        return x if x.dtype == dtype else Array(_native.gpu_convert(x._handle, dtype))
+        return x if x.dtype == dtype else Array(_native.gpu_convert(x._native_view, dtype))
     return asarray(x, device=device, dtype=dtype)
 
 
@@ -358,7 +344,7 @@ def asarray(x, *, device=None, dtype=None):
         dtype = np.dtype(dtype)
         if dtype not in _STORAGE:
             raise TypeError("unsupported GPU storage type")
-        return Array(_native.gpu_cast(x._handle, dtype))
+        return Array(_native.gpu_cast(x._native_view, dtype))
     a = np.asarray(x)
     if a.dtype.kind not in "biufc":
         raise TypeError("GPU input must be numeric")

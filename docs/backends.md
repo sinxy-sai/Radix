@@ -1,6 +1,6 @@
 # 执行后端
 
-Radix 0.5.0.dev19 默认在 CPU 运行。选择设备会改变表达式和支持该选项的运算的执行位置。未安装 GPU 驱动或运行时编译器时，可以继续使用 CPU。
+Radix 0.5.0.dev20 默认在 CPU 运行。选择设备会改变表达式和支持该选项的运算的执行位置。未安装 GPU 驱动或运行时编译器时，可以继续使用 CPU。
 
 ## 设备选择
 
@@ -26,6 +26,8 @@ for d in gpu.devices():
 - 主机输入在显式设备作用域内默认返回主机结果。含驻留输入的表达式、初等函数和矩阵乘法默认返回驻留数组。传入 NumPy `out=` 或调用 `.numpy()` 可取得主机结果。归约和向量点积默认返回主机结果。逐元素操作、归约、点积、矩阵向量乘法和二维矩阵乘法均接受可写的同设备 `out=`。`gpu.synchronize(d)` 等待已提交的工作。
 - `tensor.lazy`、`tensor.fuse` 和 NumPy 的对应 ufunc 可以组合成一份程序。先组图再调用一次 `.eval()` 可以复用中间寄存器。不同精度的子表达式在提升前完成舍入。
 - 同一进程内，每个设备最多缓存 64 份编译结果。首次执行和形状变化可能触发编译。计时时应分开报告编译、数据传输与重复执行，等待队列完成。
+
+`gpu.statistics(d)` 提供累计的内核提交、静态提交、运行时编译、显式同步、设备复制、主机传输字节数及复核计数。`gpu.explain` 的 `implementation` 区分内置函数、运算符和库内实现，`review` 表示主机合并或条件复核。具体计数和布局边界见 [dev20](dev20.md)。
 
 ## 设备内存池
 
@@ -87,6 +89,7 @@ GPU 上的实数分量可用 FP32，具备 FP64 能力时还可使用 FP64。Met
 | `RADIX_ENABLE_NEON` | AArch64 目标，默认可使用 Advanced SIMD |
 | `RADIX_ENABLE_SVE` | Linux AArch64，编译器支持 SVE，操作系统报告 HWCAP_SVE。仅 SVE 源文件使用 `-march=armv8-a+sve` |
 | `RADIX_ENABLE_OPENCL` | 构建时找到 `CL/cl.h`，可指定 `RADIX_OPENCL_INCLUDE_DIR`。运行时加载系统 OpenCL 驱动并筛选 GPU |
+| `RADIX_CUDA_STATIC` | 默认 `AUTO`，探测 `nvcc` 并尝试预编译固定内核。`ON` 要求 PTX 构建成功，`OFF` 仅使用 NVRTC |
 | `RADIX_ENABLE_CUDA` | 64 位 Windows 或 Linux，CUDA Driver 与 NVRTC 均可加载。Windows 按 `CUDA_PATH` 查找工具包 |
 | `RADIX_ENABLE_HIP` | 64 位 Windows 或 Linux，AMD HIP 6/7 运行时和 COMGR。通过 [HIP R0600 设备属性](https://github.com/ROCm/HIP/blob/rocm-6.4.0/include/hip/hip_runtime_api.h)选择架构，使用 [COMGR](https://github.com/ROCm/llvm-project/blob/amd-staging/amd/comgr/include/amd_comgr.h.in) 编译、链接设备代码，再用 HIP Module API 启动 |
 | `RADIX_ENABLE_METAL` | Apple 平台上用 Objective-C++ 编译，链接 Foundation 和 Metal，运行时编译 MSL |

@@ -1,20 +1,19 @@
 #pragma once
 
+#include <radix/core/program.hpp>
 #include <cstddef>
 #include <string_view>
 
 namespace radix::backend {
 
-enum class Op { none, abs, trunc, floor, ceil, round, add, subtract, multiply, divide, fmod,
-                sqrt, exp, exp2, expm1, log, log2, log10, log1p, pow,
-                sin, cos, tan, asin, acos, atan, atan2, multiply_add, count };
+using Op = tensor::Operation;
 
 enum class Kernel { scalar, avx2, avx2_fma, short_fma, avx512, neon, sve };
 
 // Query the planned contiguous, disjoint array path. Exceptional lanes and
 // incomplete vector groups can still use the scalar implementation.
 [[nodiscard]] Kernel select(Op op, unsigned bits, std::size_t n, bool broadcast = false) noexcept;
-[[nodiscard]] Op operation(std::string_view name) noexcept;
+using tensor::operation;
 [[nodiscard]] const char* kernel_name(Kernel kernel) noexcept;
 [[nodiscard]] const char* cpu_profile() noexcept;
 

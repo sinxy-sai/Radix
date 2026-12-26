@@ -1,5 +1,8 @@
 #include "backend/native.hpp"
 #include <algorithm>
+#ifdef RADIX_CUDA_STATIC
+#include "cuda_static.hpp"
+#endif
 
 namespace radix::gpu {
 namespace {
@@ -109,9 +112,51 @@ struct CudaDriver final : Native<CudaContext> {
         check_native(f.rtc.symbol<int(*)(int*)>("nvrtcGetSupportedArchs")(arch.data()),"NVRTC architectures");
         auto best = std::upper_bound(arch.begin(),arch.end(),capability);
         if (best == arch.begin()) throw std::runtime_error("CUDA architecture unsupported by NVRTC");
+#ifdef RADIX_CUDA_STATIC
+        stats.cuda_static = sizeof(cuda_ptx)>1 && capability>=75;
+#endif
         target = "--gpu-architecture=compute_"+std::to_string(*--best);
         desc = {name,"NVIDIA",bytes,static_cast<unsigned>(attr(16)),true,true,"cuda"};
     }
+
+#ifdef RADIX_CUDA_STATIC
+    void* fixed_module{};
+    ~CudaDriver() override {
+        if (fixed_module && context.enter()) {
+            api.unload(fixed_module);
+            context.leave();
+        }
+    }
+
+    bool fixed(std::string_view name, std::span<void* const> params, std::size_t count,
+               std::size_t length) override {
+        if (!stats.cuda_static) return false;
+        Scope scope(context);
+        if (!fixed_module) {
+            void* module{};
+            const int status = api.load(&module,cuda_ptx);
+            // No compatible binary or PTX revision for this driver.
+            if (status==209 || status==222) {
+                stats.cuda_static = false;
+                return false;
+            }
+            check_native(status,"CUDA static PTX load");
+            fixed_module = module;
+        }
+        void* fn{};
+        check_native(api.lookup(&fn,fixed_module,std::string(name).c_str()),"CUDA static kernel lookup");
+        std::vector<void*> values(params.begin(),params.end()), args;
+        for (auto& ptr : values) args.push_back(&ptr);
+        args.push_back(&length);
+        const auto grid = 1+(count-1)/128;
+        if (grid > 0x7fffffffu) throw ShapeError("CUDA static grid exceeds driver limit");
+        check_native(api.launch(fn,static_cast<unsigned>(grid),1,1,128,1,1,0,nullptr,args.data(),nullptr),
+                     "CUDA static launch");
+        ++stats.launches;
+        ++stats.static_launches;
+        return true;
+    }
+#endif
 
     Memory allocate(std::size_t bytes) override {
         Scope scope(context);
@@ -152,14 +197,15 @@ struct CudaDriver final : Native<CudaContext> {
 };
 }  // namespace
 
-void discover_cuda(Drivers& result) {
+void discover_cuda(Drivers& result, std::string& reason) {
     static const Cuda libs;
     static const Functions api(libs);
     int count{};
-    if (api.init(0) || api.count(&count)) return;
+    check_native(api.init(0),"CUDA initialization");
+    check_native(api.count(&count),"CUDA device count");
     for (int i=0; i<count; ++i) {
         try { result.push_back(std::make_unique<CudaDriver>(api,i)); }
-        catch (const std::runtime_error&) {}
+        catch (const std::runtime_error& e) { reason += "device "+std::to_string(i)+": "+e.what()+"\n"; }
     }
 }
 }  // namespace radix::gpu

@@ -1,6 +1,10 @@
 #include "check.hpp"
+#include "backend/dialect.hpp"
+#include <radix/core/backend.hpp>
 #include "linalg/kernels/plan.hpp"
 #include <radix/tensor.hpp>
+#include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <numeric>
 
@@ -12,6 +16,35 @@ int main() {
                   <= gemm::packing_capacity);
     static_assert(gemm::tile_plan<double>(1024,1024,512,false,true,3).participants == 3);
 
+    using tensor::Operation;
+    for (std::size_t i=0; i<tensor::operations.size(); ++i) {
+        const auto op = static_cast<Operation>(i);
+        check(backend::operation(tensor::info(op).name)==op,"unique operation registry");
+    }
+    tensor::TypedProgram program({DType::float32});
+    const auto valid = program.append({Operation::isfinite,0,0},DType::float32);
+    const auto exponent = program.append({Operation::exponent,0,0},DType::float32);
+    check(program.types()[valid]==DType::boolean && program.types()[exponent]==DType::int32,
+          "typed results");
+    expect_error<ShapeError>([&]{ program.append({Operation::where,0,0,0},DType::float32); },
+                             "where requires a boolean register");
+    expect_error<ShapeError>([&]{ program.append({Operation::ldexp,0,valid},DType::float32); },
+                             "scale rejects boolean exponent");
+    expect_error<ShapeError>([&]{ program.append({Operation::cast,99,0},DType::complex64); },
+                             "cast rejects forward reference");
+    expect_error<ShapeError>([&]{ program.append({Operation::scale_exponent,valid,0},DType::int32); },
+                             "scale conversion requires a real register");
+    expect_error<ShapeError>([&]{ program.output(7); },"invalid result");
+    program.output(valid);
+    program.output(exponent);
+    for (auto api : {gpu::ApiKind::opencl,gpu::ApiKind::cuda,gpu::ApiKind::hip,gpu::ApiKind::metal}) {
+        const bool wide = api!=gpu::ApiKind::metal;
+        const auto text=gpu::source::product(api,{DType::float32,7,31,11,wide},gpu::source::Pass::tiled);
+        check(text.find(gpu::source::dialect(api).entry)!=std::string::npos,"backend entry point");
+        if (!wide) check(text.find("ULL")==std::string::npos && text.find("double")==std::string::npos,
+                         "Metal must not emit 64-bit float or CUDA literals");
+    }
+
     auto devices = gpu::devices();
     expect_error<std::invalid_argument>([&] {
         gpu::Array invalid(static_cast<int>(devices.size()),DType::float32,{});
@@ -21,8 +54,37 @@ int main() {
     std::iota(b.span().begin(),b.span().end(),2.f);
     auto expr = a.view().slice(1,2,3,-1)*b + 1.f;
     auto expected = tensor::execute(expr);
+    Array<float> base({4});
+    Array<std::int64_t> scale({4});
+    const std::array<std::int64_t,4> large{1LL<<40,-(1LL<<40),0x7fffffffLL,3};
+    std::copy(large.begin(),large.end(),scale.data());
+    std::fill_n(base.data(),4,1.f);
+    base.data()[1] = -1.f;
+    for (int device=-1; device<static_cast<int>(devices.size()); ++device) {
+        const auto scaled = tensor::apply<Operation::ldexp>(execution::Context{.device=device},
+                                                           base.view(),scale.view());
+        const auto* r = scaled.data();
+        check(std::isinf(r[0]) && r[0]>0 && r[1]==0 && std::signbit(r[1]) &&
+              std::isinf(r[2]) && r[2]>0 && r[3]==8,"ldexp saturates before narrowing");
+    }
     for (std::size_t i=0; i<devices.size(); ++i) {
         std::cout << devices[i].backend << " " << devices[i].name << std::endl;
+        const int index = static_cast<int>(i);
+        gpu::Array x(index,DType::float32,{3});
+        const std::array<float,3> data{1.f,2.f,4.f};
+        x.upload(std::as_bytes(std::span{data}));
+        expect_error<ShapeError>([&]{ gpu::View v(x,{{3},{-1}},1,false); },"negative offset");
+        expect_error<ShapeError>([&]{ gpu::View v(x,{{3},{0}},0,true); },"zero-stride writer");
+        const gpu::View reverse(x,{{3},{-1}},2,false);
+        const gpu::View mask(gpu::Array(index,DType::boolean,{3}));
+        const gpu::View powers(gpu::Array(index,DType::int32,{3}));
+        const std::array targets{mask,powers};
+        gpu::evaluate_into(program,{&reverse,1},targets);
+        std::array<int,3> exponents{};
+        powers.storage().download(std::as_writable_bytes(std::span{exponents}));
+        check(exponents==std::array{3,2,1},"typed reverse result");
+        const gpu::View ro(powers.storage(),{{3},{1}},0,false);
+        expect_error<ShapeError>([&]{ gpu::copy_into(powers,ro); },"read-only destination");
         auto result = tensor::execute(expr,{.device=static_cast<int>(i)});
         check(std::equal(result.span().begin(),result.span().end(),expected.data()),"C++ GPU expression");
         if (!devices[i].fp64) expect_error<std::invalid_argument>([&] {
