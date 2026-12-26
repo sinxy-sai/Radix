@@ -190,6 +190,31 @@ def test_pool_last_owner_and_limit(d):
 
 
 @on_device
+def test_fp32_small_arguments(d):
+    info = np.finfo(np.float32)
+    tiny = info.smallest_subnormal
+    x = np.array([0., -0., 2.**-30, -2.**-30, .125, -.125, .5, -.5, .75], "f4")
+    a = gpu.asarray(x, device=d)
+    for op in (np.log1p, np.expm1):
+        actual = op(a).eval().numpy()
+        np.testing.assert_array_equal(actual[:4].view("u4"), x[:4].view("u4"))
+        np.testing.assert_allclose(actual, op(x.astype("f8")), rtol=4*info.eps, atol=0)
+    z = np.array([3.e-30+4.e-30j, 3.e30+4.e30j, 0j], "c8")
+    np.testing.assert_allclose(cx.abs(gpu.asarray(z, device=d)).numpy(),
+                               [5.e-30, 5.e30, 0.], rtol=4*info.eps, atol=0)
+    # Check both ties to zero and ties to an even nonzero significand.
+    v = np.array([tiny, -tiny, 3*tiny, info.tiny, info.tiny, -info.tiny, tiny], "f4")
+    w = np.array([.5, .5, .5, .5, -tiny, tiny, info.max], "f4")
+    u, b = (gpu.asarray(t, device=d) for t in (v,w))
+    with np.errstate(under="ignore"):
+        for op in (np.multiply, np.add, np.subtract):
+            np.testing.assert_array_equal(op(u,b).eval().numpy().view("u4"), op(v,w).view("u4"))
+    t = np.array([tiny, tiny, -tiny], "f4")
+    np.testing.assert_equal(gpu.asarray(t, device=d).sum(), tiny)
+    np.testing.assert_equal(linalg.dot(t, np.ones_like(t), device=name(d)), tiny)
+
+
+@on_device
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_product_rounding_and_replay(d, dtype):
     if dtype is np.float64 and not d.fp64:
