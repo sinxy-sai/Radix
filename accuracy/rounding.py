@@ -9,8 +9,12 @@ from pathlib import Path
 import gmpy2 as g
 import numpy as np
 
-from accuracy.check import REFERENCES, neighbors, ulps
+from accuracy.check import REFERENCES as BASE_REFERENCES, neighbors, ulps
 from benchmarks.compare import evaluate
+
+
+REFERENCES = {**BASE_REFERENCES, **{name: getattr(g, name) for name in
+              ("hypot", "cbrt", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh")}}
 
 
 def same(a, b):
@@ -121,6 +125,68 @@ def trig_edges():
     return inputs
 
 
+def origin_edges():
+    """Generate neighborhoods of rounding transitions near zero for binary64."""
+    centers = {}
+    with g.context(precision=224):
+        # For the odd functions solve f(x)-x=(k+1/2)*ulp(x) with its
+        # actual sign. The cubic model supplies the start and derivative.
+        # These estimates only select test inputs. All answers are later
+        # evaluated independently with directed rounding.
+        for name, divisor in (("sin", -6), ("asin", 6), ("tan", 3), ("atan", -3)):
+            group = []
+            for exponent in range(-27, -21):
+                left = g.mpfr(2)**exponent
+                spacing = left * 2**-52
+                for k in range(1024):
+                    offset = (k + .5) * spacing * (1 if divisor > 0 else -1)
+                    x = g.cbrt(offset * divisor)
+                    if x < left:
+                        continue
+                    if x >= 2 * left:
+                        break
+                    for _ in range(2):
+                        x -= (REFERENCES[name](x) - x - offset) * divisor / (3 * x * x)
+                    group.append(float(x))
+            centers[name] = group
+        # cos(x) is just below one. acos(x) is on either side of pi/2.
+        centers["cos"] = [float(g.acos(1 - (k + .5) * g.mpfr(2)**-53)) for k in range(1026)]
+        centers["acos"] = [float(g.cos(g.mpfr(math.pi / 2) + (k + .5) * 2**-52))
+                           for k in range(-1026, 1026)]
+
+    rng = np.random.default_rng(9834)
+    inputs = {}
+    for name, group in centers.items():
+        points = np.asarray(group)
+        for _ in range(4):
+            points = np.unique(neighbors(points, np.float64))
+        seams = [2.**e for e in (-55, -42, -27, -21, -9, -8, -7, -6)]
+        if name not in ("asin", "acos"):
+            seams.extend([16., 4096.])
+        radius = 2.**(-42 if name == "acos" else -7)
+        x = np.concatenate((points, rng.uniform(-radius, radius, 4096), neighbors(seams, np.float64)))
+        inputs[64, name] = (np.concatenate((x, -x)),)
+
+    # Cover exact dyadic ratios and perturb the denominator in either
+    # direction to ensure that a rounded ratio cannot pass as exact.
+    t = inputs[64, "atan"][0]
+    powers = np.resize([-985, -499, -100, 0, 100, 499, 780, 1023], len(t))
+    exponents = np.frexp(t)[1]
+    powers = np.clip(powers, -1021 - exponents, 1023 - exponents)
+    scale = np.ldexp(np.ones_like(t), powers)
+    numerator = t * scale
+    if not np.array_equal(numerator / scale, t):
+        raise ArithmeticError("scaling changed a dyadic ratio")
+    inputs[64, "atan2"] = (np.tile(numerator, 3),
+                           np.concatenate((scale, np.nextafter(scale, 0.), np.nextafter(scale, np.inf))))
+    # For atan, rounding 1+|x| decides whether the first 1/64 cell
+    # applies. Its transition is 64 binary64 steps below x=1/64.
+    seam = neighbors([2.**-6 - 2.**-53], np.float64)
+    extra = np.concatenate((seam, rng.uniform(2.**-7, 2.**-6, 4096)))
+    inputs[64, "atan"] = (np.concatenate((t, extra, -extra)),)
+    return inputs
+
+
 def power_domains(rng, n):
     # Mix near-unit bases, gradual underflow, ordinary and large products.
     x = rng.uniform(.5, 2., n)
@@ -165,10 +231,23 @@ def power_edges():
     return inputs
 
 
-def check(path, samples, count, seed, focused=False, trig=False, power=False):
+def extended_domains(rng, n):
+    x = rng.uniform(-8., 8., n)
+    y = rng.uniform(-8., 8., n)
+    yield "hypot", x, y
+    yield "cbrt", x
+    for name in ("sinh", "cosh", "tanh", "asinh"):
+        yield name, x
+    yield "acosh", 1 + abs(x)
+    yield "atanh", x/8
+
+
+def check(path, samples, count, seed, focused=False, trig=False, power=False, extended=False):
     inputs = {}
     formats = [(64, np.float64)] if focused or trig or power else [(32, np.float32), (64, np.float64)]
     generate = power_domains if power else trig_domains if trig else focused_domains if focused else domains
+    if extended:
+        generate = extended_domains
     for bits, dtype in formats:
         rng = np.random.default_rng([seed, bits])
         for name, *values in generate(rng, samples):
@@ -216,21 +295,27 @@ def main():
                        help="target the seven binary64 circular and inverse functions")
     scope.add_argument("--edges", action="store_true",
                        help="run fixed binary64 trig midpoint and subnormal cases")
+    scope.add_argument("--origin", action="store_true",
+                       help="check binary64 rounding transitions around the origin")
     scope.add_argument("--power", action="store_true", help="target exp, log and pow in binary64")
     scope.add_argument("--power-edges", action="store_true", help="check fixed power and log cases")
+    scope.add_argument("--extended", action="store_true", help="target hypot, cbrt and six hyperbolic functions")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    fixed = args.edges or args.power_edges
+    fixed = args.edges or args.power_edges or args.origin
     if not fixed and not 0 < args.keep <= args.samples:
         parser.error("require 0 < keep <= samples")
     if fixed:
-        rows = compare_cases(args.native, power_edges() if args.power_edges else trig_edges())
+        inputs = origin_edges() if args.origin else power_edges() if args.power_edges else trig_edges()
+        rows = compare_cases(args.native, inputs)
     else:
-        rows = check(args.native, args.samples, args.keep, args.seed, args.focused, args.trig, args.power)
+        rows = check(args.native, args.samples, args.keep, args.seed, args.focused, args.trig, args.power,
+                     args.extended)
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         report = dict(mpfr=g.mpfr_version(), focused=args.focused, trig=args.trig,
-                      edges=args.edges, power=args.power, power_edges=args.power_edges, results=rows)
+                      edges=args.edges, origin=args.origin, power=args.power, power_edges=args.power_edges,
+                      extended=args.extended, results=rows)
         if not fixed:
             report.update(samples=args.samples, keep=args.keep, seed=args.seed)
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -238,7 +323,7 @@ def main():
         print(key, sum(row[key] for row in rows))
     # Require exact agreement for targeted adaptive rounding cases.
     if any(row["max_ulp"] > 1 or row["batch_differences"] or
-           ((args.trig or args.power or fixed) and (row["radix"] or row["batch"])) for row in rows):
+           ((args.trig or args.power or args.extended or fixed) and (row["radix"] or row["batch"])) for row in rows):
         raise SystemExit(1)
 
 

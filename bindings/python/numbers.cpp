@@ -1,6 +1,6 @@
 #include "number_object.hpp"
-#include "arithmetic/integer_division.hpp"
-#include <radix/arithmetic.hpp>
+#include "arithmetic/integer/division.hpp"
+#include <radix/arithmetic/big_int.hpp>
 
 namespace py = pybind11;
 namespace {
@@ -16,17 +16,24 @@ BigInt from_python(PyObject* input) {
         if (small == -1 && PyErr_Occurred()) throw py::error_already_set();
         return BigInt(small);
     }
-    const auto value = py::reinterpret_steal<py::object>(PyNumber_Long(input));
+    const auto value = py::reinterpret_steal<py::object>(PyNumber_Index(input));
     if (!value) throw py::error_already_set();
     const auto bits = value.attr("bit_length")().cast<std::size_t>();
-    const auto bytes = value.attr("__abs__")().attr("to_bytes")((bits + 7) / 8, "little");
-    return BigInt::from_bytes(bytes.cast<std::string>(), overflow < 0);
+    if (bits == 64 && overflow > 0) return BigInt(PyLong_AsUnsignedLongLong(value.ptr()));
+    const auto magnitude = overflow > 0 ? value : py::reinterpret_steal<py::object>(PyNumber_Absolute(value.ptr()));
+    if (!magnitude) throw py::error_already_set();
+    const auto bytes = magnitude.attr("to_bytes")((bits + 7) / 8, "little");
+    return BigInt::from_bytes({PyBytes_AS_STRING(bytes.ptr()),
+                               static_cast<std::size_t>(PyBytes_GET_SIZE(bytes.ptr()))}, overflow < 0);
 }
 
 PyObject* to_python(PyObject* self) {
     return checked([&] {
         const auto& n = Integer::get(self);
-        auto value = py::type::of(py::int_(0)).attr("from_bytes")(py::bytes(n.magnitude_bytes()), "little");
+        if (const auto x = n.to_integer<std::int64_t>()) return PyLong_FromLongLong(*x);
+        if (const auto x = n.to_integer<std::uint64_t>()) return PyLong_FromUnsignedLongLong(*x);
+        auto value = py::handle(reinterpret_cast<PyObject*>(&PyLong_Type))
+                         .attr("from_bytes")(py::bytes(n.magnitude_bytes()), "little");
         if (n.negative()) value = value.attr("__neg__")();
         return value.release().ptr();
     });
@@ -35,16 +42,39 @@ PyObject* to_python(PyObject* self) {
 PyObject* integer_new(PyTypeObject* cls, PyObject* args, PyObject* kwargs) {
     static const char* keys[]{"value", nullptr};
     PyObject* x = nullptr;
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|O:BigInt", const_cast<char**>(keys), &x))
+    if (!kwargs && PyTuple_GET_SIZE(args) == 1)
+        x = PyTuple_GET_ITEM(args, 0);
+    else if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|O:BigInt", const_cast<char**>(keys), &x))
         return nullptr;
     return checked([&]() -> PyObject* {
         if (!x) return Integer::make({}, cls);
         if (Integer::check(x)) return Integer::make(Integer::get(x), cls);
         if (PyLong_Check(x)) return Integer::make(from_python(x), cls);
-        if (PyUnicode_Check(x) || PyBytes_Check(x) || PyByteArray_Check(x))
-            return Integer::make(BigInt(py::cast<std::string>(py::handle(x))), cls);
-        PyErr_SetString(PyExc_TypeError, "BigInt requires an integer or decimal digits");
-        return nullptr;
+        if (PyIndex_Check(x)) {
+            auto value = py::reinterpret_steal<py::object>(PyNumber_Index(x));
+            if (!value) return nullptr;
+            return Integer::make(from_python(value.ptr()), cls);
+        }
+        // Borrow the input only for parsing, while holding the GIL.
+        // Include its length so an embedded NUL cannot truncate a value.
+        const char* data;
+        Py_ssize_t size;
+        if (PyUnicode_Check(x)) {
+            data = PyUnicode_AsUTF8AndSize(x, &size);
+            if (!data) return nullptr;
+        } else if (PyBytes_Check(x)) {
+            data = PyBytes_AS_STRING(x);
+            size = PyBytes_GET_SIZE(x);
+        } else if (PyByteArray_Check(x)) {
+            data = PyByteArray_AS_STRING(x);
+            size = PyByteArray_GET_SIZE(x);
+        } else {
+            PyErr_SetString(PyExc_TypeError, "BigInt requires an integer or decimal digits");
+            return nullptr;
+        }
+        const std::string_view text(data, static_cast<std::size_t>(size));
+        if (cls == &Integer::type) return Integer::make_result([&] { return BigInt(text); });
+        return Integer::make(BigInt(text), cls);
     });
 }
 
@@ -92,7 +122,11 @@ PyObject* bit_length(PyObject* self, PyObject*) {
 
 void bind_integer(py::module_ m) {
     static PyMethodDef methods[] = {
-        {"bit_length", bit_length, METH_NOARGS, "Number of bits in the magnitude."},
+        {"bit_length", bit_length, METH_NOARGS, "bit_length($self, /)\n--\n\nNumber of bits in the magnitude."},
+        {"__getnewargs__", [](PyObject* x, PyObject*) -> PyObject* {
+            auto value = py::reinterpret_steal<py::object>(to_python(x));
+            return value ? PyTuple_Pack(1, value.ptr()) : nullptr;
+        }, METH_NOARGS, nullptr},
         {nullptr, nullptr, 0, nullptr}};
     auto& type = Integer::type;
     type.tp_methods = methods;
@@ -111,11 +145,12 @@ void bind_integer(py::module_ m) {
     auto& n = Integer::slots;
     n.nb_bool = [](PyObject* x) -> int { return !Integer::get(x).is_zero(); };
     n.nb_index = n.nb_int = to_python;
+    n.nb_positive = [](PyObject* x) { return Py_NewRef(x); };
     n.nb_negative = [](PyObject* x) { return checked([&] { return Integer::make(-Integer::get(x)); }); };
     n.nb_absolute = [](PyObject* x) {
+        if (!Integer::get(x).negative()) return Py_NewRef(x);
         return checked([&] {
-            const auto& a = Integer::get(x);
-            return Integer::make(a.negative() ? -a : a);
+            return Integer::make(-Integer::get(x));
         });
     };
     n.nb_add = integer_binary<Arithmetic::add>;
@@ -124,7 +159,8 @@ void bind_integer(py::module_ m) {
     n.nb_divmod = integer_binary<Arithmetic::both>;
     n.nb_floor_divide = integer_binary<Arithmetic::quotient>;
     n.nb_remainder = integer_binary<Arithmetic::remainder>;
-    Integer::publish(m, "BigInt", "radix._core.arithmetic.BigInt");
+    Integer::publish(m, "BigInt", "radix.arithmetic.BigInt",
+                     "BigInt(value=0)\n--\n\nCreate a signed arbitrary-precision integer from an integer or decimal digits.");
 }
 }  // namespace
 

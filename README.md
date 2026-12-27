@@ -17,10 +17,10 @@
 
 Radix 用同一套 C++ 内核计算标量和数组。你可以直接链接原生库，也可以在 Python 中传入数值、列表或 NumPy 数组。CPU 路径无需第三方数学库。[执行后端](docs/backends.md)涵盖 x86-64、AArch64 和 OpenCL、CUDA、HIP、Metal 设备。
 
-- **浮点运算**　实数基础运算和初等函数支持 `float32` 和 `float64`。其中 15 个双精度初等函数采用自适应舍入，在结果接近舍入中点时按需提高计算精度。
-- **线性代数**　开发版 `0.5.0.dev12` 加速双精度求和、点积、二范数和矩阵向量乘法。[矩阵乘法](docs/linalg.md)保留自适应分块补偿和双段整数点积，打包内核支持的内维上限为 16,384。
-- **数组计算**　逐元素 Python 接口支持 NumPy 广播。在 x86-64 上，Radix 按处理器能力、运算和输入规模选择 AVX2、FMA3 和 AVX-512 内核。其他平台使用标量实现。
-- **多维计算**　[Core](docs/core.md) 支持带类型的表达式、布尔掩码、条件选择和任意轴归约。GPU 支持实数与复数运算、驻留视图、复用输出和二维矩阵乘法。
+- **数值运算**　基础算术和初等函数支持 `float32`、`float64`、`complex64` 和 `complex128`。实数初等函数会在舍入难以判定时提高计算精度。`sincos`、`divmod`、`frexp` 和 `modf` 共享两个结果的中间量。
+- **[线性代数](docs/linalg.md)**　提供实数和复数内积、矩阵乘积，以及实数 LU、Cholesky、QR、对称特征分解、SVD、线性方程求解和最小二乘。CPU 实数向量归约与矩阵乘积在补偿计算无法确定舍入时使用精确累加。
+- **数组计算**　逐元素 Python 接口支持 NumPy 广播。在 x86-64 上，Radix 按处理器能力、运算和输入规模选择 AVX2、FMA3 和 AVX-512 内核。AArch64 的部分基础运算和开方支持 NEON，Linux 上还可使用 SVE。其余运算走通用内核。
+- **多维计算**　[Tensor](docs/core.md) 支持带类型的表达式、布尔掩码、条件选择和任意轴归约。GPU 支持实数与复数运算、驻留视图、复用输出和二维矩阵乘法。
 - **整数与定点数**　`BigInt` 提供任意精度整数运算，`FixedPoint` 用 32 位有符号整数表示二进制定点数。
 
 ## Python 快速上手
@@ -50,7 +50,7 @@ print(arithmetic.add(elementary.sqrt(x), offset))
 
 ### 向量与矩阵
 
-在 0.5.0 开发版中，`linalg` 接受一维向量和二维矩阵。内积、矩阵向量乘法与矩阵乘法要求内维相等。求和、点积和二范数返回 Python `float`。
+`linalg` 接受一维向量和二维矩阵。点积与矩阵乘积要求内维相等。`solve` 支持一个或多个右端。固定系数矩阵时，先调用 `lu_factor`，后续可重复使用分解。
 
 ```python
 from radix import linalg
@@ -58,12 +58,22 @@ from radix import linalg
 a = [[1, 2], [3, 4]]
 x = [3, 4]
 print(linalg.sum([1e16, 1, -1e16]))  # 1.0
+print(linalg.mean(x))                # 3.5
 print(linalg.dot(x, x))              # 25.0
 print(linalg.norm(x))                # 5.0
 print(linalg.matvec(a, x))           # [11. 25.]
+print(linalg.vecmat(x, a))           # [15. 22.]
 print(linalg.matmul(a, a))           # [[ 7. 10.]
                                      #  [15. 22.]]
+factors = linalg.lu_factor(a)
+solution = factors.solve(x)
+print(solution)                       # [-2.   2.5]
+q, r = linalg.qr(a)
+u, s, vt = linalg.svd(a)
+d, vectors = linalg.eigh([[2., 1.], [1., 2.]])  # d = [1., 3.]
 ```
+
+矩形矩阵可用 `linalg.lstsq(a, b)` 求最小二乘解。分解与方程求解使用 CPU，乘积和归约也可在[设备](docs/backends.md)上执行。复数的普通内积和共轭内积分为 `radix.complex.dot` 和 `radix.complex.vdot`。
 
 ### 保留微小变化
 
@@ -114,7 +124,7 @@ add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE radix::radix)
 ```
 
-逐元素数组入口接收只读视图，返回持有结果内存的 `Buffer<T>`。逐元素二元运算要求两个输入等长，或其中一个长度为 1。线性代数接口的形状约束见[向量和矩阵说明](docs/linalg.md)。
+C++ 逐元素数组入口接受只读视图，返回拥有存储的 `Buffer<T>`。复用已有输出时可调用 `add_into`、`sqrt_into` 等函数。二元运算要求两个输入等长，或其中一个长度为 1。线性代数的形状、输出和别名规则见[线性代数说明](docs/linalg.md)。
 
 ```cpp
 #include <radix/radix.hpp>
@@ -129,17 +139,19 @@ int main() {
 }
 ```
 
-也可通过 `add_subdirectory` 引入源码，按需链接 `radix::core`、`radix::arithmetic`、`radix::elementary`、`radix::linalg`、`radix::backend` 或 `radix::tensor`。完整工程见 [examples/cpp](examples/cpp)。
+也可通过 `add_subdirectory` 引入源码，按需链接 `radix::core`、`radix::arithmetic`、`radix::elementary`、`radix::linalg`、`radix::gpu` 或 `radix::tensor`。CPU 查询函数 `radix::backend::name()` 和 `radix::backend::cpu_info()` 随 `radix::core` 提供。使用设备数组和执行计划时，链接 `radix::gpu` 或上层的 `radix::tensor`。完整工程见 [examples/cpp](examples/cpp)。
 
 ## API 速查
 
+`core` 管理存储、精度与执行策略。`tensor` 提供表达式、执行计划和按轴归约。`arithmetic.where` 根据布尔掩码选择结果，也可用于延迟表达式。Python 安装包附带类型声明，支持检查函数参数、双输出和设备数组。见[接口验证](docs/validation.md#python-接口)。
+
 | 模块 | 用途 | 接口 |
 | --- | --- | --- |
-| `linalg` | 查询线程数上限和可用的矩阵乘法内核 | `thread_limit`、`gemm_backend` |
+| `linalg` | 查询当前可用的矩阵乘法内核 | `gemm_backend` |
 | [`core`](docs/core.md) | 对齐数组、形状与类型 | `empty`、`zeros`、`ones`、`full`、`broadcast_shape`、`result_type` |
 | `core` | 数值特征、硬件与执行策略 | `finfo`、`constants`、`kernel_for`、`cpu_profile`、`cpu_info`、`thread_limit`、`execution` |
 | `core` | 提升、精度与分块 | `precision`、`can_cast`、`astype`、`schedule` |
-| `tensor` | 表达式、矩阵乘法与归约 | `matmul`、`lazy`、`evaluate`、`fuse`、`where`、`sum`、`mean`、`prod`、`min`、`max`、`norm`、`all`、`any` |
+| `tensor` | 表达式、矩阵乘法与归约 | `dot`、`vdot`、`matvec`、`vecmat`、`matmul`、`lazy`、`plan`、`evaluate`、`fuse`、`sum`、`mean`、`prod`、`min`、`max`、`norm`、`all`、`any` |
 | `complex` | 复数运算 | 四则、实部、虚部、共轭、模、相角、开方、幂、指数、对数、三角、双曲及其反函数、点积和矩阵乘法 |
 | `gpu` | 设备查询 | `backend_status`、`devices`、`supports`、`explain`、`capabilities` |
 | `gpu` | 驻留数组 | `empty`、`zeros`、`ones`、`full`、`asarray`、切片、转置、广播、复制、`Array.numpy`、`synchronize` |
@@ -154,7 +166,9 @@ int main() {
 | `elementary` | 指数与对数 | `exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p` |
 | `elementary` | 三角与反三角 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2`、`sincos`、`sinpi`、`cospi` |
 | `elementary` | 双曲函数和反函数 | `sinh`、`cosh`、`tanh`、`asinh`、`acosh`、`atanh` |
-| [`linalg`](docs/linalg.md) | 向量归约、矩阵与向量乘法 | `sum`、`dot`、`norm`、`matvec`、`matmul` |
+| [`linalg`](docs/linalg.md) | 向量归约与乘积 | `sum`、`mean`、`dot`、`norm`、`matvec`、`vecmat`、`matmul` |
+| `linalg` | 方阵分解与求解 | `lu_factor`、`LUFactor`、`solve`、`inv`、`det`、`slogdet`、`cholesky` |
+| `linalg` | 正交分解与最小二乘 | `qr`、`eigh`、`eigvalsh`、`svd`、`svdvals`、`matrix_rank`、`pinv`、`lstsq` |
 
 角度使用弧度，`atan2(y, x)` 先传纵坐标。`round` 在半整数处向远离零的方向舍入。`fmod` 使用向零截断的商，例如 `fmod(-7, 3)` 返回 `-1.0`。
 
@@ -177,7 +191,14 @@ print(core.cpu_profile, core.kernel_for("log", x.dtype, x.size))
 
 启用自适应舍入的初等函数先估计结果所在的区间。如果区间两端舍入到同一个浮点数，就可以直接返回。难以判断时，内核会保留更多有效位，必要时使用任意精度整数重算。详见 [FMA 端点判定](docs/fused-rounding.md)和[多字浮点与自适应舍入](docs/multiword-rounding.md)。
 
-**0.5.0.dev23** [物理视图与资源生命周期](docs/dev23.md)统一了归约、乘积的直接调用与计划查询。广播输入可以紧凑上传和转换，主机输出可直接接收复核结果，CPU 线性代数支持带步长的视图。
+[单精度扫描](accuracy/sweep32.py)覆盖 23 个一元函数，支持按步长抽查或遍历定义域内全部有限单精度位模式。它用双精度标准库初筛，再用有向 MPFR 复核分歧与舍入中点附近的输入。命令和适用范围见[验证指南](docs/validation.md)。
+
+[当前性能与精度实测](docs/performance.md)分开列出 C++ 标量、数组、Python 调用和矩阵计算，包含编译参数、样本范围与仍落后于对照的项目。
+
+<details>
+<summary>历次开发与发布记录</summary>
+
+**0.5.0.dev23** [物理视图与资源生命周期](docs/dev23.md)统一归约和乘积的计划查询，支持广播紧凑传输与主机结果复核。
 
 **0.5.0.dev22** [可复用执行计划](docs/dev22.md)支持不同形状的输出。归约、点积和矩阵乘法能与逐元素表达式共享子图。广播保留中间值的原始形状，GPU 通过动态参数绑定视图，异常复核按页读取原始项。
 
@@ -206,6 +227,8 @@ print(core.cpu_profile, core.kernel_for("log", x.dtype, x.size))
 **0.4.0** 将 CPU 特性检测与各模块的专用内核分开。基础算术和初等函数仍共享同一套存储、广播和数组遍历逻辑。C++ 静态库用户升级时请重新编译并链接。
 
 在 Windows x64 上，常规、压力和关闭 FMA 的压力测试合计 2,136,966 个样本。Radix 标量、数组与 MPFR 的舍入结果一致。验证范围和性能对比见 [0.4.0 验证报告](docs/release-0.4.0.md)，各轮优化记录见[历史索引](docs/history/README.md)。实测结果不构成全域正确舍入证明。
+
+</details>
 
 <details>
 <summary>查看或切换 SIMD 与 FMA 后端</summary>

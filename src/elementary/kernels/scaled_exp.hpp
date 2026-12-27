@@ -1,7 +1,7 @@
 #pragma once
 
 #include "fused_power.hpp"
-#include "scalar_tables.hpp"
+#include "elementary/tables/scalar_tables.hpp"
 #include <array>
 #include <bit>
 

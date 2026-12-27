@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from radix import arithmetic as ar, core, elementary as el
+from radix._expression import OPS
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -15,11 +16,12 @@ def test_reuse_and_exact_alias(dtype):
         a[::7] = -0.
         b = np.full_like(a, 0.5)
         out = np.empty_like(a)
-        for module, names in ((ar, "abs trunc floor ceil round add subtract multiply divide fmod"),
-                              (el, " ".join(el._REAL_KERNELS))):
-            for name in names.split():
+        for module in (ar, el):
+            for name in module.__all__:
+                if name not in OPS or OPS[name][2] != "value":
+                    continue
                 fn = getattr(module, name)
-                extra = (b,) if name in ("add", "subtract", "multiply", "divide", "fmod", "pow", "atan2") else ()
+                extra = (b, b + 1)[:OPS[name][0] - 1]
                 expected = fn(a, *extra)
                 assert fn(a, *extra, out=out) is out
                 np.testing.assert_array_equal(out, expected)
@@ -85,7 +87,11 @@ def test_out_shapes_and_overlap():
 def test_kernel_query():
     assert core.cpu_profile in ("generic", "amd_19h_74h")
     assert core.kernel_for("sin", np.float32, 1) == "scalar"
-    assert core.kernel_for("add", np.float64, 4096, broadcast=True) != "avx512"
+    for op in ("add", "minimum", "multiply_add", "clip", "fma", "pow", "atan2",
+               "fmod", "ieee_remainder", "divmod", "floor_divide", "remainder"):
+        for dtype in (np.float32, np.float64):
+            assert core.kernel_for(op, dtype, 4096, broadcast=True) == core.kernel_for(op, dtype, 4096)
+    assert core.kernel_for("where", np.float64, 4096, broadcast=True) != "avx512"
     if core.fma_enabled:
         assert core.kernel_for("log", np.float32, 2) == "short_fma"
         assert core.kernel_for("log", np.float64, 2) == "scalar"
@@ -94,6 +100,9 @@ def test_kernel_query():
         assert core.kernel_for("add", np.float32, 4096) == core.backend
         expected = "scalar"
     assert core.kernel_for("sin", np.float32, 4096) == expected
+    for op in ("fmod", "ieee_remainder", "divmod", "floor_divide", "remainder"):
+        for dtype in (np.float32, np.float64):
+            assert core.kernel_for(op, dtype, 4096) == (expected if core.fma_enabled else "scalar")
     if core.backend == "avx512" and core.cpu_profile == "amd_19h_74h":
         assert core.kernel_for("abs", np.float32, 4096) == "avx2"
         assert core.kernel_for("add", np.float32, 4096) == "avx512"

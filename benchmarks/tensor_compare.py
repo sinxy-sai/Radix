@@ -27,7 +27,7 @@ def chain(x, y, z):
 
 
 def tensor_cases(radix, np):
-    c, ar = radix.core, radix.arithmetic
+    c, ar = getattr(radix, "tensor", radix.core), radix.arithmetic
     legacy = not hasattr(c, "lazy")
     for dtype in (np.float32, np.float64):
         x, y, z = inputs(np, dtype)
@@ -89,7 +89,7 @@ def measure(fn, rounds):
 
 def gpu_rows(rounds):
     import numpy as np
-    from radix import core, gpu
+    from radix import core, gpu, tensor
 
     for device in gpu.devices():
         print(device, flush=True)
@@ -104,9 +104,9 @@ def gpu_rows(rounds):
                     if not device.fp64:
                         continue
                     axis = {"sum_axis0": 0, "sum_axis1": 1, "sum_all": None}[name]
-                    expected = core.sum(host[0], axis, device="cpu")
+                    expected = tensor.sum(host[0], axis, device="cpu")
                     run = partial(resident[0].sum, axis)
-                    transfer = partial(core.sum, host[0], axis, device=target)
+                    transfer = partial(tensor.sum, host[0], axis, device=target)
                     np.testing.assert_array_equal(run(), expected)
                 else:
                     fn = multiply_add if name == "multiply_add" else chain
@@ -118,7 +118,7 @@ def gpu_rows(rounds):
                         return out
 
                     def transfer():
-                        return fn(core.lazy(host[0]), *host[1:]).eval(device=target)
+                        return fn(tensor.lazy(host[0]), *host[1:]).eval(device=target)
 
                     np.testing.assert_array_equal(run().numpy(), expected)
                 np.testing.assert_array_equal(transfer(), expected)

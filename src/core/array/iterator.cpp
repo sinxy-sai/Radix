@@ -1,5 +1,4 @@
 #include <radix/core/iterator.hpp>
-#include <radix/core/workspace.hpp>
 
 namespace radix {
 
@@ -72,92 +71,4 @@ std::ptrdiff_t IterationPlan::offset(std::size_t operand, std::size_t block) con
     return result;
 }
 
-namespace detail {
-
-template<Real T>
-void map_blocks(const IterationPlan& plan, execution::Context ctx, T* output, const T* const* inputs,
-                std::size_t count, BlockKernel<T> kernel, const void* fn) {
-    if (!plan.blocks()) return;
-    // General views also pay for gathering, scattering or broadcasting.
-    // Budget at least a pair of two-float transfers per element, even for
-    // narrow FP32 inputs. A cheap contiguous call bypasses this adapter.
-    const auto traffic = std::max<std::size_t>(16, (count+1)*sizeof(T));
-    const auto schedule = ctx.schedule(plan.width() * plan.blocks(), plan.blocks(), traffic);
-    const auto tile = schedule.tile;
-    ctx.grain = schedule.grain;
-    ctx.threads = schedule.workers;
-    const auto dst_step = plan.step(count);
-    bool constant = true, pack = dst_step != 1;
-    bool reverse = dst_step == 1;
-    for (std::size_t k = 0; k < count; ++k) {
-        constant &= plan.step(k) == 0;
-        reverse &= plan.step(k) == -1 || plan.step(k) == 0;
-        pack |= plan.step(k) != 1 && plan.step(k) != 0;
-    }
-    if (constant) pack = reverse = false;
-    const auto chunk = pack ? std::min(tile, plan.width()) : plan.width();
-    plan.visit(ctx, [&](std::size_t begin, std::size_t end) {
-        // Reserve half of L1 across all streams, independent of tensor size.
-        memory::Workspace scratch;
-        auto storage = pack ? scratch.get<T>((reverse ? 1 : count + 1) * chunk) : std::span<T>{};
-        for (auto block = begin; block < end; ++block) {
-            const T* base[3]{};
-            for (std::size_t k = 0; k < count; ++k) base[k] = inputs[k] + plan.offset(k, block);
-            T* dst = output + plan.offset(count, block);
-            if (constant) {
-                // Pre-broadcast views may supply *only* zero strides. A
-                // vector kernel receiving all singleton spans produces one value.
-                VectorView<T> src[3];
-                for (std::size_t k = 0; k < count; ++k) src[k] = {base[k], 1};
-                T value;
-                kernel(fn, src, {&value, 1});
-                if (dst_step == 1) std::fill_n(dst, plan.width(), value);
-                else for (std::size_t i = 0; i < plan.width(); ++i)
-                    dst[static_cast<std::ptrdiff_t>(i) * dst_step] = value;
-                continue;
-            }
-            for (std::size_t j = 0; j < plan.width(); j += chunk) {
-                const auto n = std::min(chunk, plan.width() - j);
-                VectorView<T> src[3];
-                if (reverse) {
-                    // All nonconstant inputs share the reversed direction.
-                    // Read them in physical order and reverse only the result.
-                    for (std::size_t k = 0; k < count; ++k)
-                        src[k] = plan.step(k) ? VectorView<T>{base[k] - (j + n - 1), n}
-                                             : VectorView<T>{base[k], 1};
-                    kernel(fn, src, storage.first(n));
-                    std::reverse_copy(storage.data(), storage.data() + n, dst + j);
-                    continue;
-                }
-                for (std::size_t k = 0; k < count; ++k) {
-                    const auto step = plan.step(k);
-                    const auto* ptr = base[k] + static_cast<std::ptrdiff_t>(j) * step;
-                    if (step == 1) src[k] = {ptr, n};
-                    else if (!step) src[k] = {ptr, 1};
-                    else {
-                        auto* tmp = storage.data() + k * chunk;
-                        if (step == -1) std::reverse_copy(ptr - (n - 1), ptr + 1, tmp);
-                        else for (std::size_t i = 0; i < n; ++i) tmp[i] = ptr[static_cast<std::ptrdiff_t>(i) * step];
-                        src[k] = {tmp, n};
-                    }
-                }
-                if (dst_step == 1) kernel(fn, src, {dst + j, n});
-                else {
-                    auto* tmp = storage.data() + count * chunk;
-                    kernel(fn, src, {tmp, n});
-                    if (dst_step == -1) std::reverse_copy(tmp, tmp + n, dst - (j + n - 1));
-                    else for (std::size_t i = 0; i < n; ++i)
-                        dst[static_cast<std::ptrdiff_t>(i + j) * dst_step] = tmp[i];
-                }
-            }
-        }
-    });
-}
-
-template void map_blocks(const IterationPlan&, execution::Context, float*, const float* const*, std::size_t,
-                         BlockKernel<float>, const void*);
-template void map_blocks(const IterationPlan&, execution::Context, double*, const double* const*, std::size_t,
-                         BlockKernel<double>, const void*);
-
-}  // namespace detail
 }  // namespace radix

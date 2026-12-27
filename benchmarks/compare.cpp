@@ -11,6 +11,10 @@
 #include <chrono>
 #include <cmath>
 #include <iomanip>
+#include <limits>
+#include <numbers>
+#include <complex>
+#include <span>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -77,9 +81,9 @@ struct Operation {
 // Both loops overwrite every element. Skip value initialization on both sides.
 // Standard expressions can be inlined/vectorized in the baseline loop.
 template<class T>
-const Operation<T>* operations() {
+const Operation<T>* operations(bool extended = false) {
     using namespace radix;
-#ifdef RADIX_COMPARE_PATHS
+#if defined(RADIX_COMPARE_PATHS) || defined(RADIX_COMPARE_REUSE)
 #define REUSE1(ns, fn) [](VectorView<T> a, VectorView<T>, std::span<T> out) { ns::fn##_into<T>(a, out); }
 #define REUSE2(ns, fn) [](VectorView<T> a, VectorView<T> b, std::span<T> out) { ns::fn##_into<T>(a, b, out); }
 #else
@@ -112,6 +116,29 @@ const Operation<T>* operations() {
      [](VectorView<T> a, VectorView<T> b, std::span<T> out) {                                         \
         for (std::size_t i = 0; i < a.size(); ++i) { T x = a[i], y = b[i]; out[i] = expr; }           \
      }, REUSE2(ns, fn)}
+#ifdef RADIX_COMPARE_PATHS
+    static const Operation<T> extra[]{
+        UNARY(arithmetic, negate, -x),
+        UNARY(arithmetic, rint, std::rint(x)),
+        BINARY(arithmetic, copysign, std::copysign(x, y)),
+        BINARY(arithmetic, nextafter, std::nextafter(x, y)),
+        BINARY(arithmetic, fmin, std::fmin(x, y)),
+        BINARY(arithmetic, fmax, std::fmax(x, y)),
+        BINARY(arithmetic, ieee_remainder, std::remainder(x, y)),
+        BINARY(elementary, hypot, std::hypot(x, y)),
+        UNARY(elementary, cbrt, std::cbrt(x)),
+        UNARY(elementary, sinh, std::sinh(x)),
+        UNARY(elementary, cosh, std::cosh(x)),
+        UNARY(elementary, tanh, std::tanh(x)),
+        UNARY(elementary, asinh, std::asinh(x)),
+        UNARY(elementary, acosh, std::acosh(x)),
+        UNARY(elementary, atanh, std::atanh(x)),
+        {}
+    };
+    if (extended) return extra;
+#else
+    if (extended) throw std::runtime_error("extended kernels require the in-tree build");
+#endif
     static const Operation<T> table[]{
         UNARY(arithmetic, abs, std::abs(x)),
         UNARY(arithmetic, trunc, std::trunc(x)),
@@ -154,8 +181,8 @@ void apply(typename Operation<T>::Scalar fn, VectorView<T> a, VectorView<T> b, T
 }
 
 template<class T>
-bool evaluate(std::string_view name, std::size_t n) {
-    for (auto op = operations<T>(); !op->name.empty(); ++op) {
+bool evaluate(std::string_view name, std::size_t n, bool extended = false) {
+    for (auto op = operations<T>(extended); !op->name.empty(); ++op) {
         if (op->name != name) continue;
         Buffer<T> a(n), b(n), out(n);
         const auto bytes = static_cast<std::streamsize>(n * sizeof(T));
@@ -170,6 +197,9 @@ bool evaluate(std::string_view name, std::size_t n) {
         std::cout.write(reinterpret_cast<const char*>(batch.data()), bytes);
         return static_cast<bool>(std::cout);
     }
+#ifdef RADIX_COMPARE_PATHS
+    if (!extended) return evaluate<T>(name, n, true);
+#endif
     return false;
 }
 
@@ -236,16 +266,101 @@ void run_midpoints() {
     }
 }
 
+// The historical profile draws 16 fractional bits. Keep it comparable
+// across releases and also exercise the full significand on (0,1).
 template<class T>
-void run(std::string_view mode) {
+T uniform_fraction(std::mt19937& rng) {
+    constexpr int digits = std::numeric_limits<T>::digits;
+    for (;;) {
+        std::uint64_t u = rng();
+        if constexpr (digits > 32) u = (u << 32) | rng();
+        u >>= (digits > 32 ? 64 : 32) - digits;
+        if (u) return std::ldexp(static_cast<T>(u), -digits);
+    }
+}
+
+#if __has_include(<radix/elementary/complex.hpp>)
+// Measure the scalar interfaces with identical indirect calls. For arrays,
+// use the public into overload and a directly inlinable std::complex loop.
+// C++20 has no complex exp2, expm1, log2 or log1p. Report the corresponding
+// formulas separately from functions with direct standard overloads.
+template<class R>
+void run_complex() {
+    using namespace radix;
+    using C = std::complex<R>;
+    using ScalarFn = C (*)(C, C);
+    using Loop = void (*)(VectorView<C>, VectorView<C>, std::span<C>);
+    struct Case {
+        std::string_view op;
+        ScalarFn scalar, standard;
+        Loop batch, reference;
+        bool derived;
+    };
+#define COMPLEX_UNARY(ns, fn, expr, derived)                                                        \
+    {#fn, [](C z, C) { return ns::fn(z); }, [](C z, C) { return expr; },                            \
+     [](VectorView<C> a, VectorView<C>, std::span<C> out) { ns::fn##_into<C>(a, out); },            \
+     [](VectorView<C> a, VectorView<C>, std::span<C> out) {                                         \
+         for (std::size_t i = 0; i < a.size(); ++i) { const C z = a[i]; out[i] = expr; }           \
+     }, derived}
+#define COMPLEX_BINARY(ns, fn, expr)                                                                \
+    {#fn, [](C z, C w) { return ns::fn(z, w); }, [](C z, C w) { return expr; },                     \
+     [](VectorView<C> a, VectorView<C> b, std::span<C> out) { ns::fn##_into<C>(a, b, out); },       \
+     [](VectorView<C> a, VectorView<C> b, std::span<C> out) {                                       \
+         for (std::size_t i = 0; i < a.size(); ++i) { const C z = a[i], w = b[i]; out[i] = expr; } \
+     }, false}
+#define STANDARD_COMPLEX(fn) COMPLEX_UNARY(elementary, fn, std::fn(z), false)
+    static constexpr Case cases[]{
+        COMPLEX_UNARY(arithmetic, negate, -z, false),
+        COMPLEX_UNARY(arithmetic, conj, std::conj(z), false),
+        COMPLEX_BINARY(arithmetic, add, z+w),
+        COMPLEX_BINARY(arithmetic, subtract, z-w),
+        COMPLEX_BINARY(arithmetic, multiply, z*w),
+        COMPLEX_BINARY(arithmetic, divide, z/w),
+        STANDARD_COMPLEX(sqrt), STANDARD_COMPLEX(exp), STANDARD_COMPLEX(log), STANDARD_COMPLEX(log10),
+        STANDARD_COMPLEX(sin), STANDARD_COMPLEX(cos), STANDARD_COMPLEX(tan),
+        STANDARD_COMPLEX(asin), STANDARD_COMPLEX(acos), STANDARD_COMPLEX(atan),
+        STANDARD_COMPLEX(sinh), STANDARD_COMPLEX(cosh), STANDARD_COMPLEX(tanh),
+        STANDARD_COMPLEX(asinh), STANDARD_COMPLEX(acosh), STANDARD_COMPLEX(atanh),
+        COMPLEX_BINARY(elementary, pow, std::pow(z, w)),
+        COMPLEX_UNARY(elementary, exp2, std::exp(z*std::numbers::ln2_v<R>), true),
+        COMPLEX_UNARY(elementary, expm1, std::exp(z)-R{1}, true),
+        COMPLEX_UNARY(elementary, log2, std::log(z)/std::numbers::ln2_v<R>, true),
+        COMPLEX_UNARY(elementary, log1p, std::log(z+R{1}), true),
+    };
+#undef STANDARD_COMPLEX
+#undef COMPLEX_BINARY
+#undef COMPLEX_UNARY
+    constexpr int n = 4096, bits = sizeof(R)*8;
+    Buffer<C> a(n), b(n), out(n);
+    std::mt19937 rng(2026);
+    const auto draw = [&] { return R{4}*uniform_fraction<R>(rng)-R{2}; };
+    for (int i = 0; i < n; ++i) {
+        a[i] = C{draw(), draw()};
+        b[i] = C{draw(), draw()};
+    }
+    const auto read = [&](int i) { return out[i % n].real() + out[i % n].imag(); };
+    for (const auto& test : cases) {
+        pair([&](int i) { apply<C>(test.scalar, a, b, out.data()); return read(i); },
+             [&](int i) { apply<C>(test.standard, a, b, out.data()); return read(i); },
+             bits, test.op, test.derived ? "formula_scalar" : "scalar", n, false);
+        pair([&](int i) { test.batch(a, b, out.span()); return read(i); },
+             [&](int i) { test.reference(a, b, out.span()); return read(i); },
+             bits, test.op, test.derived ? "formula_reuse" : "reuse", n, false);
+    }
+}
+#endif
+
+template<class T>
+void run(std::string_view mode, std::span<const std::string_view> subset) {
     const bool quick = mode == "--quick", chain = mode == "--chain";
     const bool nearby = mode == "--near", entry = mode == "--entry";
     const bool large = mode == "--large", small = mode == "--small32";
     constexpr int n = 4096, bits = sizeof(T) * 8;
     Buffer<T> a(n), b(n), out(n);
-    for (auto op = operations<T>(); !op->name.empty(); ++op) {
+    for (auto op = operations<T>(mode == "--extended"); !op->name.empty(); ++op) {
         std::mt19937 rng(2026);
         const auto name = op->name;
+        if (!subset.empty() && std::find(subset.begin(), subset.end(), name) == subset.end()) continue;
         if (small && !name.starts_with("log") && name != "expm1" &&
             name != "sin" && name != "tan" && name != "asin" && name != "atan") continue;
         if (large && name != "sin" && name != "cos" && name != "tan") continue;
@@ -257,8 +372,10 @@ void run(std::string_view mode) {
         if ((entry && !short_path) || (nearby && !near_path) ||
             ((chain || mode == "--elementary") && !elementary)) continue;
         for (int i = 0; i < n; ++i) {
-            const T u = static_cast<T>((rng() % 65535 + 1) / 65536.0);
-            const T v = static_cast<T>((rng() % 65535 + 1) / 65536.0);
+            const T u = mode == "--random" ? uniform_fraction<T>(rng) :
+                static_cast<T>((rng() % 65535 + 1) / 65536.0);
+            const T v = mode == "--random" ? uniform_fraction<T>(rng) :
+                static_cast<T>((rng() % 65535 + 1) / 65536.0);
             a[i] = T{16} * u - T{8};
             if (large) {
                 // Include both the two-step reduction and the fixed-point path.
@@ -268,6 +385,8 @@ void run(std::string_view mode) {
             b[i] = (v < T{0.5} ? T{-1} : T{1}) * (v * T{3} + T{0.125});
             if (name == "sqrt" || name.starts_with("log") || name == "pow") a[i] = T{8} * u;
             if (name == "asin" || name == "acos" || name == "log1p") a[i] = T{2} * u - T{1};
+            if (name == "atanh") a[i] = T{2} * u - T{1};
+            if (name == "acosh") a[i] = T{8} * u + T{1};
             if (small) {
                 const T d = (T{2} * u - T{1}) * (name.starts_with("log") || name == "expm1"
                                                     ? T{0x1p-10} : T{0x1p-5});
@@ -381,8 +500,23 @@ void costs() {
 int main(int argc, char** argv) {
     interleave = argc > 1 && std::string_view(argv[1]) == "--interleave";
     const int index = interleave ? 2 : 1;
-    if (argc > index + 1) return 2;
-    const std::string_view mode = argc > index ? argv[index] : "";
+    const auto token = [&](int i) { return i < argc ? std::string_view(argv[i]) : std::string_view{}; };
+    const auto mode = token(index) == "--ops" ? std::string_view{} : token(index);
+    const auto options = index + int(!mode.empty());
+    std::vector<std::string_view> subset;
+    if (options < argc) {
+        if (token(options) != "--ops" || options + 1 == argc ||
+            (!mode.empty() && mode != "--random" && mode != "--extended" && mode != "--quick")) return 2;
+        for (int i = options + 1; i < argc; ++i) {
+            auto op = operations<float>(mode == "--extended");
+            while (!op->name.empty() && op->name != token(i)) ++op;
+            if (op->name.empty() || std::find(subset.begin(), subset.end(), token(i)) != subset.end()) {
+                std::cerr << "Unknown or repeated operation " << token(i) << '\n';
+                return 2;
+            }
+            subset.push_back(token(i));
+        }
+    }
     if (mode == "--eval") {
         if (interleave) return 2;
 #ifdef _WIN32
@@ -409,12 +543,24 @@ int main(int argc, char** argv) {
     }
 #endif
     if (!mode.empty() && mode != "--loops" && mode != "--reuse" && mode != "--small32" && mode != "--quick" && mode != "--chain" && mode != "--near" &&
-        mode != "--entry" && mode != "--elementary" && mode != "--large" && mode != "--midpoint") return 2;
+        mode != "--entry" && mode != "--elementary" && mode != "--large" && mode != "--midpoint" &&
+        mode != "--extended" && mode != "--random" && mode != "--complex") return 2;
     std::cout << std::setprecision(10)
               << "version,compiler,backend,fma,bits,op,mode,n,repeats,radix_ns,std_ns,radix_min,std_min\n";
-    if (mode.empty() || mode == "--quick" || mode == "--loops" || mode == "--reuse" || mode == "--small32")
-        run<float>(mode);
+    if (mode == "--complex") {
+#if __has_include(<radix/elementary/complex.hpp>)
+        run_complex<float>();
+        run_complex<double>();
+        return 0;
+#else
+        std::cerr << "complex requires the public complex array overloads\n";
+        return 2;
+#endif
+    }
+    if (mode.empty() || mode == "--quick" || mode == "--loops" || mode == "--reuse" ||
+        mode == "--small32" || mode == "--extended" || mode == "--random")
+        run<float>(mode, subset);
     if (mode == "--small32") return 0;
     if (mode == "--midpoint") run_midpoints();
-    else run<double>(mode);
+    else run<double>(mode, subset);
 }

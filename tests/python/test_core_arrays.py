@@ -7,20 +7,22 @@ import numpy as np
 import pytest
 
 from radix import _arrays, arithmetic as ar, core, elementary as el, linalg
+from radix._expression import OPS
 
-BINARY = {"add", "subtract", "multiply", "divide", "fmod", "pow", "atan2"}
-OPS = [getattr(ar, n) for n in ar._REAL_KERNELS]
-OPS += [getattr(el, n) for n in el._REAL_KERNELS]
+REAL_OPS = [getattr(module, name) for module in (ar, el) for name in module.__all__
+            if name in OPS and OPS[name][2] == "value"]
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize("fn", OPS)
+@pytest.mark.parametrize("fn", REAL_OPS)
 def test_array_kernels(fn, dtype):
     rng = np.random.default_rng(8905)
     x = rng.uniform(.1, .95, (11, 2, 2093)).astype(dtype)[::-1, :, ::-1].swapaxes(0, 1)
     y = rng.uniform(.25, .9, (11, 1)).astype(dtype)[::-1]
     z = rng.uniform(.25, .9, (1, 1, 2093)).astype(dtype)
-    args = (x, y, z) if fn is ar.multiply_add else (x, y) if fn.__name__ in BINARY else (x,)
+    if fn is el.acosh:
+        x += 1
+    args = (x, y, z)[:OPS[fn.__name__][0]]
     reference = fn(*(np.ascontiguousarray(a) for a in np.broadcast_arrays(*args)))
     result = fn(*args)
     fs = [np.array(a.flat[0], dtype=dtype) for a in args]
@@ -124,7 +126,8 @@ def test_scoped_execution():
     limit = core.thread_limit()
     with pytest.raises(RuntimeError), core.execution(threads=1, simd="scalar"):
         assert kernel() == "scalar"
-        assert linalg.thread_limit() == core.thread_limit() == 1
+        assert core.thread_limit() == 1
+        assert linalg.gemm_backend() == "scalar"
         with ThreadPoolExecutor(1) as pool:
             assert pool.submit(kernel).result() == before
         with core.execution(grain=16, simd="avx2"):
@@ -132,7 +135,7 @@ def test_scoped_execution():
         assert kernel() == "scalar"
         raise RuntimeError
     assert kernel() == before
-    assert linalg.thread_limit() == core.thread_limit() == limit
+    assert core.thread_limit() == limit
     for bad in (dict(simd="gpu"), dict(threads=-1), dict(grain=0)):
         with pytest.raises(ValueError), core.execution(**bad):
             pass

@@ -59,7 +59,7 @@
 
 ## 标量实现
 
-[新内核](../../src/elementary/scalar_fma.hpp)只在检测到 AVX2 和 FMA3 时使用。[新增查表数据](../../src/elementary/kernels/scalar_tables.hpp)约 48 KiB，包括 16 KiB 的指数表和 32 KiB 的对数表。`log` 复用 [dev9](../fused-rounding.md) 的低位表。`log` 和 `log10` 共用倒数表。每次调用只访问相应的表项。数组内核、关闭 FMA 时的实现和精度不足时的[多字重算](../multiword-rounding.md)保持原有逻辑。
+[新内核](../../src/elementary/scalar/fma.hpp)只在检测到 AVX2 和 FMA3 时使用。[新增查表数据](../../src/elementary/tables/scalar_tables.hpp)约 48 KiB，包括 16 KiB 的指数表和 32 KiB 的对数表。`log` 复用 [dev9](../fused-rounding.md) 的低位表。`log` 和 `log10` 共用倒数表。每次调用只访问相应的表项。数组内核、关闭 FMA 时的实现和精度不足时的[多字重算](../multiword-rounding.md)保持原有逻辑。
 
 两个端点按同一顺序舍入。由于端点有限且下端点不大于上端点，一次有序比较即可判断两者是否相等。端点不一致时，先用 dev9 的双字修正再判断一次，仍有歧义才进入更高精度重算。
 

@@ -9,14 +9,18 @@ import numpy as np
 import pytest
 
 from radix import arithmetic, elementary
-from accuracy.bounds import (check_margins, float_small_bounds, fused_bounds, log_bounds, log_cells, power_bounds,
+from accuracy.bounds import (check_margins, cube_bounds, float_small_bounds, fused_bounds, hyperbolic_bounds,
+                             log_bounds, log_cells, power_bounds,
                              scalar_bounds, trig_bounds, wide_constants, U)
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
+from accuracy.changes import complex_components, inspect_changes, norm_components
 from accuracy.compare_polynomials import compare
-from accuracy.generate_tables import (CIRCULAR, HEADER, INVERSE, MINIMAX, REFINEMENT, approximations,
-                                      generate, generate_circular, generate_inverse, generate_minimax,
+from accuracy.generate_tables import (CIRCULAR, CUBE, HEADER, INVERSE, MINIMAX, REFINEMENT, approximations,
+                                      generate, generate_circular, generate_cube, generate_inverse, generate_minimax,
                                       generate_refinement, generate_power, POWER, FUSED, generate_fused,
-                                      SCALAR, generate_scalar, ATAN_GRID, generate_atan_grid)
+                                      HYPERBOLIC, generate_hyperbolic, HYPERBOLIC_SERIES, generate_hyperbolic_series,
+                                      SCALAR, generate_scalar, ATAN_GRID, generate_atan_grid,
+                                      PHASE, generate_phase, TANGENT, generate_tangent)
 from accuracy.quantize import quantize
 from accuracy.remez import evaluate, remez
 from accuracy.rounding import certified, same, trig_edges, power_edges
@@ -42,13 +46,64 @@ def test_exact_and_classification_failures():
     assert metric.max_ulp == 1 and metric.worst_ulp_case == "off by one"
 
 
+@pytest.mark.parametrize("bits,dtype", [(32, np.float32), (64, np.float64)])
+def test_changed_results_require_correct_rounding(bits, dtype):
+    x = np.array([0., 1., 2., np.nan], dtype)
+    ref = np.sqrt(x)
+    old = np.stack([ref, ref, ref])
+    new = old.copy()
+    old[0, 0] = -0.
+    old[2, 2] = np.nextafter(ref[2], dtype(0))
+    new[1] = 0.  # the toolchain's math library is not the reference
+    new[0, 3] = -np.nan
+    check = inspect_changes("sqrt", bits, (x,), old, new)
+    assert check["changed"] == 2
+    assert check["changed_scalar"] == check["changed_array"] == 1
+    assert check["changed_inexact"] == check["batch_differences"] == 0
+
+    wrong = inspect_changes("sqrt", bits, (x,), new, old)
+    assert wrong["changed_inexact"] == wrong["batch_differences"] == 2
+    assert len(wrong["examples"]) == 2
+    old[:, 0] = -0.
+    new[:, 0] = 0.
+    cancellation = inspect_changes("add", bits, (x[:1], -x[:1]), old[:, :1], new[:, :1])
+    assert cancellation["changed"] == 1 and cancellation["changed_inexact"] == 0
+
+
+def test_complex_component_reference():
+    # The inputs are binary32. Their squares and sum are exact here.
+    a = np.array([.8681969046592712 + .4703223407268524j], np.complex64)
+    with g.context(precision=384):
+        x, y = g.mpfr(float(a.real[0])), g.mpfr(float(a.imag[0]))
+        ref = np.array([complex(g.log(x*x + y*y)/2, g.atan2(y, x))], np.complex64)
+    check = complex_components("log", (a,), ref)
+    assert check["components"] == 2 and check["mismatches"] == 0
+    ref.real[:] = np.nextafter(ref.real, np.float32(-1))
+    assert complex_components("log", (a,), ref)["mismatches"] == 1
+    assert complex_components("abs", (a,), np.abs(a))["components"] == 1
+    with pytest.raises(ValueError):
+        complex_components("log", (a,), ref.astype(np.complex128))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_tensor_norm_reference(dtype):
+    values = np.array([[.375, .5], [.5, .375]], dtype)
+    norm = np.array([.625, .625], dtype)
+    assert norm_components(values, norm)["mismatches"] == 0
+    norm[0] = np.nextafter(norm[0], dtype(1))
+    assert norm_components(values, norm)["mismatches"] == 1
+    values[1, 1] = np.finfo(dtype).tiny
+    with pytest.raises(ValueError):
+        norm_components(values, norm)
+
+
 def test_coverage():
     # The original MPFR suite checks every original real kernel without
     # relaxing its ULP limits. Mixed-output operations have separate oracles.
-    names = set(arithmetic._REAL_KERNELS) | set(elementary._REAL_KERNELS)
+    names = set(REFERENCES)
     assert len(names) == 27
     assert names <= set(arithmetic.__all__) | set(elementary.__all__)
-    assert names == set(REFERENCES) == set(LIMITS) - {"constants"}
+    assert names == set(LIMITS) - {"constants"}
     with np.errstate(all="ignore"):
         generated = [name for name, *_ in cases(np.float64, np.random.default_rng(3), 4)]
     assert sorted(generated) == sorted(names)
@@ -74,18 +129,28 @@ def test_single_switches(name, limits):
 
 
 def test_reduction_table():
-    path = Path(__file__).resolve().parents[1] / "src/elementary/reduction.cpp"
-    table = path.read_text(encoding="utf-8").split("two_over_pi{", 1)[1].split("}", 1)[0]
-    limbs = [int(word, 16) for word in re.findall(r"0x[0-9a-f]+", table)]
-    assert len(limbs) == 40
+    src = Path(__file__).resolve().parents[1] / "src"
     with g.context(precision=1536):
-        expected = round((2 / g.const_pi()) * (1 << 1280))
-    assert sum(word << (32 * i) for i, word in enumerate(limbs)) == expected
+        tables = [
+            ("elementary/refinement/reduction.cpp", "two_over_pi", 2 / g.const_pi()),
+            ("core/numeric/ln2_quadrants.hpp", "ln2_quadrants", 2 * g.log(2) / g.const_pi()),
+        ]
+        for path, name, value in tables:
+            data = (src / path).read_text(encoding="utf-8").split(name + "{", 1)[1].split("}", 1)[0]
+            limbs = [int(word, 16) for word in re.findall(r"0x[0-9a-f]+", data)]
+            assert len(limbs) == 40
+            expected = round(value * (1 << 1280))
+            assert sum(word << (32 * i) for i, word in enumerate(limbs)) == expected
 
 
 def test_log_power_tables():
     assert HEADER.read_text(encoding="utf-8") == generate()
     assert CIRCULAR.read_text(encoding="utf-8") == generate_circular()
+    assert PHASE.read_text(encoding="utf-8") == generate_phase()
+    assert TANGENT.read_text(encoding="utf-8") == generate_tangent()
+    assert CUBE.read_text(encoding="utf-8") == generate_cube()
+    assert HYPERBOLIC_SERIES.read_text(encoding="utf-8") == generate_hyperbolic_series()
+    assert HYPERBOLIC.read_text(encoding="utf-8") == generate_hyperbolic()
     assert ATAN_GRID.read_text(encoding="utf-8") == generate_atan_grid()
     assert INVERSE.read_text(encoding="utf-8") == generate_inverse()
     assert POWER.read_text(encoding="utf-8") == generate_power()
@@ -97,7 +162,8 @@ def test_analytic_bounds():
     wide_constants()
     assert max(log_bounds().values()) < g.mpq(502, 1000)
     for error, margin in (*trig_bounds().values(), *power_bounds().values(), *fused_bounds().values(),
-                          *scalar_bounds().values(), *float_small_bounds().values()):
+                          *scalar_bounds().values(), *float_small_bounds().values(), *cube_bounds().values(),
+                          *hyperbolic_bounds().values()):
         assert error < margin
     with pytest.raises(ValueError, match="midpoint margin"):
         check_margins("double rotation_limit = 0x1.ffffp-54;", {"rotation": U / 4096})
@@ -131,8 +197,144 @@ def test_log_cell_edges():
             assert same(result, target) and same(fn(arg), target), (name, arg)
 
 
+def check_float_unary(name, x):
+    # All binary32 inputs are represented exactly and the function
+    # result is rounded once in its target format by MPFR.
+    mp = getattr(g, name)
+    fn = getattr(elementary, name)
+    with g.ieee(32):
+        expected = np.fromiter((float(mp(g.mpfr(float(a)))) for a in x), np.float32, x.size)
+    actual = np.fromiter(map(fn, x), np.float32, x.size)
+    np.testing.assert_array_equal(actual.view("u4"), expected.view("u4"))
+    np.testing.assert_array_equal(fn(x).view("u4"), expected.view("u4"))
+
+
+@pytest.mark.parametrize("name", ["log", "log2", "log10", "log1p", "expm1", "sin", "tan", "asin", "atan"])
+def test_float_small_series(name):
+    if name in ("log", "log2", "log10"):
+        # Every float in [1-2^-10, 1+2^-10]. Spacing doubles at 1.
+        center = 0x3f800000
+        x = np.arange(center - (1 << 14), center + (1 << 13) + 1, dtype="u4").view("f4")
+    else:
+        # Both signs of a fixed mantissa grid at every exponent between
+        # the identity limit and the polynomial boundary, with signed zeros.
+        first, last = (-25, -10) if name in ("log1p", "expm1") else (-16, -5)
+        exponent = np.arange(first + 127, last + 127, dtype="u4") << 23
+        fraction = np.arange(1024, dtype="u4") << 13
+        positive = (exponent[:, None] + fraction).ravel().view("f4")
+        positive = np.append(positive, np.array([2.**last, 0.], dtype="f4"))
+        x = np.concatenate((positive, -positive))
+    check_float_unary(name, x)
+
+
+@pytest.mark.parametrize("name", ["log", "log2", "log10"])
+def test_normal_float_log_grid(name):
+    # All normal exponents and both neighbors of every paired-cell boundary.
+    e = np.arange(1, 255, dtype=np.uint32)
+    edge = (e[:,None] << 23) + (np.arange(512, dtype=np.uint32) << 14)
+    x = (edge.reshape(-1,1) + np.array([0,1,0xffffffff], dtype=np.uint32)).ravel().view(np.float32)
+    check_float_unary(name, x)
+
+
+@pytest.mark.parametrize("name", ["exp", "exp2", "expm1"])
+def test_float_exp_centers(name):
+    from radix import core
+
+    # Centers and ties on the eighth-integer grid, both neighbors,
+    # both signed zeros, exact powers around underflow and overflow.
+    grid = np.arange(-3464, 3465, dtype=np.float64)/16
+    if name != "exp2":
+        grid *= math.log(2)
+    limits = [-150., 150., -0., 0., 2.**-126, 2.**-149, -2.**-149, -2.**-126]
+    with np.errstate(under="ignore"):
+        x = neighbors(np.concatenate((grid, limits)), np.float32)
+    mp = getattr(g, name)
+    with g.ieee(32):
+        ref = np.fromiter((float(mp(g.mpfr(float(v)))) for v in x), np.float32, x.size)
+    fn = getattr(elementary, name)
+    for simd in ("scalar", "avx2", "auto"):
+        with core.execution(simd=simd):
+            np.testing.assert_array_equal(fn(x).view("u4"), ref.view("u4"))
+
+
+def check_float_paths(name, *inputs):
+    from radix import core
+
+    mp, fn = REFERENCES[name], getattr(elementary, name)
+    with g.ieee(32):
+        target = np.fromiter((float(mp(*(g.mpfr(float(v)) for v in args)))
+                              for args in zip(*inputs, strict=True)), np.float32, inputs[0].size)
+    for simd in ("scalar", "avx2", "auto"):
+        with core.execution(simd=simd):
+            np.testing.assert_array_equal(fn(*inputs).view("u4"), target.view("u4"))
+    return target
+
+
+def test_float_pow_cells():
+    # Both neighbors of each mantissa boundary, the exponent cutoffs
+    # and products adjacent to the exp2 reduction limit.
+    bases = neighbors(np.arange(512, 1025)/512., np.float32)
+    exponents = neighbors([-128., -4., -.5, .125, 3.5, 4., 128.], np.float32)
+    x, y = np.meshgrid(bases, exponents)
+    powers = exponents[np.abs(exponents) >= 1]
+    edge = neighbors(np.exp2(np.array([126., -126.])[:, None] / powers).ravel(), np.float32)
+    extra = np.tile(powers, 6)
+    check_float_paths("pow", np.concatenate((x.ravel(), edge)), np.concatenate((y.ravel(), extra)))
+
+
+def test_float_pow_subnormal_boundary():
+    # The closest 1/1024 exponent grid point is -126. The true
+    # results are slightly below it and have subnormal spacing.
+    # A single-element vector exercises the compiled float scalar entry.
+    for base, power in ((0.3906036615371704, 92.90526580810547),
+                        (2.0503690242767334, -121.63543701171875)):
+        x, y = np.float32(base), np.float32(power)
+        target = certified("pow", (x, y), 32)[0]
+        assert 0 < target < np.finfo(np.float32).tiny
+        assert same(elementary.pow(np.array([x]), np.array([y]))[0], target)
+        check_float_paths("pow", np.repeat(x, 65), np.repeat(y, 65))
+
+
+def test_float_atan2_cells():
+    # Cross each ratio cell in both argument orders and all four
+    # quadrants. Include subnormal, ordinary and large finite inputs.
+    with np.errstate(under="ignore"):
+        ratios = neighbors(np.arange(129)/128., np.float32)
+        scales = np.ldexp(1., [-126, 0, 126]).astype(np.float32)
+        a, b = np.meshgrid(ratios, scales)
+        a, b = (a*b).ravel(), b.ravel()
+        u, v = np.concatenate((a, b)), np.concatenate((b, a))
+    check_float_paths("atan2", np.concatenate((u, u, -u, -u)), np.concatenate((v, -v, v, -v)))
+
+
+def test_float_power_normalization():
+    from radix import core
+
+    # Cross every binary32 binade and the point where the mantissa
+    # switches between the upper and lower half of [3/4, 3/2).
+    values = np.ldexp(np.array([1., 1.5]), np.arange(-149, 128)[:, None]).ravel()
+    with np.errstate(all="ignore"):
+        positive = neighbors(values, np.float32)
+        delta = neighbors(np.concatenate((values - 1., values, -values[values < 1.])), np.float32)
+        delta = np.concatenate((delta[delta > -1], np.array([-0., 0.], np.float32)))
+    positive = positive[positive > 0]
+    exponents = np.array([-150., -1., -.375, 0., .125, .5, 1., 3.75, 128.], np.float32)
+    cases = [(name, [positive]) for name in ("log", "log2", "log10")]
+    cases += [("log1p", [delta]),
+              ("pow", [np.repeat(positive, len(exponents)), np.tile(exponents, len(positive))])]
+    for name, arrays in cases:
+        ref = check_float_paths(name, *arrays)
+        if name == "pow":
+            for simd in ("scalar", "avx2", "auto"):
+                with core.execution(simd=simd):
+                    for j, y in enumerate(exponents):
+                        got = elementary.pow(positive, y)
+                        np.testing.assert_array_equal(got.view("u4"), ref[j::len(exponents)].view("u4"))
+
+
 def test_short_log():
-    # The single-precision kernel extracts ten fraction bits before widening.
+    # The vector logarithm uses a ten-bit grid, with adjacent pairs
+    # sharing a reciprocal in the scalar log, log2 and log10 paths.
     # Exercise every cell switch, 1 on both sides, and the normal cutoff.
     cuts = np.concatenate([1 + np.arange(1024)/1024, [np.finfo(np.float32).tiny]])
     x = neighbors(cuts, np.float32)
@@ -254,6 +456,25 @@ def test_scalar_power_seams():
             assert same(fn(arg), target) and same(value, target), (name, arg)
 
 
+def test_pow_scaled_endpoints():
+    # x=2 isolates the exponent cell selection. The scalar exp index
+    # uses the rounded high log word, while its residual only enters
+    # at reconstruction. Straddle both the actual switch and the exact
+    # 2**y half-cell, including the cells nearest |y*log(x)| = 700.
+    with g.context(precision=256, round=g.RoundToNearest):
+        ln2 = g.log(g.mpfr(2))
+        high = g.rint(ln2*2**40)/2**40
+        index_scale = high * float(1024/ln2)
+        cuts = [(k*1024+i+.5) for k in (-1010, -1, 0, 1009) for i in range(1024)]
+        switches = [float(c/index_scale) for c in cuts]
+        switches.extend(c/1024 for c in cuts)
+        switches.extend(float(sign*700/high) for sign in (-1, 1))
+    y = neighbors(switches, np.float64)
+    for exponent, value in zip(y, elementary.pow(2., y), strict=True):
+        target, _ = certified("pow", [2., exponent], 64)
+        assert same(value, target) and same(elementary.pow(2., exponent), target), exponent
+
+
 def test_power_lane_repair():
     # Shift each difficult input through every AVX2 position. Neighbors
     # must survive partial scalar repair, including in a short final group.
@@ -314,12 +535,61 @@ def test_float_atan_cells():
         assert same(value, target), arg
 
 
+def test_dyadic_phase_seams():
+    # Check both grid centers and all halfway ties of fl(|x| + 1.5*2^46).
+    grid = np.arange(2049) / 128
+    axes = np.arange(11) * (np.pi / 2)
+    x = neighbors(np.concatenate((grid, axes)), np.float64)
+    x = np.concatenate((x, -x))
+    for name in ("sin", "cos"):
+        fn = getattr(elementary, name)
+        for a, y in zip(x, fn(x), strict=True):
+            ref, _ = certified(name, [a], 64)
+            assert same(y, ref) and same(fn(a), ref), (name, a)
+
+
+@pytest.mark.parametrize("dtype,bits", [(np.float32,32),(np.float64,64)])
+def test_tangent_rotation_seams(dtype,bits):
+    # All reflected cells at both ends of the reduction range. Include
+    # each center, each boundary, all adjacent floats, and both signs.
+    codes = np.arange(2049)
+    phases = np.concatenate((codes, 2*1024*1302+codes)) * (math.pi/2048)
+    x = neighbors(np.append(phases, 4096.), dtype)
+    x = np.concatenate([x, -x])
+    for a, y in zip(x, elementary.tan(x), strict=True):
+        ref, _ = certified("tan", [float(a)], bits)
+        assert same(y, ref) and same(elementary.tan(a), ref), a
+
+
+def test_vector_inverse_seams():
+    # Half angles, octant rotations, powers of two across every exponent,
+    # and mixtures with exact axes in each quadrant.
+    pivot = math.sqrt(2) - 1.
+    powers = np.ldexp(1., np.arange(-149, 128))
+    with np.errstate(all="ignore"):
+        x = neighbors(np.concatenate([powers, powers*1.5, [pivot, 1/pivot, 0., .5, 1.]]), np.float32)
+        x = x[np.isfinite(x)]
+        x = np.concatenate((x, -x))
+        interior = x[np.abs(x) <= 1]
+        radii = np.repeat(powers, 3)
+        ratios = np.tile(neighbors([pivot], np.float32), powers.size)
+        angles = np.concatenate((radii*ratios, radii, radii, radii*ratios, powers, powers[::-1]))
+        axes = np.concatenate((radii, radii*ratios, radii, radii*ratios, powers[::-1], powers))
+        y = np.tile(np.asarray(angles, np.float32), 4) * np.repeat(np.array([1,1,-1,-1], np.float32), len(angles))
+        d = np.tile(np.asarray(axes, np.float32), 4) * np.repeat(np.array([1,-1,1,-1], np.float32), len(axes))
+    for name, inputs in (("asin", (interior,)), ("acos", (interior,)), ("atan", (x,)), ("atan2", (y,d))):
+        check_float_paths(name, *inputs)
+
+
 def test_inverse_seams():
     # 1-x loses a bit near zero. Sample all binade transitions of that
     # index, the switch to half angles and the corresponding reciprocals.
-    cells = np.concatenate([1 - (1 - np.arange(64)/128)/2**k for k in range(4)])
-    ends = [0., 2.**-537, 2.**-55, 2.**-27, .5, 15/16, math.nextafter(1., 0.), 1.]
-    axes = neighbors(np.concatenate([cells, ends]), np.float64)
+    cells = np.concatenate([1 - (1 - np.arange(64)/128)/2**k for k in range(6)])
+    # The scalar FMA table extends two levels beyond the vector grid.
+    # Include the half-ulp shift where rounding 1-x changes the index.
+    seam = cells - (np.nextafter(1-cells, np.inf) - (1-cells))/2
+    ends = [0., 2.**-537, 2.**-55, 2.**-27, .5, 15/16, 63/64, math.nextafter(1., 0.), 1.]
+    axes = neighbors(np.unique(np.concatenate([cells, seam, ends])), np.float64)
     ratios = np.arange(1, 129)/128
     slopes = neighbors(np.concatenate([ratios, 1/ratios, [2.**-27, 2.**55]]), np.float64)
     # Check the actual transition in fl(1+|x|) as well as each center.
@@ -339,6 +609,20 @@ def test_inverse_seams():
         for a, b, result in zip(y, d, elementary.atan2(y, d), strict=True):
             target, _ = certified("atan2", [a, b], 64)
             assert same(result, target) and same(elementary.atan2(a, b), target), (a, b)
+
+
+def test_angle_scale_transitions():
+    rng = np.random.default_rng(48153)
+    for exponent in (-501, -500, -499, -1, 0, 1, 499, 500, 501):
+        for sign in (-1., 1.):
+            x = sign*math.ldexp(1.625, exponent)
+            steps = np.concatenate((np.arange(129)/128, [2.**-56, 2.**-54, 2., 2.**54, 2.**56],
+                                    rng.uniform(0., 5., 48)))
+            points = neighbors(steps*abs(x), np.float64)
+            y = np.concatenate((points, -points))
+            for arg, result in zip(y, elementary.atan2(y, x), strict=True):
+                ref, _ = certified("atan2", [arg, x], 64)
+                assert same(result, ref) and same(elementary.atan2(arg, x), ref), (arg, x)
 
 
 def test_short_inverse():
@@ -391,6 +675,109 @@ def test_short_inverse():
                 for arg, value in zip(x, fn(x), strict=True):
                     target, _ = certified(name, [arg], 64)
                     assert same(value, target), (name, n, j, arg)
+
+
+def check_single_midpoints(name, cases):
+    from radix import core
+
+    fn = getattr(elementary, name)
+    expected = []
+    for args in cases:
+        binary64 = certified(name, args, 64)[0]
+        target = certified(name, args, 32)[0]
+        with np.errstate(under="ignore"):
+            direction = math.inf if binary64 > target else -math.inf
+            neighbor = np.nextafter(np.float32(target), np.float32(direction))
+        assert (target + float(neighbor)) * .5 == binary64, (name, args)
+        assert same(fn(*args), target), (name, args, target)
+        expected.append(target)
+
+    # Move the hard value through a full vector and the scalar remainder.
+    # Include direct and paired sin/cos, plus the small overlapping kernels.
+    for simd in ("scalar", "avx2", "auto"):
+        with core.execution(simd=simd):
+            for n in (5, 67):
+                indices = np.arange(n) % len(cases)
+                inputs = [np.ascontiguousarray(a[indices]) for a in cases.T]
+                ref = np.asarray(expected, np.float32)[indices].view(np.uint32)
+                np.testing.assert_array_equal(fn(*inputs).view(np.uint32), ref)
+                if name in ("sin", "cos"):
+                    result = elementary.sincos(*inputs)[name == "cos"]
+                    np.testing.assert_array_equal(result.view(np.uint32), ref)
+
+
+@pytest.mark.parametrize("name,words", [
+    ("sin", [0x46199998]), ("cos", [0x5f18b878, 0x6115cb11]), ("tan", [0x5ffd33a4]), ("atan", [0x3d8d6b23]),
+    ("asin", [0x3f083a1a]), ("acos", [0x328885a3, 0x39826222]),
+    ("sinh", [0x3a1285ff]), ("asinh", [0x4bdd65a5, 0x655890d3]), ("acosh", [0x655890d3]),
+    ("exp2", [0x3b429d37, 0xb52d1f9a, 0xbcf3a937, 0xc3160000]),
+    ("log", [0x1f116ab8, 0x3c413d3a, 0x41178feb, 0x4c5d65a5, 0x4d604ebe, 0x65d890d3, 0x66a8c860, 0x6f31a8ec]),
+    ("log10", [0x0efeee7a, 0x45bdedc8, 0x610567e4, 0x62a6c1dd]),
+    ("log1p", [0x35400003, 0x3710001b, 0x3efd81ad, 0x41078feb, 0x55185f82, 0x65d890d3, 0x66a8c860,
+               0x6f31a8ec, 0xb53ffffd, 0xb70fffe5, 0xbb0ec8c4]),
+])
+def test_single_midpoints(name, words):
+    # The binary64 results are exactly representable midpoints. The
+    # independent MPFR target decides which side was lost in binary64.
+    cases = np.asarray(words, np.uint32).view(np.float32).reshape(-1, 1)
+    if name in ("sin", "cos", "tan", "asin", "atan", "sinh", "asinh"):
+        cases = np.concatenate((cases, -cases))
+    check_single_midpoints(name, cases)
+
+
+@pytest.mark.parametrize("name", ["asinh", "acosh"])
+def test_hyperbolic_screen_boundary(name):
+    # The double-precision system reference can straddle the narrowing
+    # boundary here even though the correctly rounded double is off it.
+    x = np.array([0x5e68984e], np.uint32).view(np.float32)[0]
+    fn = getattr(elementary, name)
+    for v in (x, -x) if name == "asinh" else (x,):
+        expected = certified(name, [v], 32)[0]
+        assert same(fn(v), expected)
+        np.testing.assert_array_equal(fn(np.full(67, v)), expected)
+
+
+def test_angle_single_midpoints():
+    # The cube of the ratio can first affect the decision after 300 bits.
+    y = np.array([1, 3, 5, 7, 0x7fffff, 0xfffffd, 0xffffff], np.uint32).view(np.float32)
+    args = [(sign*np.ldexp(v, k), np.ldexp(np.float32(2), k))
+            for v in y for sign in (1, -1) for k in (0, 46, 125)]
+    check_single_midpoints("atan2", np.array(args, np.float32))
+    pairs = np.array([
+        [0x3f13f502, 0x3f3d596b], [0x3f467d93, 0x3f51fad3], [0x3f469a54, 0x3f152df6],
+        [0x3f70291e, 0xbff54cf5], [0x3f397c3c, 0x3fa4ef2b], [0x3f0ffe40, 0xbfc7b210],
+        [0x3f01ca8f, 0xbf6443cd], [0x3fb0480c, 0x3f2fb14a], [0x3f4b3c7f, 0xbfaabea4],
+        [0x3fe10a87, 0xbfa42c64], [0x3f423777, 0x3f57efcb],
+    ], np.uint32).view(np.float32)
+    check_single_midpoints("atan2", pairs)
+    pairs[:, 0] *= -1
+    check_single_midpoints("atan2", pairs)
+
+
+def test_power_single_midpoints():
+    args = [[2, -150], [-4, -75], [4097, 2], [-257, 3], [257, 3], [69, 4]]
+    check_single_midpoints("pow", np.array(args, np.float32))
+    pairs = np.array([
+        [0x3f6038e5, 0xc25d8faf], [0x3f7e8407, 0x429565c0],
+        [0x3f246a9e, 0x42fa5cc1], [0x3fa117fb, 0xc26639d7],
+    ], np.uint32).view(np.float32)
+    check_single_midpoints("pow", pairs)
+
+
+def test_turn_single_midpoints():
+    # Positive x < 1/4. The reduced product and sine are both monotone.
+    x = np.array([0x3dfd7f58], np.uint32).view(np.float32)[0]
+    targets = []
+    for direction in (g.RoundDown, g.RoundUp):
+        with g.context(precision=192, round=direction):
+            v = g.sin(g.const_pi() * g.mpfr(float(x)))
+        with g.ieee(32):
+            targets.append(float(+v))
+        with g.ieee(64):
+            assert float(+v) == float.fromhex("0x1.843bb1p-2")
+    assert targets[0] == targets[1]
+    assert elementary.sinpi(x) == targets[0]
+    np.testing.assert_array_equal(elementary.sinpi(np.full(67, -x)), -targets[0])
 
 
 def test_trig_midpoints():

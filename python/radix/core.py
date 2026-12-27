@@ -1,28 +1,43 @@
 """Storage and floating-point properties of the native Radix kernels."""
 
+from __future__ import annotations
+
 import math
-import builtins
 import operator
 import sys
+from collections.abc import Callable as _Callable
 from contextlib import contextmanager
 from functools import lru_cache
-from typing import NamedTuple, SupportsIndex
+from typing import Iterator, NamedTuple, SupportsIndex, TypeVar, cast, overload
 
 import numpy as np
-from numpy.typing import DTypeLike
+from numpy.typing import ArrayLike, DTypeLike
 
+import radix as _radix
+from . import _types as _sig
 from ._core import core as _native
+
+_Shape = SupportsIndex | tuple[SupportsIndex, ...]
+_Allocator = _Callable[[int, np.dtype], np.ndarray]
+_F = TypeVar("_F", bound=_Callable[..., object])
 
 ShapeError = _native.ShapeError
 SizeOverflowError = _native.SizeOverflowError
+ShapeError.__module__ = SizeOverflowError.__module__ = __name__
+ShapeError.__doc__ = "The input shapes, strides or output layout are incompatible with the operation."
+SizeOverflowError.__doc__ = "The requested shape or storage exceeds the addressable range."
 alignment: int = _native.alignment
 backend: str = _native.backend
 cpu_profile: str = _native.cpu_profile
 fma_enabled: bool = _native.fma_enabled
 
-__all__ = ["ShapeError", "SizeOverflowError", "alignment", "backend", "fma_enabled", "FloatInfo", "Constants",
-           "finfo", "constants", "zeros", "empty", "ones", "full", "cpu_profile", "kernel_for",
-           "cached_bytes", "clear_cache", "CpuInfo", "cpu_info", "execution", "thread_limit", "broadcast_shape", "result_type"]
+__all__ = [
+    "ShapeError", "SizeOverflowError", "alignment", "backend", "fma_enabled", "cpu_profile",
+    "FloatInfo", "Constants", "finfo", "constants", "zeros", "empty", "ones", "full",
+    "cached_bytes", "clear_cache", "broadcast_shape", "result_type", "Precision", "precision",
+    "can_cast", "astype", "CpuInfo", "cpu_info", "execution", "thread_limit", "kernel_for",
+    "Schedule", "schedule",
+]
 
 
 def kernel_for(name: str, dtype: DTypeLike, size: SupportsIndex, *, broadcast: bool = False) -> str:
@@ -34,8 +49,16 @@ def kernel_for(name: str, dtype: DTypeLike, size: SupportsIndex, *, broadcast: b
     if count < 0:
         raise ValueError("negative array length")
     from ._expression import MULTI
-    if name in MULTI or name == "scalbn":
-        return "scalar"
+    if name == "scalbn":
+        name = "ldexp"
+    if name in MULTI:
+        if name == "sincos":
+            name = "sin"
+        elif name == "divmod":
+            name = "floor_divide"
+        else:
+            # Both decomposition kernels use the AVX2 selection policy.
+            name = "ldexp"
     return _native.kernel_for(name, dt.itemsize * 8, count, broadcast)
 
 
@@ -65,7 +88,12 @@ def finfo(dtype: DTypeLike = np.float64) -> FloatInfo:
     return _finfo(np.dtype(dtype))
 
 
-@lru_cache(maxsize=2)
+def _cache(size: int) -> _Callable[[_F], _F]:
+    # lru_cache preserves the signatures of these metadata queries.
+    return cast(_Callable[[_F], _F], lru_cache(maxsize=size))
+
+
+@_cache(2)
 def _finfo(dtype: np.dtype) -> FloatInfo:
     return FloatInfo(*_native.finfo(dtype))
 
@@ -75,7 +103,7 @@ def constants(dtype: DTypeLike = np.float64) -> Constants:
     return _constants(np.dtype(dtype))
 
 
-@lru_cache(maxsize=2)
+@_cache(2)
 def _constants(dtype: np.dtype) -> Constants:
     return Constants(*_native.constants(dtype))
 
@@ -96,7 +124,7 @@ def zeros(shape: SupportsIndex | tuple[SupportsIndex, ...],
     return _allocate(shape, dtype, _native.zeros)
 
 
-def _storage(count, dt, allocate):
+def _storage(count: int, dt: np.dtype, allocate: _Allocator) -> np.ndarray:
     if dt == np.dtype("?") or dt == np.dtype("i4"):
         # Reuse aligned storage; a boolean view needs only the leading bytes.
         words = (count * dt.itemsize + 3) // 4
@@ -108,6 +136,7 @@ def _storage(count, dt, allocate):
     if dt.kind == "c" and dt.isnative and dt.itemsize in (8, 16):
         if count > sys.maxsize // dt.itemsize:
             raise SizeOverflowError("complex array exceeds the addressable range")
+        components: _Callable[[int], np.ndarray]
         if dt.itemsize == 8:
             components = _native.zeros_f32 if allocate is _native.zeros else _native.empty_f32
         else:
@@ -116,9 +145,9 @@ def _storage(count, dt, allocate):
     return allocate(count, dt)
 
 
-def _allocate(shape, dtype, allocate):
+def _allocate(shape: _Shape, dtype: DTypeLike, allocate: _Allocator) -> np.ndarray:
     dims = tuple(map(operator.index, shape)) if isinstance(shape, tuple) else (operator.index(shape),)
-    if builtins.any(d < 0 for d in dims):
+    if any(d < 0 for d in dims):
         raise ShapeError("negative dimensions are not allowed")
     dt = np.dtype(dtype)
     count = math.prod(dims)
@@ -147,7 +176,8 @@ def empty(shape: SupportsIndex | tuple[SupportsIndex, ...], dtype: DTypeLike = n
     return _allocate(shape, dtype, _native.empty)
 
 
-def full(shape: SupportsIndex | tuple[SupportsIndex, ...], value, dtype: DTypeLike | None = None) -> np.ndarray:
+def full(shape: SupportsIndex | tuple[SupportsIndex, ...], value: ArrayLike,
+         dtype: DTypeLike | None = None) -> np.ndarray:
     """Aligned array filled with a scalar, promoted to a supported storage type."""
     if dtype is None:
         inferred = np.asarray(value).dtype
@@ -158,15 +188,19 @@ def full(shape: SupportsIndex | tuple[SupportsIndex, ...], value, dtype: DTypeLi
 
 
 def ones(shape: SupportsIndex | tuple[SupportsIndex, ...], dtype: DTypeLike = np.float64) -> np.ndarray:
+    """Create an aligned C-order array filled with ones."""
     return full(shape, 1, dtype)
+
+
+_dtype: _Callable[[DTypeLike], np.dtype] = np.dtype
 
 
 def result_type(*dtypes: DTypeLike) -> np.dtype:
     """Return the computation type for a set of numeric input dtypes."""
-    return _result_type(tuple(map(np.dtype, dtypes)))
+    return _result_type(tuple(map(_dtype, dtypes)))
 
 
-@lru_cache(maxsize=64)
+@_cache(64)
 def _result_type(types: tuple[np.dtype, ...]) -> np.dtype:
     return _native.result_type(types)
 
@@ -176,7 +210,7 @@ def broadcast_shape(*shapes: tuple[int, ...]) -> tuple[int, ...]:
     return _broadcast_shape(tuple(tuple(map(operator.index, shape)) for shape in shapes))
 
 
-@lru_cache(maxsize=64)
+@_cache(64)
 def _broadcast_shape(dims: tuple[tuple[int, ...], ...]) -> tuple[int, ...]:
     for shape in dims:
         for n in shape:
@@ -185,6 +219,15 @@ def _broadcast_shape(dims: tuple[tuple[int, ...], ...]) -> tuple[int, ...]:
             if n > sys.maxsize:
                 raise SizeOverflowError("array dimension exceeds the addressable range")
     return tuple(_native.broadcast_shape(dims))
+
+
+def _strides(shape: tuple[int, ...], width: int = 1) -> tuple[int, ...]:
+    """Dense row-major steps in elements, or bytes if width is the element size."""
+    strides = []
+    for n in reversed(shape):
+        strides.append(width)
+        width *= n
+    return tuple(reversed(strides))
 
 
 class CpuInfo(NamedTuple):
@@ -219,16 +262,17 @@ def clear_cache() -> None:
 
 
 def thread_limit() -> int:
+    """Maximum participants in a parallel operation, including the caller."""
     return _native.thread_limit()
 
 
 @contextmanager
 def execution(*, threads: int | None = None, grain: int | None = None, simd: str | None = None,
-              device: str | None = None):
-    """Scope elementwise SIMD width and worker policy for multidimensional traversal.
+              device: str | SupportsIndex | None = None) -> Iterator[None]:
+    """Scope SIMD width and worker policy for array kernels and real linear algebra.
 
-    threads=0 uses the process limit. The thread cap also applies to linear
-    algebra. A contiguous single block stays serial. Device selection covers
+    threads=0 uses the process limit. Nested workers inherit these limits.
+    Large contiguous kernels may split work across threads. Device selection covers
     graph operations, reductions, matrix products and elementary functions.
     GPU inputs and outputs must reside on the selected device.
     """
@@ -252,12 +296,12 @@ class Precision(NamedTuple):
     needs_product_residual: bool
 
 
-def precision(dtype):
+def precision(dtype: DTypeLike) -> Precision:
     """Calculation format, component precision and product residual policy."""
     return Precision(*_native.precision(np.dtype(dtype)))
 
 
-def can_cast(src, dst):
+def can_cast(src: DTypeLike, dst: DTypeLike) -> bool:
     """Whether every finite source value can be represented without rounding."""
     a, b = np.dtype(src), np.dtype(dst)
     if (a.kind in "fc" and a.itemsize > (8 if a.kind == "f" else 16)) or (
@@ -266,12 +310,18 @@ def can_cast(src, dst):
     return _native.can_cast(a, b)
 
 
-def astype(x, dtype, *, casting="safe", copy=True):
+@overload
+def astype(x: _sig.Node, dtype: DTypeLike, *, casting: _sig.Casting = ..., copy: bool = ...) -> _sig.Node: ...
+@overload
+def astype(x: ArrayLike, dtype: DTypeLike, *, casting: _sig.Casting = ..., copy: bool = ...) -> np.ndarray: ...
+
+
+def astype(x: ArrayLike | _sig.Operators, dtype: DTypeLike, *, casting: _sig.Casting = "safe",
+           copy: bool = True) -> np.ndarray | _sig.Operators:
     """Convert numeric arrays. Narrowing requires explicit authorization."""
-    from ._expression import Operators
-    from . import gpu
+    gpu = _radix.gpu
     dst = np.dtype(dtype)
-    if isinstance(x, Operators):
+    if isinstance(x, _radix._expression.Operators):
         if casting not in ("safe", "same_kind", "unsafe"):
             raise ValueError("invalid casting rule")
         if not can_cast(x.dtype, dst) and (casting == "safe" or not np.can_cast(x.dtype, dst, casting=casting)):
@@ -280,7 +330,7 @@ def astype(x, dtype, *, casting="safe", copy=True):
             return x
         if isinstance(x, gpu.Array):
             return x.copy() if x.dtype == dst else gpu._coerce(x, x.device, dst)
-        return Expression("cast", x, dtype=dst)
+        return _radix.tensor.Expression("cast", x, dtype=dst)
     a = np.asarray(x)
     safe = can_cast(a.dtype, dst)
     if casting not in ("safe", "same_kind", "unsafe"):
@@ -303,18 +353,18 @@ class Schedule(NamedTuple):
     tile: int
 
 
-def schedule(elements, *, tasks=None, bytes_per_element=16, work="streaming"):
+def schedule(elements: SupportsIndex, *, tasks: SupportsIndex | None = None, bytes_per_element: SupportsIndex = 16,
+             work: str = "streaming") -> Schedule:
     """Query CPU work partitioning in the current execution scope."""
     kind = ("streaming", "arithmetic", "reduction").index(work)
     return Schedule(*_native.schedule(elements, elements if tasks is None else tasks, bytes_per_element, kind))
 
 
-def _device(name):
+def _device(name: str | SupportsIndex | None) -> int:
     if name is None:
         return _native.context()[3]
     if not isinstance(name, str):
-        from .gpu import Device
-        index = name.index if isinstance(name, Device) else operator.index(name)
+        index = operator.index(name)
         if index < 0 or index >= len(_native.devices()):
             raise ValueError("unknown or unavailable device")
         return index
@@ -330,9 +380,8 @@ def _device(name):
     raise ValueError(f"unknown or unavailable device {name}")
 
 
-def _validate_out(out, shape, dtype):
-    from . import gpu
-    if isinstance(out, gpu.Array):
+def _validate_out(out: object, shape: tuple[int, ...], dtype: np.dtype) -> None:
+    if isinstance(out, _radix.gpu.Array):
         if out.dtype != dtype:
             raise TypeError("wrong output dtype")
         if out.shape != shape:
@@ -354,10 +403,10 @@ def _validate_out(out, shape, dtype):
             width += (n - 1) * step
 
 
-def _write(result, out):
+def _write(result: _sig.Eager, out: _sig.Out) -> _sig.Eager:
     if out is None:
         return result
-    from . import gpu
+    gpu = _radix.gpu
     if isinstance(out, gpu.Array):
         if not isinstance(result, gpu.Array):
             result = np.asarray(result)
@@ -371,10 +420,3 @@ def _write(result, out):
     _validate_out(out, result.shape, result.dtype)
     np.copyto(out, result, casting="no")
     return out
-
-
-# Existing core imports remain aliases to the tensor implementation.
-from .tensor import Expression, evaluate, fuse, lazy, sum, mean, prod, min, max, norm, any, all, where
-
-__all__ += ["Precision", "precision", "can_cast", "astype", "Schedule", "schedule", "Expression",
-            "lazy", "evaluate", "fuse", "sum", "mean", "prod", "min", "max", "norm", "any", "all", "where"]

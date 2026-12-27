@@ -5,7 +5,31 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from radix import core, linalg as la
+from radix import core, linalg as la, tensor
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n", [3, 4, 7, *range(8, 41), 47, 48, 63, 64, 65, 127, 511, 1024, 2047, 2048, 2049, 4095, 4096, 4097])
+def test_reduction_rounding_intervals(dtype, n):
+    info = np.finfo(dtype)
+    x = np.full(n, -0., dtype=dtype)
+    y = np.ones_like(x)
+    assert not np.signbit(la.sum(x)) and not np.signbit(tensor.mean(x))
+    for sign in (-1., 1.):
+        for half, even in ((.5, 1.), (1.5, 1. + 2 * float(info.eps))):
+            # A sum and an average exactly between two adjacent numbers.
+            # Include both choices of the even neighbor. A single nonzero
+            # subnormal at the end must reverse either tie when appropriate.
+            x[[0, 1, -1]] = (sign, sign * half * info.eps, 0.)
+            assert la.sum(x) == la.dot(x, y) == sign * even
+            x[[0, 1]] *= n
+            assert tensor.mean(x) == sign * even
+            x[-1] = sign * (1. if half == .5 else -1.) * info.smallest_subnormal
+            assert tensor.mean(x) == sign * (1. + float(info.eps))
+        x.fill(-0.)
+        x[-1] = sign * info.smallest_subnormal
+        result = tensor.mean(x)
+        assert result == 0. and np.signbit(result) == (sign < 0)
 
 
 @pytest.mark.parametrize("n", [127, 128, 511, 512, 513, 1024, 4128])
@@ -14,8 +38,8 @@ def test_checked_double_reductions(n):
     x = rng.uniform(-1., 1., n)
     y = rng.normal(size=n)
     a = rng.uniform(-1., 1., (9, n))
-    # Exceed the trial bound in one of the last vector lanes. Keep a
-    # separate group with no exceptional inputs and exercise scalar tails.
+    # A large value in one of the last vector lanes, ordinary rows
+    # and a much smaller row exercise different guards and the tails.
     x[31] = 16.
     a[6, n // 8 * 8 - 1] = np.nextafter(16., np.inf)
     a[7] *= 2.**-120
@@ -31,12 +55,121 @@ def test_checked_double_reductions(n):
         assert abs(la.norm(v) - expected) <= math.ulp(expected)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n", [32, 64, 2048, 4096, 8192, 65536])
+@pytest.mark.parametrize("simd", ["auto", "avx2"])
+def test_exact_sum_replay(dtype, n, simd):
+    info = np.finfo(dtype)
+    x = np.zeros(n, dtype=dtype)
+    x[0], x[n // 2] = 1, info.eps / 2
+    above = float(np.nextafter(dtype(1), dtype(2)))
+    with core.execution(simd=simd):
+        for delta, expected in ((0, 1.), (info.smallest_subnormal, above), (-info.smallest_subnormal, 1.)):
+            x[-3] = delta
+            assert la.sum(x) == expected
+            assert tensor.mean(x) == expected / n
+        # The last full packet must participate in the grid check.
+        x[n // 2] = -1
+        assert la.sum(x) == -info.smallest_subnormal
+        assert np.signbit(tensor.mean(x))
+        x[-3] = 0
+        assert la.sum(x) == 0 and not np.signbit(la.sum(x))
+        x[-1] = -np.inf
+        assert la.sum(x) == -np.inf
+
+
+@pytest.mark.parametrize("n", [128, 129, 4095, 4096, 4097, 16383])
+def test_shifted_reduction_scales(n):
+    # Include a tiny leading product, zero sample, large exponent gap and
+    # a prefix that leaves the bias interval before cancelling exactly.
+    rng = np.random.default_rng(191 * n)
+    x = rng.uniform(.01, .99, n)
+    y = rng.uniform(.01, .99, n)
+    ref = float(sum(Fraction(u) * Fraction(v) for u, v in zip(x, y)))
+    for exponent in (-450, -33, 0, 30, 442):
+        a, b = np.ldexp(x, exponent), np.ldexp(y, exponent)
+        assert la.dot(a, b) == math.ldexp(ref, 2 * exponent)
+        assert la.sum(a) == math.fsum(a)
+        assert la.dot(a, a) == la.dot(a, a.copy())
+        with core.execution(simd="scalar"):
+            exact_norm = la.norm(a)
+        assert la.norm(a) == exact_norm
+    for i in (9, 31, n // 32 * 32 - 38):
+        a = np.zeros(n)
+        a[i], a[i+32], a[-2], a[-3] = 2.**800, -2.**800, 1., 2.**-53
+        a[8] = np.finfo(float).smallest_subnormal
+        assert la.sum(a) == la.dot(a, np.ones(n)) == np.nextafter(1., np.inf)
+        a[i] = np.inf
+        assert la.sum(a) == la.norm(a) == np.inf
+        assert np.isnan(la.dot(a, np.zeros(n)))
+
+
+@pytest.mark.parametrize("simd", ["auto", "avx2"])
+def test_matrix_partial_sum_check(simd):
+    rng = np.random.default_rng(1767)
+    with core.execution(simd=simd):
+        for k in (64, 67, 512, 1025):
+            for exponent in (-200, 0, 200):
+                a = np.ldexp(rng.uniform(-1., 1., (17, k)), exponent)
+                x = np.ones(k)
+                # One temporary excursion in a later lane, one in a tail
+                # and a scale change in the middle of the matrix.
+                a[2, 13], a[2, 45] = 2.**500, -2.**500
+                a[11, -1] = -2.**500
+                a[12:] *= 2.**-80
+                ref = np.array([math.fsum(row) for row in a])
+                np.testing.assert_array_equal(la.matvec(a, x), ref)
+                np.testing.assert_array_equal(la.vecmat(x, a.T.copy()), ref)
+                a[6, 19] = np.nan
+                a[13, -2] = -np.inf
+                ref[6], ref[13] = np.nan, -np.inf
+                np.testing.assert_array_equal(la.matvec(a, x), ref)
+                np.testing.assert_array_equal(la.vecmat(x, a.T.copy()), ref)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_matvec_batches(dtype):
+    rng = np.random.default_rng(932)
+    f = np.finfo(dtype)
+    for k in (8, 9, 11, 13, 14, 15, 31, 32, 66, 257, 1009, 8192):
+        a = rng.normal(size=(35, k+2)).astype(dtype)[:, 1:-1]
+        x = rng.normal(size=k).astype(dtype)
+        x[:6] = [1., 1., 1., -.5, 0., .5]
+        a[1, -1] = 8*k
+        a[3, 0], a[4, 4], a[10, -1] = np.nan, np.inf, -np.inf
+        a[5:9] = 0
+        a[5, :3] = [1., f.eps/2, f.smallest_subnormal]
+        a[6, :3] = [1., f.eps/2, -f.smallest_subnormal]
+        a[7, 3] = f.smallest_subnormal
+        a[8, :3] = [f.max, -f.max, f.smallest_subnormal]
+        a[16:20] *= dtype(2**56)
+        with core.execution(simd="scalar", threads=1):
+            expected = la.matvec(a, x)
+        assert expected[5] == 1 + f.eps and expected[6] == 1
+        assert expected[7] == 0 and np.signbit(expected[7])
+        assert expected[8] == f.smallest_subnormal
+        for mode in ("avx2", "auto"):
+            with core.execution(simd=mode, threads=4):
+                for m in (a, a[::-1].copy()[::-1]):
+                    dst = np.full(2 * len(m), dtype(17), dtype=dtype)
+                    y = dst[::2]
+                    assert la.matvec(m, x, out=y) is y
+                    for result in (y, la.matvec(m, x), la.matmul(m, x[:, None])[:, 0]):
+                        np.testing.assert_equal(result, expected)
+                        np.testing.assert_equal(np.signbit(result[expected == 0]), np.signbit(expected[expected == 0]))
+                    np.testing.assert_equal(dst[1::2], 17)
+
+
 def test_vectors():
-    assert set(la.__all__) == {"sum", "dot", "norm", "matvec", "matmul", "thread_limit", "gemm_backend"}
+    assert set(la.__all__) == {
+        "sum", "mean", "dot", "norm", "matvec", "vecmat", "matmul", "gemm_backend",
+        "LinAlgError", "LUFactor", "lu_factor", "solve", "inv", "det", "slogdet", "cholesky",
+        "qr", "eigh", "eigvalsh", "svd", "svdvals", "matrix_rank", "pinv", "lstsq",
+    }
     assert la.gemm_backend() in ("avx512", "avx2_fma", "scalar")
     if not core.fma_enabled:
         assert la.gemm_backend() == "scalar"
-    assert 1 <= la.thread_limit() <= 32
+    assert not hasattr(la, "thread_limit")
     assert la.sum([]) == la.dot([], []) == la.norm([]) == 0.0
     assert la.sum([1e16, 1, -1e16]) == 1.0
     assert la.dot(a=[1, 2, 3], b=(4, 5, 6)) == 32.0
@@ -258,6 +391,24 @@ def test_parallel_pack_barrier(dtype):
     b[-1, -1] = -1
     np.testing.assert_array_equal(la.matmul(a, b)[:, -1], 255)
     np.testing.assert_array_equal(expected, 257)
+
+
+@pytest.mark.parametrize("n", [63, 64, 127, 129, 4095, 4096, 4097, 65537])
+def test_single_precision_self_dot(n):
+    x = np.zeros(n, dtype=np.float32)
+    tiny = np.finfo(np.float32).smallest_subnormal
+    x[0], x[32] = 1., 2.**-12
+    assert la.dot(x, x) == 1.
+    x[-1] = tiny  # The exact total is just above the midpoint.
+    assert la.dot(x, x) == float(np.nextafter(np.float32(1), np.float32(2)))
+    x[0], x[32] = 2.**-75, 0
+    assert la.dot(x, x) == float(tiny)
+    x[-1] = 0
+    assert la.dot(x, x) == 0 and not np.signbit(la.dot(x, x))
+    x[-1] = np.finfo(np.float32).max
+    assert la.dot(x, x) == np.inf
+    x[0] = np.nan
+    assert math.isnan(la.dot(x, x))
 
 
 def test_parallel_calls_with_live_outputs():
@@ -641,3 +792,50 @@ def test_gemm_full_panels_and_stripes(depth, cols):
     b[-1, -1] = np.nan
     out = np.asarray(la.matmul(a, b))
     assert np.isnan(out[:, -1]).all() and np.isfinite(out[:, :-1]).all()
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("simd", ["scalar", "auto"])
+def test_single_term_products(dtype, simd):
+    # A row may repeat a previous selection or select nothing. The
+    # transposed problem exercises one or zero entries per right column.
+    rng = np.random.default_rng(73102)
+    m, k, n = 18, 23, 27
+    a = np.zeros((m, k), dtype=dtype)
+    a[np.arange(m-1), np.arange(m-1) % 11] = rng.normal(size=m-1)
+    b = rng.normal(size=(k, n)).astype(dtype)
+    a[0, 0] = -.5
+    b[0, :3] = (dtype(0), dtype(-0.), np.finfo(dtype).smallest_subnormal)
+    b[1, 3] = np.finfo(dtype).max
+    a[1, 1] = 2.
+
+    def verify(x, y):
+        z = np.zeros((x.shape[0], y.shape[1]), dtype=dtype)
+        for i, row in enumerate(x):
+            for j, col in enumerate(y.T):
+                z[i, j] = la.dot(row, col)
+        out = np.full((x.shape[0], 2*y.shape[1]), -11., dtype=dtype)
+        view = out[:, ::2]
+        assert la.matmul(x, y, out=view) is view
+        np.testing.assert_array_equal(view, z)
+        np.testing.assert_array_equal(np.signbit(view[z == 0]), np.signbit(z[z == 0]))
+        np.testing.assert_array_equal(out[:, 1::2], dtype(-11))
+        np.testing.assert_array_equal(la.matmul(x, y), z)
+        return z
+
+    with core.execution(simd=simd), np.errstate(all="ignore"):
+        z = verify(a, b)
+        assert not np.signbit(z[0, :2]).any() and np.signbit(z[0, 2])
+        verify(b.T.copy(), a.T.copy())
+        verify(a[:, :1].copy(), b[:1])
+        # A value in the last row invalidates the tentative selection.
+        a[-1, -2:] = 1
+        verify(a, b)
+        verify(b.T.copy(), a.T.copy())
+        a[-1, -1] = 0
+        # Structural zeros still participate in multiplication by Inf.
+        b[-1, -1] = np.inf
+        assert np.isnan(verify(a, b)[:, -1]).all()
+        verify(b.T.copy(), a.T.copy())
+        b[0, -1] = -np.inf
+        verify(a[:, :1].copy(), b[:1])

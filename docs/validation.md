@@ -13,32 +13,60 @@
 | 日常 | `python -m accuracy.verify` | CTest、Python 接口、186 个固定舍入边界 |
 | 专项 | `python -m accuracy.verify focus` | 指数、对数和幂，含解析预算、分段边界、129 个固定输入和 256 个筛选难例 |
 | 三角专项 | `python -m accuracy.verify focus --group trig` | 三角和反三角，含归约、端点、57 个固定输入和 224 个筛选难例 |
-| 线性代数专项 | `python -m accuracy.verify focus --group linalg` | C++ 与 Python 接口、每种精度 256 组随机向量、跨线程舍入中点和多种分块边界矩阵 |
-| 完整 | `python -m accuracy.verify full` | 全部自测、15,564 个线性代数输出、独立安装和链接、禁用 SIMD 的接口测试、两类固定边界与 1,920 个筛选难例、常规及完整压力组、关闭 FMA 的边界及另一种子的 376,832 个压力结果 |
+| 扩展函数专项 | `python -m accuracy.verify focus --group extended` | 立方根、斜边、半圈角、双曲函数及反函数的分段边界和 MPFR 对照 |
+| 线性代数专项 | `python -m accuracy.verify focus --group linalg` | C++ 与 Python 接口、精确有理数解、分块边界、跨线程舍入中点、正交性和残差 |
+| 完整 | `python -m accuracy.verify full` | 全部自测、安装与独立链接、逐元素并行与别名检查、向量和矩阵精度、正交分解压力、单精度位模式抽查、多轮 MPFR 专项、关闭 SIMD 的接口测试、常规及完整压力样本、关闭 FMA 的复测 |
 
-各级可独立运行。初等函数专项每个函数从 8,192 个候选中取 32 个，完整验证从 131,072 个候选中取 128 个。完整验证会检查标量和数组对参考值的偏差数，在固定的常规和压力样本上要求零偏差。原生比较程序与 Python 包的版本必须相同。通用精度阈值仍见下表。输出按级别放在 `build/reports` 中，重复运行覆盖同名报告。用 `--build` 和 `--out` 指定构建目录和报告根目录。常规 CI 另保留验证工具自测、缩小的无 FMA 压力检查和基准冒烟测试，可在 GitHub Actions 手动选择完整验证。
+各级可独立运行。指数、对数、幂与三角专项每个函数从 8,192 个候选中取 32 个，完整验证从 131,072 个候选中取 128 个。扩展函数专项每组取 256 个难例。完整验证在固定的常规和压力样本上要求标量、数组和参考值零偏差。原生比较程序与 Python 包的版本必须相同。通用精度阈值见下表。报告默认放在 `build/reports`，用 `--build` 和 `--out` 指定构建目录和报告根目录。
+
+### Python 接口
+
+安装包提供 `py.typed` 和按模块划分的类型声明。[外部调用示例](../tests/typing/public.py)用严格类型检查确认标量、设备结果、表达式和 `out=` 的类型。`stubtest` 对照已安装扩展，检查动态生成的运算、导出名称和参数是否一致。可选的 `typing` 依赖仅用于开发。以下命令从仓库根目录运行。
+
+```sh
+python -m pip install ".[typing]"
+python -m mypy --strict -p radix
+python -m mypy --strict tests/typing/public.py
+python -m mypy.stubtest radix.core radix.arithmetic radix.elementary radix.complex radix.linalg radix.tensor radix.gpu
+```
 
 ### 按模块检查
 
-只修改一个模块时，可以先用 CTest 标签定位问题。可用标签包括 `core`、`arithmetic`、`elementary`、`linalg`、`backend`、`accuracy` 和 `concurrency`。完整验证会另建空安装目录，用独立工程逐个链接公开的 CMake 目标，防止漏装头文件和传递依赖。
+只修改一个模块时，可以先用 CTest 标签定位问题。可用标签包括 `core`、`arithmetic`、`elementary`、`linalg`、`backend`、`accuracy` 和 `concurrency`。完整验证会另建空安装目录，用独立工程逐个链接公开的 CMake 目标。安装测试会按源码目录列出全部头文件，每个头文件使用独立的翻译单元，只从安装路径引用 Radix，从而检查漏装、包含顺序和传递依赖。
 
 ```sh
 ctest --test-dir build/native -C Release -L backend --output-on-failure
 python -m accuracy.installed --build build/native
 ```
 
+项目默认使用 pytest 的 `--capture=sys` 捕获 Python 输出，原生驱动的信息直接写到进程输出。在启用严格句柄检查的 Windows 进程里，`--capture=fd` 会在测试阶段之间替换标准句柄。本机 AMD OpenCL 编译器曾在 `clBuildProgram` 期间触发 `0xc0000008`，调用栈经过 `amd_comgr_3.dll` 和 `GetConsoleMode`。排查时请保持标准句柄有效。库运行时不修改句柄或异常处理方式。
+
 也可以独立运行下列组件。
 
 ```sh
 ctest --test-dir build/native -C Release --output-on-failure
-python -m pytest -q tests/python accuracy/test_check.py accuracy/test_extended.py
+python -m pytest -q tests/python accuracy/test_check.py accuracy/test_extended.py accuracy/test_systems.py
+python -m accuracy.linalg --backend --samples 1024 --json build/reports/linalg.json
+python -m accuracy.orthogonal --stress --json build/reports/orthogonal.json
+python -m accuracy.roots --native build/native/benchmarks/Release/radix_compare.exe --json build/reports/roots.json
+python -m accuracy.rounding --native build/native/benchmarks/Release/radix_compare.exe --origin --json build/reports/origin.json
+python -m accuracy.sweep32 --native build/native/benchmarks/Release/radix_sweep32.exe --stride 1 --json build/reports/sweep32.json
 python accuracy/check.py --seed 2026 --samples 4096 --json build/reports/accuracy.json
 python accuracy/check.py --stress --seed 728 --samples 32000 --json build/reports/stress.json
 ```
 
 - [C++ 测试](../tests/cpp) 独立链接 Core、基础算术、初等函数、线性代数和张量计算模块。覆盖存储边界、对齐、复制与移动、随机浮点位模式、余数、特殊值以及大角度归约。
+- [逐元素并行检查](../accuracy/parallel.py)在相同 SIMD 限制下对照单线程结果。它从公开接口和原生运算表获取算术、初等函数和复数运算，依次改变广播位置，并让每个形状、类型匹配的输入充当输出。实部和虚部分别逐位比较，区分正负零，允许 NaN 的内部编码不同。默认限制为 8 线程，分块长度为 1,021。命令 `python -m accuracy.parallel --csv build/reports/parallel.csv` 可独立运行。用 `--threads`、`--grain`、`--sizes` 和 `--simd` 调整测试。这个检查验证执行路径的一致性，数学精度由后面的 MPFR 和 MPC 对照检查。
 - [并行与向量测试](../tests/cpp/test_linalg_backend.cpp)分别在 1 线程、4 线程、禁用 AVX-512 和禁用 SIMD 的进程中执行，检查跨段相消、极小乘积、非对齐行与填充、末块重算、配对内积、跨阶段同步和并发调用。线性代数专项和完整验证均启用 `--backend`，其中 504 个双精度矩阵样本专门检查配对、局部网格拒绝、逐行逐列缩放、非对称位数、带符号整数拆分、短段精确累加和长内维残差合并。单独复测可用 `python -m accuracy.linalg --backend --samples 1024`。性能见 [dev9 的 GEMM 实测](gemm-dev9.md)和[整库性能汇总](performance-dev12.md)。
-- [线性代数参考检查](../accuracy/linalg.py) 用 4,608 位 MPFR 累加随机宽指数、相消及矩阵样本，求和和各类内积要求 0 ULP，二范数允许 1 ULP。精确零按正零处理，非零负数下溢时检查符号。原生和 Python 基准分别测量 4,096 元素向量与 64 阶方阵，矩阵基准的 `n` 表示阶数。
+- [向量和乘积](../accuracy/linalg.py)用 4,608 位 MPFR 累加宽指数、相消和分块矩阵样本。CPU 求和、内积、二范数、矩阵乘向量、向量乘矩阵和矩阵乘积的样本阈值为 0 ULP。
+- [整数边界检查](../accuracy/roots.py)穷举单精度立方根规格化区间 `[1,8)` 的 25,165,824 个输入。对 `hypot`，固定第一条边遍历 `[1,2)` 的 8,388,608 种尾数，第二条边取最靠近首个舍入中点的值及其两个邻点，合计 25,165,824 对，含 1,200 个精确中点。标量和连续数组逐项对照整数判定，另记标准库偏差。这组测试只覆盖特定边界，完整输入空间还包括其他尾数组合。推导见[平方根与舍入](rounding-bounds.md#cpu-斜边和二范数)，其他指数、次正规数、符号和特殊值另有 [MPFR 对照](../accuracy/test_extended.py)。上面的命令使用 Windows 多配置路径。单配置构建时改用 `build/native/benchmarks/radix_compare`。
+- [单精度扫描](../accuracy/sweep32.py)逐个检查 23 个一元函数实数定义域内的有限 binary32 位模式，包含正负零与有规定结果的边界。`--stride 1` 覆盖 79,121,350,667 个函数与输入组合，`verify full` 取步长 1009。用 `--ops exp2 log1p` 可以缩小范围。每个输入分别执行 Radix 标量、数组和独立的 binary64 标准库初筛。`sinpi` 与 `cospi` 先在半圈单位中归约。三者有分歧或初筛值接近单精度舍入中点时才调用有向 MPFR 复核。报告中的 `screen` 为初筛偏差，任一 `scalar` 或 `array` 偏差会使检查失败。未触发复核的位置仅代表交叉检查一致，不能视为全域正确舍入证明。
+  本机 Windows x64 在默认分派、设置 `RADIX_DISABLE_AVX512=1` 和设置 `RADIX_DISABLE_FMA=1` 三种配置下分别完成了步长为 1 的扫描。每种配置触发 MPFR 4.2.2 复核 7,792 次，标量和数组结果均与复核一致，双精度初筛有 37 次偏差。关闭 FMA 的构建仍可用不依赖 FMA 的向量指令。
+- [精确累加器](../tests/cpp/test_exact.cpp)对照任意精度整数，检查次正规数、溢出、商和平方根的舍入中点。[方程组测试](../accuracy/test_systems.py)用精确分数独立求解接近奇异的二进制有理数系统，比较行列式、逆、解、均值和复数除法。
+- [正交分解](../accuracy/orthogonal.py)按矩阵规模和输入精度检查对称特征方程、QR 和 SVD 重构、左右正交性、奇异值和最小二乘。极端缩放、秩亏、空维度及指定截断值另见[矩形矩阵测试](../tests/python/test_orthogonal.py)与[对称矩阵测试](../tests/python/test_symmetric.py)。
+- [复数初等函数](../accuracy/test_extended.py)对照 MPC 检查 `exp2` 的整段指数范围和相位切换点。计算参考值时，精度比输入格式的最大指数多 512 位。对指数、正余弦和双曲函数的溢出样本，逐个比较实部和虚部，防止一个分量溢出掩盖另一个分量的误差。
+- `python -m pytest -q accuracy/test_extended.py -k complex` 还覆盖七种双精度复函数的最终舍入、用 `sincos` 的任一输出覆盖输入、实轴上的正负零和 `expm1` 实部严重相消。针对相消，取 `x = -log(cos(y))` 的浮点邻值，另对单精度构造 `x = y²/2`。参考计算分别使用 384 和 512 位 MPC，逐分量核对。原生测试也保留了无需 Python 的固定样本。
+- [设备归约](../tests/python/test_backend_precision.py)覆盖实数范数、广播内积、共轭点积及跨主机复核。[均值测试](../tests/python/test_mean.py)包括先舍入再相除会丢失精度的反例。
 - [自适应舍入测试](../tests/cpp/test_adaptive.cpp) 直接调用多字浮点区间和整数区间，强制覆盖多轮加精，检查 `atan2` 极小比值、幂的精确中点、指数的上下溢和对数的相消。另用 [BigInt 独立核对多字浮点运算](../tests/cpp/test_multiword.cpp)，覆盖 512 组随机有效数、相消、对齐丢位、倒数、次正规中点及溢出判定。
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。
 - [数值类型测试](../tests/python/test_numbers.py) 对照 Python 原生整数和精确分数，覆盖 6000 位十进制往返、带符号除法、进借位、定点舍入和溢出。
@@ -75,17 +103,27 @@ python -m accuracy.rounding --native build/native/benchmarks/Release/radix_compa
 
 [检查程序](../accuracy/rounding.py) 对 16 个初等函数分别生成 binary32 和 binary64 输入。先用 96 位 MPFR 估计每项结果到相邻浮点数中点的距离，按间距归一化。每个函数、每种精度保留最近的 32 项。这样能主动寻找舍入困难的输入，偏差占比不能用作普通输入的错误概率。
 
+运行 `python -m pytest -q accuracy/test_check.py -k single_midpoints` 可检查二次舍入。每个输入先由独立的有向 MPFR 求值确认 binary64 结果恰为两个相邻 binary32 数的中点，再与直接舍入到 binary32 的值逐位对照。测试覆盖标量、短数组、完整向量、尾部元素、次正规数、精确幂的取偶和负零。
+
 加上 `--focused --samples 262144 --keep 128 --seed 472` 可单独测试 7 个双精度函数。角度取自 [−4096,4096)，其中四分之一改取小角度。对数从 [0.5,2) 取值，其中一半改用接近 1 的数，`log1p` 将其减 1。该检查包含回退路径。
 
 加上 `--trig --samples 196608 --keep 128 --seed 1747` 可测试七个双精度三角和反三角函数。三角输入从 [−8,8) 取值，四分之一乘 2⁻¹⁰，另四分之一乘 2ᵏ，k 从 20 到 1020。`asin`、`acos` 和 `atan2` 的参数取自 [−1,1)，`atan` 取自 [−4,4)。`--trig` 对入选的 896 项要求标量与数组都匹配定向 MPFR 的舍入结果。
 
 `--edges` 固定检查 57 项。用级数的首个修正项构造七个函数各三个相邻输入，核对真值到最近中点的距离小于 2⁻⁴⁰ 个浮点间距。另有 36 个 `atan2` 极小比值用例，覆盖次正规中点两侧。该模式同样要求逐项匹配，忽略随机搜索参数。
 
+`--origin` 对七个双精度三角和反三角函数逐项检查 224,066 个输入。它用高精度近似定位零点附近的舍入切换位置，再取两侧邻点、正负值和分段边界。`atan` 单独覆盖 1/128 到 1/64，并检查因 `1 + |x|` 舍入而提前切换的第一个表格边界。`atan2` 还包含跨指数的精确二进制比值以及分母向两侧扰动一个浮点间距的情形。候选位置只用于选样，参考值由有向舍入的 MPFR 独立计算。`verify full` 分别在默认分派和关闭 FMA 时运行这组检查。
+
 `--power --samples 131072 --keep 128 --seed 1747` 从八个指数、对数和幂函数各自的候选集中选取 128 个靠近舍入中点的输入。底数覆盖 1 两侧，指数包含普通、极小和接近上下溢的值。`--power-edges` 固定检查 129 项，包含正负底数、整数与分数指数、精确中点、溢出、下溢和相邻的可表示输入。两个模式都要求标量与数组逐项匹配参考值。
 
 每个保留项都单独用 [MPFR 的向下和向上舍入](https://www.mpfr.org/mpfr-current/mpfr.html#Rounding) 计算上下界，再将两端按目标 IEEE 格式舍入到最近值，中点取偶数。如果不一致，就从 64 位工作精度开始逐次翻倍，最多 4096 位，仍无法判定则报错。结果区分正负零，NaN 按类别判断。`retries` 记录需要提高 MPFR 精度的输入数，与 C++ 内核二次计算的次数无关。
 
 程序逐项比较 Radix 标量、标准库与 Radix 数组，分别报告偏离参考值的项数。Radix 的有限结果偏差超过 1 ULP、特殊值错误或标量与数组不一致都会报错。历史误差样本在 [回归测试](../accuracy/test_check.py) 中另行要求逐位匹配。
+
+## 半整数舍入
+
+[`radix_check_round`](../accuracy/check_round.cpp) 用整数位运算独立计算 `round` 的参考值，检查自动分派、AVX2 上限和标量三种设置。处理器不支持的指令集自动降级。正负零逐位比较，NaN 按类别比较。完整验证命令 `python -m accuracy.verify full` 默认以 1,009 为步长抽查单精度，另测 262,144 个双精度输入。
+
+单独运行 `build/native/benchmarks/Release/radix_check_round.exe --full` 可遍历所有 2³² 种单精度位模式，并对 33,554,432 个双精度输入做同样检查。双精度样本中四分之一使用随机位模式，其余分布在半整数和两侧的相邻浮点数上。
 
 ## 单精度小区间与输出复用
 
@@ -97,9 +135,31 @@ python -m accuracy.rounding --native build/native/benchmarks/Release/radix_compa
 
 [原生测试](../tests/cpp/test_array.cpp)覆盖标量、空维度、带符号步长、地址范围溢出、别名、分配器、工作区、复数表达式、异常传播和嵌套调度。[Python 测试](../tests/python/test_core_arrays.py)覆盖全部逐元素运算的广播、转置、反向输入、带间隔输出与并发调用。
 
-[`benchmarks.core_compare`](../benchmarks/core_compare.py) 要求基线目录内含独立的 `radix/` 包及其编译扩展。候选版本取当前环境安装包。工作进程交替运行，同一时刻只计时一个实现，计时前比较形状、结果与跨版本摘要。执行参数、适用范围与对照数据见 [dev15 报告](performance-dev15.md)。
+[`benchmarks.core_compare`](../benchmarks/core_compare.py) 要求基线目录内含独立的 `radix/` 包及其编译扩展。候选版本取当前环境安装包。工作进程交替运行，同一时刻只计时一个实现，计时前比较形状、结果与跨版本摘要。执行参数、适用范围与历史对照数据见 [dev15 报告](performance-dev15.md)。
+
+指定 `--layouts tensor --check-precision` 时，两个进程都在计时外用 256 位 MPC 重新计算复数除法、平方根、指数、正余弦、对数、模和相位。先舍入到目标格式，再逐分量比较原始位模式。实矩阵按行求二范数时，基准输入都能精确表示成整数乘以 2⁻⁵⁵，用整数计算平方和，由 MPFR 在目标精度下开方。仅当候选实现的所有分量都匹配参考值时，这九项才允许与旧版有差异。`precision` 字段记录两版偏差数。其他项目和未加该选项的比较仍要求两版摘要相同。
 
 ## 与标准库对比
+
+用 [benchmarks.standard](../benchmarks/standard.py) 重复测量 C++ 函数。以下命令适用于 Windows 多配置构建，单配置构建时去掉 `Release/` 和 `.exe`。
+
+```powershell
+$env:RADIX_NUM_THREADS = "1"
+$exe = "build/native/benchmarks/Release/radix_compare.exe"
+python -m benchmarks.standard --native $exe --profiles full random extended loops reuse --rounds 5 --out build/reports/standard
+```
+
+每个模式、每轮各保留一份原始 CSV。`summary.csv` 中的 `std_over_radix` 先求同轮标准库与 Radix 的每元素耗时比，再取各轮中位数。大于 1 表示 Radix 较快，`min_ratio` 和 `max_ratio` 给出各轮范围。`full` 为历史的 16 位小数输入，`random` 用 24 位和 53 位均匀分数生成相同分布的输入。`extended` 另测 15 个函数。各模式的输入都在计时前准备。
+
+[Python 标量基准](../benchmarks/scalars.py)可用 `python -m benchmarks.scalars --csv build/reports/scalars.csv` 运行。每个运算用 4,096 个不同的 Python 浮点输入，预热后交替计时 11 轮。四则运算直接写成表达式，其他项使用内置函数或 `math`。`round` 的两种舍入规则在半整数处可能不同，样本中若出现半整数，脚本会提示更换种子。`floor`、`ceil`、`trunc` 和 `round` 的 Python 参考结果是整数，Radix 返回浮点数。`different` 记录两者数值不同的次数，判断误差要看独立的 MPFR 结果。`python_over_radix` 大于 1 表示 Radix 较快。缺少 `math.cbrt` 或 `math.exp2` 的解释器自动略过对应项目。
+
+`python -m benchmarks.dense --strides --csv build/reports/strides.csv` 比较单位步长、倒序、间隔取样和零步长广播。把 `--strides` 换成 `--inplace` 可检查第一项输入复用为输出的耗时。计时前逐行还原输入，每轮只处理一次各行，避免反复求指数和对数改变定义域。
+
+用 `python -m benchmarks.dense --structured --matrices 16 32 64 128 256 512 --csv build/reports/structured.csv` 比较外积、左右对角缩放和加权行列置换。各输入都以完整数组传入，检测矩阵结构的时间计入结果。普通的 `matmul` 另测相互独立的稠密随机矩阵。
+
+用 `python -m benchmarks.dense --matrix-layouts --matrices 32 128 512 1024 --csv build/reports/matrix-layouts.csv` 比较左右转置、双侧转置、反向切片、行列 Gram 矩阵及长窄乘积。长窄用例的内维是 `8n+1`，输出为 `5×min(n,129)` 或它的转置，其他矩阵的边长为 `n`，切片取隔项时内维为 `ceil(n/2)`。输入布局在计时前准备，内核自行打包的时间计入结果。
+
+[当前复测](performance.md)分别给出 C++ 标量、原生连续数组、Python 与 NumPy 的比较结果。扩展函数用 `radix_compare --extended`。[原生归约基准](../benchmarks/reductions.cpp)用 `radix_reductions` 比较求和、均值、点积和二范数，输出两种标准库算法及 Radix 的时间中位数和数值。可用 `--bits 64 --ops sum mean dot norm --sizes 8 31 32 63 4095 4096` 单独比较向量尾部，或用 `--positive` 检查全为正数的输入。`python -m benchmarks.dense --help` 列出普通数组、页面偏移、复数与正交分解的计时参数。`--graphs` 比较已绑定的 CPU 表达式计划与相同输入的 NumPy 表达式，计时包含每次执行时的元数据检查，不含首次建图。普通项计入结果分配与释放。名称以 `_out` 结尾的项目让双方复用各自的结果数组，NumPy 也可复用中间数组。
 
 `radix_compare --loops` 测静态可知函数名的标量循环，`--reuse` 测预分配数组，两者都与写入已有缓冲区的 C++ 标准库循环配对。`--small32` 专测 9 个单精度小区间。`--costs` 单独输出每次调用的纳秒数，包含分配释放、清零分配、查询分派、拥有或复用输出，以及两趟和一趟乘加。分配时间包括线程缓存命中，分派时间包括查询调用和计时循环开销。各部分耗时不可直接相加。
 
@@ -121,11 +181,26 @@ python -m accuracy.rounding --native build/native/benchmarks/Release/radix_compa
 
 [批次控制程序](../benchmarks/interleave.py) 让不同构建在同一处测试轮流执行，每次只运行一个构建的一批计时。程序使用管道同步，在不同进程间传递的令牌、校准和 CSV 输出都不占用计时区间。每批结束后翻转顺序，每轮也翻转最先运行的顺序。一次完整运行的参数、测量代码和输入都应相同，因此对照的旧静态库也需要配套头文件，并且用新版 `benchmarks/compare.cpp` 重新编译驱动。
 
-```sh
-python -m benchmarks.interleave path/to/previous/radix_compare path/to/current/radix_compare --rounds 6 --out build/reports/paired
+可用[配对构建工程](../benchmarks/paired/CMakeLists.txt)对比当前源码与另一个源码目录。下面以已经检出的 `../Radix-before` 为例。两边都使用当前目录的驱动，各自编译头文件和库。这个工程只要求共有的 26 个算术和初等函数、输出复用接口及 FMA 查询。用新的输出目录，避免混入先前的轮次。
+
+```powershell
+$env:RADIX_NUM_THREADS = "1"
+cmake -S benchmarks/paired -B build/before "-DRADIX_SOURCE:PATH=$((Resolve-Path ../Radix-before).Path)" -DCMAKE_BUILD_TYPE=Release
+cmake -S benchmarks/paired -B build/after -DCMAKE_BUILD_TYPE=Release
+cmake --build build/before --config Release --target radix_compare
+cmake --build build/after --config Release --target radix_compare
+python -m accuracy.changes --before build/before/Release/radix_compare.exe --after build/after/Release/radix_compare.exe --samples 65536 --json build/reports/changes.json
+foreach ($mode in "full", "random") {
+    python -m benchmarks.interleave build/before/Release/radix_compare.exe build/after/Release/radix_compare.exe --mode $mode --rounds 5 --out build/reports/paired
+    python -m benchmarks.regression build/reports/paired --mode $mode --out "build/reports/paired/$mode.csv"
+}
 ```
 
-输出文件名中依次为从零开始的构建序号、测试模式和轮次。默认是 `full`，可用 `--mode` 选择 `entry`、`chain`、`near`、`large`、`midpoint`、`elementary` 或 `quick`。最后一种仅检查流程。比较前还应分别检查两个程序内部的标准库耗时。如果同一段基准的耗时也有很大差异，仅凭跨进程耗时无法判断实现变化带来的增益。
+[跨版本精度检查](../accuracy/changes.py)在一元和二元运算中复用相同的输入，比较原生标量与数组的位模式。正负零分别统计，NaN 忽略载荷。正常样本、压力样本和固定边界分别计数。`changed` 对每个改动的输入只计一次。任一结果变化时，新版标量和数组必须都与 MPFR 一致，否则计入 `changed_inexact` 并返回失败。即使两版输出相同，新版标量和数组不一致也会失败。两版共同存在的错误需要另用完整精度检查发现。
+
+输出文件名中依次为从零开始的构建序号、测试模式和轮次。默认是 `full`。两边都支持对应选项时，可用 `--mode` 选择 `random`、`loops`、`reuse`、`entry`、`chain`、`near`、`large`、`midpoint`、`elementary` 或 `quick`。最后一种仅检查流程。
+
+版本间回归报告采用**耗时比**。`vs_before` 是候选版本除以基线的逐轮耗时比中位数，`vs_std` 使用同轮的标准库时间作分母。小于 1 表示候选更快。`vs_min` 使用每轮最快一批，`std_control` 反映相同标准库循环的波动。汇总对各函数等权使用几何平均。两边标准库用时也有明显差异时，应复测再判断。
 
 ### dev13 标量和数组对照
 
@@ -185,27 +260,16 @@ C++ 数组耗时含返回结果分配与释放。Python 计时包括输入转换
 
 数据取自本机的一次运行。超大角度、特殊值和大范围广播会触发不同路径，需按实际工作负载另行测量。
 
-## 与基线交替计时
-
-使用同一编译器、优化选项和处理器，分别保留两个构建的 `radix_compare`。每次使用空目录，以免混入旧轮次。下面的路径以 Windows 为例。
-
-```sh
-python -m benchmarks.interleave build/baseline/radix_compare.exe build/native/benchmarks/Release/radix_compare.exe --mode full --rounds 4 --out build/reports/paired
-python -m benchmarks.regression build/reports/paired --out build/reports/paired-summary.csv
-```
-
-`vs_before` 是候选版本除以基线的逐轮耗时比中位数，`vs_std` 使用同轮的标准库时间作分母。数值小于 1 表示候选更快。`vs_min` 使用每轮最快一批，`std_control` 反映相同标准库循环的波动。汇总对各函数等权使用几何平均。耗时受机器状态影响，先复测异常项并检查对照，再判断是否回退。
-
 ## dev20 执行路径验证
 
-[原生测试](../tests/cpp/test_devices.cpp)检查寄存器类型、非法引用、视图范围和四种设备语言的入口。[Python 测试](../tests/python/test_dev20.py)遍历公开支持的实数及复数运算，执行小批量多输出图，验证有符号步长、重叠、独立舍入点、精度复核和 CUDA 两条路径。可分别配置 `RADIX_CUDA_STATIC=ON` 和 `OFF` 后运行同一组测试。运行记录见 [dev20](dev20.md)。
+[原生测试](../tests/cpp/test_devices.cpp)检查寄存器类型、非法引用、视图范围和四种设备语言的入口。[Python 测试](../tests/python/graphs/test_registers.py)遍历公开支持的实数及复数运算，执行小批量多输出图，验证有符号步长、重叠、独立舍入点、精度复核和 CUDA 两条路径。可分别配置 `RADIX_CUDA_STATIC=ON` 和 `OFF` 后运行同一组测试。运行记录见 [dev20](dev20.md)。
 
 ## dev19 运算和设备验证
 
-[接口回归](../tests/python/test_dev19.py)覆盖乘后加、延迟复数运算、极大值、布尔掩码、类型转换、非连续输出、驻留数组与归约。设备参数按当前可用的驱动入口展开。`gpu.backend_status()` 可以区分未构建和没有发现可用设备的后端。
+[接口回归](../tests/python/graphs/test_operations.py)覆盖乘后加、延迟复数运算、极大值、布尔掩码、类型转换、非连续输出、驻留数组与归约。设备参数按当前可用的驱动入口展开。`gpu.backend_status()` 可以区分未构建和没有发现可用设备的后端。
 
 ```sh
-python -m pytest -q tests/python/test_dev19.py accuracy/test_extended.py
+python -m pytest -q tests/python/graphs/test_operations.py accuracy/test_extended.py
 python -m accuracy.extended --samples 1024 --csv build/dev19/extended.csv
 python -m accuracy.tensor --csv build/dev19/tensor.csv
 ```

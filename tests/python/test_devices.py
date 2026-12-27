@@ -14,7 +14,7 @@ def name(d):
 
 
 def test_tensor_facade():
-    assert tensor.sum is core.sum
+    assert "sum" in tensor.__all__ and not hasattr(core, "sum")
     x = np.arange(12., dtype="f4").reshape(3,4)
     out = np.empty((3,6), dtype="f4")[:,::2]
     assert tensor.matmul(x,x.T,out=out) is out

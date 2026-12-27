@@ -90,7 +90,7 @@ struct BinaryNode {
             volatile T product = left * right;
             return product;
         } else if constexpr (!Real<T> && std::same_as<Op, std::divides<>>) {
-            return complex_divide(left, right);
+            return radix::detail::complex_divide(left, right);
         } else return op(left, right);
     }
 };

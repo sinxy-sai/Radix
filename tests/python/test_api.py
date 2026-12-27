@@ -1,6 +1,7 @@
 import gc
 from importlib.metadata import version
 import os
+from typing import get_type_hints
 
 import numpy as np
 import pytest
@@ -18,6 +19,15 @@ def test_public_api():
     assert set(radix.__all__) == {"__version__", "core", "tensor", "arithmetic", "elementary", "linalg", "gpu", "complex"}
     assert not hasattr(radix, "sqrt")
     assert not hasattr(radix, "signal")
+
+
+def test_resolvable_public_annotations():
+    # Runtime inspection must still work after public re-exports and the
+    # deferred imports used to separate arrays from tensor planning.
+    for obj in (core.astype, core.schedule, radix.gpu.plan, radix.gpu.asarray, radix.gpu.Array.fill,
+                radix.tensor.Expression.__init__, radix.tensor.Expression.eval, radix.tensor.lazy,
+                radix.tensor.evaluate, radix.tensor.ExecutionPlan, radix.tensor.ExecutionPlan.bind):
+        assert get_type_hints(obj), obj
 
 
 def test_outputs_own_their_native_storage():

@@ -6,16 +6,18 @@
 namespace radix::memory::detail {
 
 // Only for kernels that overwrite all lanes before exposing the result.
-// Start the lifetime of the real elements without zeroing their storage.
+    // For implicit-lifetime elements the allocation needs no clearing pass.
 struct BufferAccess {
-    template<Real T>
+    template<Storage T>
     static Buffer<T> output(std::size_t n) {
-        return Buffer<T>(n, typename Buffer<T>::ForOverwrite{});
+        if constexpr (Buffer<T>::can_overwrite)
+            return Buffer<T>(n, typename Buffer<T>::ForOverwrite{});
+        else return Buffer<T>(n);
     }
 
     // An opaque cookie lets foreign owners return a block without
     // knowing the size classes or allocation policy.
-    template<Scalar T>
+    template<Storage T>
     static std::size_t cookie(const Buffer<T>& buffer) noexcept {
         return buffer.size() <= Buffer<T>::small_limit ? 0 : buffer.size() * sizeof(T);
     }
@@ -26,7 +28,7 @@ struct BufferAccess {
 
     // The Python capsule takes over exactly the allocation and its
     // matching release function. No heap-allocated Buffer wrapper.
-    template<Scalar T>
+    template<Storage T>
     static T* detach(Buffer<T>& buffer) noexcept {
         static_assert(std::is_trivially_destructible_v<T>);
         buffer.size_ = 0;

@@ -162,7 +162,10 @@ void check_buffers() {
     constexpr auto bits = sizeof(T) * 8;
     check(be::operation("log") == be::Op::log && be::operation("?") == be::Op::none, "registry names");
     check(be::select(be::Op::exp, bits, 1) == be::Kernel::scalar, "scalar length");
-    check(be::select(be::Op::add, bits, 4096, true) != be::Kernel::avx512, "broadcast path");
+    for (auto op : {be::Op::add, be::Op::minimum, be::Op::clip, be::Op::multiply_add,
+                    be::Op::fma, be::Op::atan2, be::Op::pow})
+        check(be::select(op, bits, 4096, true) == be::select(op, bits, 4096), "numeric broadcast path");
+    check(be::select(be::Op::where, bits, 4096, true) != be::Kernel::avx512, "mask broadcast guard");
     if (be::cpu_info().sve || be::cpu_info().neon)
         for (auto op : {be::Op::add,be::Op::divide,be::Op::floor,be::Op::round,be::Op::sqrt})
             check(be::select(op, bits, 37) == (be::cpu_info().sve ? be::Kernel::sve : be::Kernel::neon),

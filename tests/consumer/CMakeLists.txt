@@ -4,7 +4,7 @@ find_package(Radix 0.5 CONFIG REQUIRED)
 enable_testing()
 
 # Each consumer sees only the installed headers and its requested target.
-foreach(module IN ITEMS core arithmetic elementary linalg backend tensor radix)
+foreach(module IN ITEMS core arithmetic elementary linalg gpu tensor radix)
     if(module STREQUAL "radix")
         set(source ../../examples/cpp/main.cpp)
     else()
@@ -13,4 +13,18 @@ foreach(module IN ITEMS core arithmetic elementary linalg backend tensor radix)
     add_executable(consumer_${module} ${source})
     target_link_libraries(consumer_${module} PRIVATE radix::${module})
     add_test(NAME installed.${module} COMMAND consumer_${module})
+endforeach()
+
+# List the source headers, but compile each one using only the installation.
+# This catches both omitted files and accidental include-order dependencies.
+set(api_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+file(GLOB_RECURSE headers CONFIGURE_DEPENDS RELATIVE "${api_dir}" "${api_dir}/radix/*.hpp")
+add_library(consumer_headers OBJECT)
+target_link_libraries(consumer_headers PRIVATE radix::radix)
+set_target_properties(consumer_headers PROPERTIES UNITY_BUILD OFF CXX_EXTENSIONS OFF)
+foreach(header IN LISTS headers)
+    string(REPLACE "/" "_" unit "${header}.cpp")
+    set(source "${CMAKE_CURRENT_BINARY_DIR}/${unit}")
+    file(CONFIGURE OUTPUT "${source}" CONTENT "#include <@header@>\n" @ONLY)
+    target_sources(consumer_headers PRIVATE "${source}")
 endforeach()

@@ -19,7 +19,7 @@ public:
     void release() noexcept;
     [[nodiscard]] std::size_t capacity() const noexcept { return bytes_; }
 
-    template<Real T>
+    template<Scalar T>
     [[nodiscard]] std::span<T> get(std::size_t count) {
         reserve(checked_product(count, sizeof(T)));
         auto* data = static_cast<T*>(ptr_);

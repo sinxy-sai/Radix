@@ -143,7 +143,7 @@ def cases(radix, np, layouts, old):
             yield (kind, op, bits, n), fn, other
 
 
-def verify(np, key, invoke, other):
+def verify(np, key, invoke, other, check=None):
     if invoke is None:
         return None
     layout, name, bits, _ = key
@@ -172,6 +172,13 @@ def verify(np, key, invoke, other):
     if layout in ("tensor", "complex"):
         tol = 5e-6 if bits == (64 if layout == "complex" else 32) else 1e-13
         np.testing.assert_allclose(result, expected, rtol=tol, atol=tol)
+        if (check is not None and layout == "complex" and
+                name in {"divide", "sqrt", "exp", "sin", "cos", "log", "abs", "angle"}):
+            from accuracy.changes import complex_components
+            check.update(complex_components(name, other.args, result))
+        elif check is not None and layout == "tensor" and name == "norm":
+            from accuracy.changes import norm_components
+            check.update(norm_components(other.args[0], result))
     elif layout in ("core", "linalg"):
         np.testing.assert_allclose(result, expected, rtol=4e-6 if bits == 32 else 5e-14, atol=0)
     else:
@@ -199,7 +206,7 @@ def worker(args):
     b = np.ones((1, 1024))
     temps = sum(x.nbytes for x, y in zip(_arrays.binary(a, b), (a, b)) if not np.shares_memory(x, y))
     send(dict(radix=radix.__version__, numpy=np.__version__, python=sys.version.split()[0],
-              backend=radix.core.backend, threads=radix.linalg.thread_limit(), input_copy_bytes=temps))
+              backend=radix.core.backend, threads=radix.core.thread_limit(), input_copy_bytes=temps))
     rerun = None
     if args.retest:
         rerun = set()
@@ -216,10 +223,11 @@ def worker(args):
         if sys.stdin.readline().strip() != "prepare":
             raise RuntimeError("worker protocol error")
         try:
-            digest = verify(np, key, fn, ref)
+            check = {} if args.check_precision else None
+            digest = verify(np, key, fn, ref, check)
         except Exception as exc:
             raise RuntimeError(key) from exc
-        send([key, digest])
+        send([key, digest, check])
         timers = {}
         for line in sys.stdin:
             command = line.strip()
@@ -262,9 +270,17 @@ def compare(args):
             setup = [request(p, "prepare") for p in children]
             if setup == [None, None]:
                 break
-            (key, old), (key2, new) = setup
-            if key != key2 or new is None or (old is not None and old != new):
+            (key, old, before), (key2, new, after) = setup
+            if key != key2 or new is None:
                 raise ArithmeticError((key, key2, old, new))
+            # Default to strict cross-version identity. When explicitly
+            # requested, permit a change only if every new component
+            # matches the independent reference, even those that had not changed.
+            if after:
+                if after["mismatches"] or (old is not None and not before):
+                    raise ArithmeticError((key, before, after))
+            elif old is not None and old != new:
+                raise ArithmeticError((key, old, new))
             calls = {"candidate": (children[1], "time"), "reference": (children[1], "ref")}
             if old is not None:
                 calls["baseline"] = children[0], "time"
@@ -278,6 +294,8 @@ def compare(args):
             rows.append(dict(layout=key[0], op=key[1], bits=key[2], n=key[3],
                              reference="Python" if key[0] in ("BigInt", "FixedPoint") else "NumPy",
                              digest=new, median_ns=times, samples_ns=samples))
+            if after:
+                rows[-1]["precision"] = dict(baseline=before, candidate=after, changed=old != new)
             for p in children:
                 request(p, "next")
             if len(rows) % 50 == 0:
@@ -308,6 +326,8 @@ def main():
     parser.add_argument("--milliseconds", type=float, default=1)
     parser.add_argument("--layouts", nargs="+", choices=(*LAYOUTS, "metadata", "retained", "tensor"), default=LAYOUTS)
     parser.add_argument("--ops", nargs="+", help="limit a run to the specified operations")
+    parser.add_argument("--check-precision", action="store_true",
+                        help="check complex functions and tensor norms against MPC / MPFR before timing")
     parser.add_argument("--retest", nargs="+", type=Path,
                         help="rerun cases over 10 percent slower than baseline in these JSON reports")
     parser.add_argument("--worker", choices=["baseline", "candidate"], help=argparse.SUPPRESS)

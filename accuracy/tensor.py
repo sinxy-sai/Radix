@@ -93,7 +93,7 @@ def rows(dtype, devices, *, graphs=False):
         name = f"sum_axis{axis}"
         for threads in (1, 8):
             with core.execution(threads=threads):
-                yield check(name, f"CPU-{threads}", bits, core.sum(data, axis), expected)
+                yield check(name, f"CPU-{threads}", bits, tensor.sum(data, axis), expected)
         for d in devices:
             yield check(name, label(d), bits, gpu.asarray(data, device=d.index).sum(axis), expected)
         yield check(name, "NumPy", bits, np.sum(data, axis=axis), expected)

@@ -4,13 +4,14 @@
 #include <radix/core/types.hpp>
 
 #include <memory>
+#include <type_traits>
 #include <utility>
 
 namespace radix {
 
 // Fixed-size contiguous storage. A copy owns independent elements, a move
 // transfers the allocation and leaves the source empty.
-template<Scalar T>
+template<Storage T>
 class Buffer {
     static_assert(alignof(T) <= memory::alignment);
 
@@ -64,10 +65,14 @@ public:
 private:
     friend struct memory::detail::BufferAccess;
     struct ForOverwrite {};
-    Buffer(std::size_t count, ForOverwrite) requires Real<T>
-        : data_(allocate(count)), size_(count) {
-        if (size_) std::uninitialized_default_construct_n(data(), size_);
-    }
+    // Both fresh allocation and restarting a std::byte array in a pooled
+    // block implicitly create objects of implicit-lifetime types (C++20).
+    // std::complex has a nontrivial zeroing default constructor but its
+    // trivial copy constructor and destructor also satisfy that rule.
+    static constexpr bool can_overwrite =
+        std::is_trivially_copy_constructible_v<T> && std::is_trivially_destructible_v<T>;
+    Buffer(std::size_t count, ForOverwrite) requires can_overwrite
+        : data_(allocate(count)), size_(count) {}
 
     std::unique_ptr<T[], memory::detail::AlignedDelete> data_;
     std::size_t size_{};

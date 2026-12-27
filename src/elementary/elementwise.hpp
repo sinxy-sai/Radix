@@ -1,6 +1,6 @@
 #pragma once
 
-#include "backend/elementwise.hpp"
+#include "core/backend/elementwise.hpp"
 #include "kernels/dispatch.hpp"
 
 namespace radix::elementary::detail {

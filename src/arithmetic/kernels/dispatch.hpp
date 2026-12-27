@@ -1,7 +1,7 @@
 #pragma once
 
-#include "backend/operations.hpp"
-#include <radix/arithmetic/dispatch.hpp>
+#include "core/backend/operations.hpp"
+#include <radix/arithmetic/detail/dispatch.hpp>
 #include <bit>
 #include <cstdint>
 #include <type_traits>
@@ -19,18 +19,32 @@ template<Real T>
 std::size_t arithmetic_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out) noexcept;
 
 template<Real T>
-std::size_t remainder_prefix(VectorView<T> a, VectorView<T> b, std::span<T> out) noexcept;
+std::size_t remainder_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
+                             std::span<T> second = {}) noexcept;
 
 template<Real T>
 std::size_t multiply_add_prefix(VectorView<T> x, VectorView<T> y, VectorView<T> z, std::span<T> out) noexcept;
 
+template<Real T>
+std::size_t fma_prefix(VectorView<T> x, VectorView<T> y, VectorView<T> z, std::span<T> out) noexcept;
+
+template<Real T>
+std::size_t clip_prefix(VectorView<T> x, VectorView<T> lo, VectorView<T> hi, std::span<T> out) noexcept;
+
 }  // namespace radix::backend::avx2
 
 namespace radix::arithmetic::detail {
-template<Real T> T integer_remainder(T x, T y) noexcept;
+template<bool Nearest, Real T> T integer_remainder(T x, T y) noexcept;
 }  // namespace radix::arithmetic::detail
 
 namespace radix::backend::avx512 {
+template<Real T>
+std::size_t remainder_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
+                             std::span<T> second = {}) noexcept;
+
+template<Real T>
+std::size_t ternary_prefix(Op op, VectorView<T> a, VectorView<T> b, VectorView<T> c, std::span<T> out) noexcept;
+
 template<Real T>
 std::size_t arithmetic_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out) noexcept;
 }  // namespace radix::backend::avx512

@@ -1,11 +1,13 @@
 #pragma once
 
-#include "backend/operations.hpp"
+#include "core/backend/operations.hpp"
 
 namespace radix::backend {
 
 namespace avx512 {
-std::size_t float_prefix(Op, VectorView<float>, std::span<float>, Unary<float>) noexcept;
+std::size_t float_prefix(Op, VectorView<float>, VectorView<float>, std::span<float>, Unary<float>, Binary<float>) noexcept;
+std::size_t sincos_prefix(VectorView<float>, std::span<float>, std::span<float>,
+                          Unary<float>, Unary<float>) noexcept;
 }
 
 // Public arrays can resolve special values locally. Generic callers
@@ -15,6 +17,16 @@ std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
                    Unary<T> fallback = nullptr, Binary<T> binary = nullptr) noexcept;
 
 namespace avx2 {
+template<Real T>
+std::size_t ldexp_prefix(VectorView<T>, VectorView<std::int32_t>, std::span<T>) noexcept;
+template<Real T>
+std::size_t frexp_prefix(VectorView<T>, std::span<T>, std::span<std::int32_t>) noexcept;
+template<Real T>
+std::size_t modf_prefix(VectorView<T>, std::span<T>, std::span<T>) noexcept;
+template<Real T>
+std::size_t sincos_prefix(VectorView<T>, std::span<T>, std::span<T>, Unary<T>, Unary<T>) noexcept;
+template<Real T>
+std::size_t fused_sincos_prefix(VectorView<T>, std::span<T>, std::span<T>, Unary<T>, Unary<T>) noexcept;
 template<Real T>
 std::size_t fused_prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
                          Unary<T> fallback, Binary<T> binary) noexcept;

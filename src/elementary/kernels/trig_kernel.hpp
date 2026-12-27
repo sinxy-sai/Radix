@@ -1,6 +1,6 @@
 #pragma once
 
-#include "backend/compensated.hpp"
+#include "core/backend/compensated.hpp"
 #include "polynomial.hpp"
 #include <radix/core/constants.hpp>
 #include <type_traits>
@@ -80,19 +80,6 @@ RADIX_KERNEL_INLINE Split<V> sine(const Split<V>& x, const Split<V>& z) noexcept
 template<class Ops, class V>
 RADIX_KERNEL_INLINE Split<V> cosine(const Split<V>& z) noexcept {
     return circular_series<Ops>(Split<V>{V{1.}, V{0.}}, z, 1);
-}
-
-// For tangent the two rounded series alone can introduce several ULPs,
-// particularly near a pole. Apply one correction using both low parts.
-template<class Ops, class V>
-RADIX_KERNEL_INLINE Split<V> quotient(const Split<V>& a, const Split<V>& b) noexcept {
-    // Reduced denominators have a normal reciprocal. The correction
-    // removes the first-order error of the reciprocal as well as that
-    // of the product. Reuse it instead of issuing a second division.
-    const V inverse = V{1.} / b.hi;
-    const V q = a.hi * inverse;
-    const V error = Ops::difference(a.hi, q, b.hi) + (a.lo - q * b.lo);
-    return fast_sum(q, error * inverse);
 }
 
 // Add a multiple of pi/2 before rounding to one double.

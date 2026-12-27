@@ -1,5 +1,6 @@
 #include "check.hpp"
 #include <radix/radix.hpp>
+#include <future>
 #include <numeric>
 
 using namespace radix;
@@ -104,10 +105,138 @@ int main() {
               std::get<Array<float>>(values[1]).data()[0]==68.f*68+148.f*148,
               "matrix, reduction and dot in one program");
         const std::array reversed{tensor::HostView(matrix.view().slice(0,1,2,-1))};
-        values=tensor::execute(exe,reversed);
+        auto shared = std::make_shared<tensor::Executable>(exe);
+        const tensor::HostPlan bound(shared, reversed);
+        expect_error<ShapeError>([&] { bound.run_into(matrix.span()); }, "multiple results need run");
+        values = bound.run();
         check(std::get<Array<float>>(values[0]).data()[0]==132.f,"signed rebind");
+        matrix.data()[3] = 8.f;
+        const auto changed = bound.run();
+        const auto reference = tensor::execute(exe, reversed);
+        for (std::size_t i = 0; i < changed.size(); ++i) {
+            const auto& expected = std::get<Array<float>>(reference[i]);
+            const auto& actual = std::get<Array<float>>(changed[i]);
+            check(actual.shape() == expected.shape() &&
+                  std::ranges::equal(actual.span(), expected.span()), "repeated multi-block run");
+        }
         expect_error<ShapeError>([&]{ (void)tensor::Executable(graph,{{2,1}},{}); },
                                  "invalid product rejected before execution");
+    }
+    {
+        // A partial overlap crossing several parallel tiles must be staged,
+        // while an exact overlap can be processed directly in place.
+        constexpr std::size_t n = 12291;
+        Array<double> values({n + 2048}), other({n});
+        std::iota(values.span().begin(), values.span().end(), 1.);
+        tensor::TypedProgram p({DType::float64});
+        p.output(p.append({Operation::add, 0, 0}, DType::float64));
+        auto exe = std::make_shared<tensor::Executable>(p, std::vector<Shape>{{n}}, tensor::Limits{});
+        const std::array inputs{tensor::HostView(values.view().slice(0, 0, n))};
+        const tensor::HostPlan plan(exe, inputs);
+        expect_error<ShapeError>([&] { plan.run_into(values.span()); }, "wrong output length");
+        Array<float> wrong({n});
+        expect_error<ShapeError>([&] { plan.run_into(wrong.span()); }, "wrong output dtype");
+        plan.run_into(other.span(), {3, 1});
+        plan.run_into(values.span().first(n), {3, 1});
+        check(std::ranges::equal(other.span(), values.span().first(n)), "in-place plan");
+        plan.run_into(values.span().subspan(2048), {3, 1});
+        for (std::size_t j = 0; j < n; ++j)
+            check(values.span()[2048 + j] == 4. * (j + 1), "cross-tile alias");
+    }
+    {
+        // Combining a multiply and an add must not hide an overlap between
+        // the original inputs and a caller-supplied output several tiles away.
+        constexpr std::size_t n = 8195;
+        tensor::TypedProgram p({DType::float64, DType::float64});
+        auto a = p.append({Operation::subtract, 0, 1}, DType::float64);
+        auto b = p.append({Operation::add, 0, 1}, DType::float64);
+        auto product = p.append({Operation::multiply, a, b}, DType::float64);
+        p.output(p.append({Operation::add, product, 1}, DType::float64));
+        auto exe = std::make_shared<tensor::Executable>(p, std::vector<Shape>{{n}, {n}}, tensor::Limits{});
+        Array<double> base({n + 2049}), y({n});
+        std::iota(y.span().begin(), y.span().end(), 0.);
+        for (const int offset : {0, 1, 2048, -2049}) {
+            std::iota(base.span().begin(), base.span().end(), 1.);
+            const auto src = static_cast<std::size_t>(std::max(-offset, 0));
+            const auto dst = static_cast<std::size_t>(std::max(offset, 0));
+            const std::array inputs{tensor::HostView(base.view().slice(0, src, n)), tensor::HostView(y.view())};
+            const tensor::HostPlan bound(exe, inputs);
+            const auto out = base.span().subspan(dst, n);
+            bound.run_into(out, {3, 1});
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto x = static_cast<double>(src + i + 1);
+                const auto v = static_cast<double>(i);
+                check(out[i] == (x - v) * (x + v) + v, "staged compound result");
+            }
+        }
+    }
+    {
+        // Both entry points share the register layout, including a chain
+        // of reused slots. Each worker must bind its own scratch and output.
+        constexpr std::size_t n = 10243;
+        Array<double> x({n}), y({n});
+        std::iota(x.span().begin(), x.span().end(), 1.);
+        std::iota(y.span().begin(), y.span().end(), -4.);
+        tensor::TypedProgram p({DType::float64, DType::float64});
+        auto id = p.append({Operation::subtract, 0, 1}, DType::float64);
+        for (unsigned i = 0; i < 7; ++i) {
+            id = p.append({Operation::add, id, id}, DType::float64);
+            id = p.append({Operation::subtract, id, 1}, DType::float64);
+        }
+        p.output(id);
+        auto exe = std::make_shared<tensor::Executable>(p, std::vector<Shape>{{n}, {n}}, tensor::Limits{});
+        const std::array inputs{tensor::HostView(x.view()), tensor::HostView(y.view())};
+        const tensor::HostPlan plan(exe, inputs);
+        const auto verify = [plan](bool into) {
+            Array<double> dst({n});
+            for (int pass = 0; pass < 6; ++pass) {
+                if (into)
+                    plan.run_into(dst.span(), {3, 1});
+                else {
+                    auto results = plan.run({2, 1});
+                    dst = std::move(std::get<Array<double>>(results.front()));
+                }
+                for (std::size_t i = 0; i < n; ++i)
+                    if (dst.data()[i] != 640. - 127. * (static_cast<double>(i) - 4.)) return false;
+            }
+            return true;
+        };
+        auto concurrent = std::async(std::launch::async, verify, true);
+        const bool own = verify(false);
+        check(concurrent.get() && own, "concurrent host scratch reuse");
+    }
+    {
+        // Unused input, reversed instruction arguments, and duplicate reads.
+        // The single-block path cannot assume that external slots are ordered.
+        tensor::TypedProgram g({DType::float32, DType::float32, DType::float32});
+        const auto sum = g.append({Operation::add, 2, 0}, DType::float32);
+        const auto same = g.append({Operation::multiply, sum, sum}, DType::float32);
+        const auto diff = g.append({Operation::subtract, 2, 0}, DType::float32);
+        g.output(g.append({Operation::add, same, diff}, DType::float32));
+        constexpr std::size_t count = 4103;
+        Array<float> dense({count}), stride({count});
+        std::iota(dense.span().begin(), dense.span().end(), 0.f);
+        std::iota(stride.span().begin(), stride.span().end(), 1.f);
+        const tensor::Executable exe(g, {{count}, {count}, {count}}, {});
+        std::array src{tensor::HostView(dense.view()), tensor::HostView(dense.view()),
+                       tensor::HostView(stride.view().slice(0, count - 1, count, -1))};
+        const auto result = tensor::execute(exe, src);
+        const auto& values = std::get<Array<float>>(result.front());
+        for (std::size_t i = 0; i < count; ++i)
+            check(values.data()[i] == float(count)*float(count) + (float(count)-2.f*float(i)),
+                  "borrowed and gathered registers");
+        auto shared = std::make_shared<tensor::Executable>(exe);
+        const tensor::HostPlan bound(shared, src);
+        src[2].layout.strides.clear();
+        const auto second = bound.run({3, 1});
+        check(std::ranges::equal(std::get<Array<float>>(second[0]).span(), values.span()),
+              "bound plan owns a copy of signed input layouts");
+        Array<float> dst({count});
+        bound.run_into(dst.span(), {3, 1});
+        check(std::ranges::equal(dst.span(), values.span()), "scatter a staged result");
+        expect_error<ShapeError>([&] { (void)tensor::HostPlan(shared,src); }, "invalid host binding");
+        expect_error<ShapeError>([&] { (void)tensor::HostPlan(nullptr,src); }, "missing program");
+        expect_error<ShapeError>([&] { (void)tensor::execute(exe, src); }, "reject missing strides");
     }
     check(arithmetic::multiply_add(1.0f+0x1p-23f,1.0f-0x1p-23f,-1.)==-0x1p-46, "scalar promotion");
     const double limit = std::numeric_limits<double>::max();
@@ -137,7 +266,7 @@ int main() {
         tensor::Program bad(2, {{Operation::where,0,1,2}});
     }, "invalid third register");
     const Complex<double> c[]{{1,2},{3,4}};
-    check(tensor::dot<double>(c,c,true) == Complex<double>{30,0}, "conjugated dot");
+    check(linalg::vdot<Complex<double>>(c,c) == Complex<double>{30,0}, "conjugated dot");
     const auto s = execution::current_context().schedule(65536, 3, 16);
     check(s.workers >= 1 && s.workers <= 3 && s.grain == 1 && s.tile >= 16, "hardware limits");
     expect_error<std::invalid_argument>([] {

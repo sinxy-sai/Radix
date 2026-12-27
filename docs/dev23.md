@@ -78,7 +78,7 @@ for d in gpu.devices():
 
 `host` 表示结果已在主机生成，`device` 表示交付设备视图，`download` 表示先生成设备结果再下载。求和与实数或复数内积在主机完成舍入。单独的主机输出无须回传设备。如果下游仍使用该结果，只写回一次，并按最后消费位置释放存储。C++ 的 `gpu::BoundPlan::run_mixed` 接受与输出逐一对应的字节区间，调用者负责在执行期间保持目标存储有效。普通驻留输出继续使用 `run`。
 
-[精度复核](../src/backend/review.cpp)在同一次运算内共享重复行、列的原始数据页。每个缓存只服务一个输入和固定内部布局，按起点、分量和页偏移查找。求和最多保留 8 MiB 原始项，乘积每侧最多保留 4 MiB，每个缓存最多 4,096 项。预算用尽可以重新读取。逻辑重复次数、复数分量顺序和每个结果的舍入判定独立保留。缓存随操作结束销毁。
+[精度复核](../src/gpu/review.cpp)在同一次运算内共享重复行、列的原始数据页。每个缓存只服务一个输入和固定内部布局，按起点、分量和页偏移查找。求和最多保留 8 MiB 原始项，乘积每侧最多保留 4 MiB，每个缓存最多 4,096 项。预算用尽可以重新读取。逻辑重复次数、复数分量顺序和每个结果的舍入判定独立保留。缓存随操作结束销毁。
 
 ## 直接调用和能力查询
 
@@ -87,4 +87,4 @@ for d in gpu.devices():
 - CPU 的 [ArrayView 线性代数](../src/linalg/views.cpp)支持转置、负步长和零步长。密集输入仍可进入原有数值内核。非连续输入直接读取原始项，必要时按同样的索引顺序做精确复核。NumPy 通过所有权胶囊保留 C++ 数组，切片可独立于计划存活。
 - 不支持的复数极值与复数 `matvec` 在建图阶段抛出 `TypeError`。输出类型错误和形状错误分别报告 `TypeError` 与 `ShapeError`。
 
-[Python 回归用例](../tests/python/test_dev23.py) · [原生图测试](../tests/cpp/test_tensor.cpp) · [设备测试](../tests/cpp/test_devices.cpp)
+[Python 回归用例](../tests/python/graphs/test_transfers.py) · [原生图测试](../tests/cpp/test_tensor.cpp) · [设备测试](../tests/cpp/test_devices.cpp)

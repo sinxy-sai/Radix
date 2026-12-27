@@ -5,6 +5,8 @@
 
 namespace radix::execution {
 
+// Maximum participants including the caller. RADIX_NUM_THREADS sets the
+// process default. A scoped execution policy may lower the current limit.
 [[nodiscard]] std::size_t thread_limit() noexcept;
 
 enum class Simd { automatic, avx2, scalar };

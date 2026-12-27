@@ -1,0 +1,5 @@
+radix_module(tensor reduce.cpp program.cpp typed.cpp host/plan.cpp host/compile.cpp host/elementwise.cpp)
+target_link_libraries(radix_tensor PUBLIC radix::gpu radix::linalg radix::elementary radix::arithmetic)
+radix_register_kernels(tensor kernels/extrema.cpp)
+radix_register_fma(tensor kernels/columns256.cpp)
+radix_register_avx512(tensor kernels/columns512.cpp)

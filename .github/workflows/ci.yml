@@ -25,7 +25,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.full && 120 || 30 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -38,7 +38,13 @@ jobs:
       - name: Build native targets
         run: cmake --build build/ci --config Release
       - name: Install the Python package
-        run: python -m pip install ".[test,accuracy]"
+        run: python -m pip install ".[test,accuracy,typing]"
+      - name: Check the installed implementation and public types
+        run: python -m mypy --strict -p radix
+      - name: Check an external Python consumer
+        run: python -m mypy --strict tests/typing/public.py
+      - name: Match public declarations against the installed implementation
+        run: python -m mypy.stubtest radix.core radix.arithmetic radix.elementary radix.complex radix.linalg radix.tensor radix.gpu
       - name: Native, Python and rounding boundary tests
         run: python -m accuracy.verify ${{ inputs.full && 'full' || 'quick' }} --build build/ci
       - name: Installed CMake targets
@@ -46,7 +52,20 @@ jobs:
         run: python -m accuracy.installed --build build/ci
       - name: Accuracy harness tests
         if: ${{ !inputs.full }}
-        run: python -m pytest -q accuracy/test_check.py accuracy/test_extended.py
+        run: python -m pytest -q accuracy/test_check.py accuracy/test_extended.py accuracy/test_systems.py
+      - name: Check Python scalar inputs against math and builtins
+        run: python -m benchmarks.scalars --size 256 --rounds 1 --ms 1 --csv build/reports/scalars.csv
+      - name: Check CPU benchmark inputs and output agreement with NumPy
+        run: python -m benchmarks.dense --rounds 1 --ms 1 --sizes 16 --matrices 4 --csv build/reports/dense.csv
+      - name: Validate strided layouts and reusable CPU plans
+        run: |
+          python -m benchmarks.dense --graphs --rounds 1 --ms 1 --sizes 17 2049 --csv build/reports/graphs.csv
+          python -m benchmarks.dense --matrix-layouts --rounds 1 --ms 1 --matrices 4 17 --csv build/reports/matrix-layouts.csv
+          python -m benchmarks.dense --strides --rounds 1 --ms 1 --sizes 31 --csv build/reports/strides.csv
+      - name: Validate complex vector and rectangular decomposition benchmarks
+        run: |
+          python -m benchmarks.dense --complex --rounds 1 --ms 1 --sizes 17 --matrices 4 --csv build/reports/complex.csv
+          python -m benchmarks.dense --orthogonal --rounds 1 --ms 1 --matrices 4 16 --csv build/reports/orthogonal.csv
       - name: Linear algebra MPFR checks
         if: ${{ !inputs.full }}
         run: python -m accuracy.linalg --backend --samples 32
@@ -72,20 +91,25 @@ jobs:
       - name: Check benchmark modes and midpoint cases (Linux)
         if: runner.os == 'Linux'
         run: |
+          build/ci/benchmarks/radix_reductions --rounds 1 --ms 1 --sizes 7 32 47 512
           build/ci/benchmarks/radix_compare --chain
           build/ci/benchmarks/radix_compare --near
           build/ci/benchmarks/radix_compare --entry
           python -m benchmarks.interleave build/ci/benchmarks/radix_compare build/ci/benchmarks/radix_compare --mode quick --rounds 1 --out build/reports/paired
           python -m benchmarks.regression build/reports/paired --mode quick --out build/reports/paired/summary.csv
+          python -m benchmarks.standard --native build/ci/benchmarks/radix_compare --profiles quick --rounds 2 --out build/reports/standard
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512 --focused
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --samples 512 --trig
           python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --power --samples 512
+          python -m accuracy.rounding --native build/ci/benchmarks/radix_compare --extended --samples 512
           build/ci/benchmarks/radix_compare --large
           build/ci/benchmarks/radix_compare --midpoint
       - name: Check benchmark modes and midpoint cases (Windows)
         if: runner.os == 'Windows'
         run: |
+          build/ci/benchmarks/Release/radix_reductions.exe --rounds 1 --ms 1 --sizes 7 32 47 512
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/ci/benchmarks/Release/radix_compare.exe --chain
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/ci/benchmarks/Release/radix_compare.exe --near
@@ -97,6 +121,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m benchmarks.regression build/reports/paired --mode quick --out build/reports/paired/summary.csv
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m benchmarks.standard --native $exe --profiles quick --rounds 2 --out build/reports/standard
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m accuracy.rounding --native build/ci/benchmarks/Release/radix_compare.exe --samples 512
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m accuracy.rounding --native $exe --samples 512 --focused
@@ -104,6 +130,8 @@ jobs:
           python -m accuracy.rounding --native $exe --samples 512 --trig
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m accuracy.rounding --native $exe --power --samples 512
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m accuracy.rounding --native $exe --extended --samples 512
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $exe --large
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -144,7 +172,10 @@ jobs:
               raise SystemExit("Apple CI requires a Metal device to validate generated kernels")
           PY
       - name: Compile Metal kernels and check device semantics
-        run: python -m pytest -q -rs tests/python/test_devices.py tests/python/test_gpu.py tests/python/test_dev19.py tests/python/test_dev20.py tests/python/test_dev21.py tests/python/test_dev22.py tests/python/test_dev23.py
+        run: >-
+          python -m pytest -q -rs tests/python/test_devices.py tests/python/test_gpu.py
+          tests/python/test_backend_precision.py tests/python/graphs
+          tests/python/test_vecmat.py tests/python/test_mean.py
       - name: Check Metal elementary functions against MPFR and MPC
         if: ${{ !cancelled() && steps.apple_setup.outcome == 'success' }}
         run: python -m pytest -v -s accuracy/test_extended.py

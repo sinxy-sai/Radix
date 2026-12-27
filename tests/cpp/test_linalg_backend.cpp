@@ -1,5 +1,7 @@
+#include <radix/core/execution.hpp>
 #include <radix/linalg.hpp>
 #include "check.hpp"
+#include "linalg/gemm/plan.hpp"
 
 #include <algorithm>
 #include <array>
@@ -39,6 +41,35 @@ void reductions() {
     v[0] = v[34] = 2;
     u[5] = v[5] = 1;
     check(la::dot<T>(u, v) == 1, "overflow replay");
+}
+
+// Move a midpoint by a subnormal in the sum, by a subnormal divided
+// by n in the mean, and by a subnormal squared in the dot product.
+template<class T>
+void rounding_boundaries() {
+    constexpr auto tiny = std::numeric_limits<T>::denorm_min();
+    constexpr auto half = std::numeric_limits<T>::epsilon() / 2;
+    for (auto n : {3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 255, 256, 257, 511, 512, 513,
+                   2048, 4095, 4096, 4097, 8191, 8192, 8193, 65539}) {
+        std::vector<T> x(n, -T{}), y(n, T{1});
+        check(!std::signbit(la::sum<T>(x)) && !std::signbit(la::mean<T>(x)) &&
+              !std::signbit(la::dot<T>(x, y)), "additive zero");
+        x.back() = -tiny;
+        const auto underflow = la::mean<T>(x);
+        check(underflow == 0 && std::signbit(underflow), "negative mean underflows");
+        y.back() = tiny;
+        for (auto delta : {-tiny, T{}, tiny}) {
+            const auto expected = delta > 0 ? std::nextafter(T{1}, T{2}) : T{1};
+            x[0] = T{1};
+            x[n/2] = half;
+            x.back() = delta;
+            check(la::sum<T>(x) == expected, "sum midpoint");
+            check(la::dot<T>(x, y) == expected, "dot midpoint");
+            x[0] = static_cast<T>(n);
+            x[n/2] = half * x[0];
+            check(la::mean<T>(x) == expected, "mean midpoint");
+        }
+    }
 }
 
 template<class T>
@@ -142,12 +173,49 @@ void borrowed_rows() {
     }
 }
 
+template<class T>
+void tile_coverage() {
+    namespace gemm = la::detail::simd;
+    constexpr auto slab = gemm::packing_plan(1024, 4096, gemm::max_packed_depth);
+    static_assert(slab.rows > 0 && slab.cols > 0);
+    static_assert(slab.stride * slab.rows + slab.cols * gemm::max_packed_depth <= gemm::packing_capacity);
+    static_assert(gemm::tile_plan<double>(1024, 1024, 512, false, true, 3).participants == 3);
+
+    constexpr std::size_t sizes[]{4, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 96, 127, 129, 257};
+    std::vector<unsigned char> seen;
+    for (auto m : sizes) for (auto n : sizes) {
+        const auto across = (n + gemm::panel_cols - 1) / gemm::panel_cols;
+        for (auto k : {16, 128, 512, 768, 1024, 16384}) for (auto threads : {1, 3, 16}) {
+            for (unsigned mode = 0; mode < 3; ++mode) {
+                const auto plan = gemm::tile_plan<T>(m, n, k, mode == 1, mode == 2, threads);
+                std::size_t area = 0;
+                seen.assign((m + 7) / 8 * across, 0);
+                for (std::size_t task = 0; task < plan.tasks; ++task) {
+                    const auto [i, j, h, w] = plan.at(task, m, n);
+                    if (!h) continue;
+                    check(i % 8 == 0 && j % gemm::panel_cols == 0, "tile starts at panel boundary");
+                    check(h <= gemm::mc && w && w <= gemm::nc && i+h <= m && j+w <= n, "tile in range");
+                    area += h * w;
+                    for (auto row = i; row < i+h; row += 8)
+                        for (auto col = j; col < j+w; col += gemm::panel_cols)
+                            check(seen[row/8 * across + col/gemm::panel_cols]++ == 0, "unique panel writer");
+                }
+                check(area == m*n, "full product coverage");
+            }
+        }
+    }
+}
+
 int main(int argc, char** argv) {
-    if (argc > 1 && std::string_view(argv[1]) == "serial") check(la::thread_limit() == 1, "thread limit");
+    if (argc > 1 && std::string_view(argv[1]) == "serial") check(radix::execution::thread_limit() == 1, "thread limit");
     if (argc > 1 && std::string_view(argv[1]) == "avx2")
         check(std::string_view(la::gemm_backend()) != "avx512", "AVX-512 mask");
+    tile_coverage<float>();
+    tile_coverage<double>();
     reductions<float>();
     reductions<double>();
+    rounding_boundaries<float>();
+    rounding_boundaries<double>();
     matrices<float>();
     matrices<double>();
     paired_panels();
