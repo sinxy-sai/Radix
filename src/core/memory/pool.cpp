@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <new>
+#include <utility>
 
 namespace radix::memory {
 
@@ -13,6 +14,7 @@ namespace {
 // Limit single-cache-line storage to 4 KiB, even after a large burst.
 // Live blocks never belong to the cache and may move between threads.
 constexpr std::size_t capacity = 4096 / alignment;
+constexpr std::size_t array_limit = 4 * 1024 * 1024;
 
 #if defined(__MINGW32__)
 // MinGW can retire emulated TLS before C++ thread destructors run.
@@ -55,14 +57,42 @@ constinit thread_local SpareBlocks spares{inactive, {}};
 constinit thread_local bool retired = false;
 
 // Ten small classes retain less than 128 KiB per thread. One additional
-// slot serves all larger requests through 4 MiB. Only an exact byte count
-// can hit, irrespective of dtype. Live allocations never enter this cache.
+// slot serves larger requests. Over 4 MiB, require a repeated size and
+// a reservation against a shared budget. Never retain live allocations.
 struct SpareArray {
     void* address;
     std::size_t bytes;
 };
-constexpr std::size_t array_limit = 4 * 1024 * 1024;
+constexpr std::size_t repeat_limit = 16 * 1024 * 1024;
+constexpr std::size_t repeat_budget = 32 * 1024 * 1024;
 constinit thread_local SpareArray arrays[11]{};
+constinit thread_local std::size_t last_large{};
+constinit std::atomic<std::size_t> retained{};
+
+bool admit(std::size_t bytes) noexcept {
+    if (bytes <= 65536) return true;
+    const auto previous = std::exchange(last_large, bytes);
+    if (bytes <= array_limit) return true;
+    if (bytes > repeat_limit || previous != bytes) return false;
+    // Only the byte count is shared. All addresses stay local to the thread.
+    auto held = retained.load(std::memory_order_relaxed);
+    while (held <= repeat_budget - bytes) {
+        if (retained.compare_exchange_weak(held, held + bytes, std::memory_order_relaxed)) return true;
+    }
+    return false;
+}
+
+void* take(SpareArray& entry) noexcept {
+    auto* p = std::exchange(entry.address, nullptr);
+    if (p && entry.bytes > array_limit) retained.fetch_sub(entry.bytes, std::memory_order_relaxed);
+    return p;
+}
+
+void clear_arrays() noexcept {
+    last_large = 0;
+    for (auto& entry : arrays)
+        if (void* p = take(entry)) AlignedDelete{}(p);
+}
 
 SpareArray& spare(std::size_t bytes) noexcept {
     return arrays[bytes > 65536 ? 10 : std::bit_width(bytes - 1) - 7];
@@ -75,10 +105,7 @@ struct Drain {
         spares.count = inactive;
         if (count < inactive)
             while (count) AlignedDelete{}(spares.blocks[--count]);
-        for (auto& array : arrays) {
-            if (array.address) AlignedDelete{}(array.address);
-            array = {};
-        }
+        clear_arrays();
     }
 };
 
@@ -136,24 +163,29 @@ void release_small(void* p) noexcept {
 void* allocate_bytes(std::size_t bytes) {
     if (!bytes) return nullptr;
 #if !defined(__MINGW32__)
-    if (bytes > alignment && bytes <= array_limit && !retired) {
+    if (bytes > alignment && bytes <= repeat_limit && !retired) {
         auto& entry = spare(bytes);
-        if (entry.bytes == bytes && entry.address) {
-            auto* p = entry.address;
-            entry.address = nullptr;
-            return ::new (p) std::byte[bytes];
-        }
+        if (entry.bytes == bytes && entry.address) return ::new (take(entry)) std::byte[bytes];
     }
 #endif
-    return ::operator new(bytes, std::align_val_t{alignment});
+    void* p = ::operator new(bytes, std::align_val_t{alignment});
+#if defined(_WIN32)
+    // First stores through wide vector instructions can stall on each new
+    // page. Fault in cold large outputs with simple stores before the kernel.
+    if (bytes > array_limit) {
+        auto* data = static_cast<std::byte*>(p);
+        for (std::size_t offset = 0; offset < bytes; offset += 4096) data[offset] = std::byte{};
+    }
+#endif
+    return p;
 }
 
 void release_bytes(void* p, std::size_t bytes) noexcept {
 #if !defined(__MINGW32__)
-    if (bytes > alignment && bytes <= array_limit && !retired) {
+    if (bytes > alignment && !retired && admit(bytes)) {
         ensure_drain();
         auto& entry = spare(bytes);
-        auto* previous = entry.address;
+        auto* previous = take(entry);
         entry = {p, bytes};
         if (!previous) return;
         p = previous;
@@ -193,10 +225,7 @@ void clear_cache() noexcept {
 #else
     if (spares.count < inactive)
         while (spares.count) AlignedDelete{}(spares.blocks[--spares.count]);
-    for (auto& entry : arrays) {
-        if (entry.address) AlignedDelete{}(entry.address);
-        entry = {};
-    }
+    clear_arrays();
 #endif
 }
 

@@ -26,11 +26,14 @@ Shape collective_shape(Operation op, const Shape& a, const Shape& b, const AxisL
         if (element_count(a)!=element_count(b)) throw ShapeError("vdot requires equal lengths");
         return {};
     }
-    if (a.size()!=(op==Operation::dot ? 1u : 2u) ||
-        b.size()!=(op==Operation::matmul ? 2u : 1u) || a.back()!=b.front())
+    const bool left_matrix = op==Operation::matmul || op==Operation::matvec;
+    const bool right_matrix = op==Operation::matmul || op==Operation::vecmat;
+    if (a.size()!=(left_matrix ? 2u : 1u) ||
+        b.size()!=(right_matrix ? 2u : 1u) || a.back()!=b.front())
         throw ShapeError("incompatible product dimensions");
     if (op==Operation::dot) return {};
     if (op==Operation::matvec) return {a.front()};
+    if (op==Operation::vecmat) return {b.back()};
     return {a.front(),b.back()};
 }
 

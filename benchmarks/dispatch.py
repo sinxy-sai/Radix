@@ -19,11 +19,14 @@ BUILTINS = dict(add=operator.add, subtract=operator.sub, multiply=operator.mul,
                 divide=operator.truediv, abs=abs, round=round)
 
 
+# Keep the comparison cohort fixed across independently installed versions.
+ARITHMETIC = "abs trunc floor ceil round add subtract multiply divide fmod multiply_add".split()
+ELEMENTARY = "sqrt exp expm1 exp2 log log1p log2 log10 sin cos tan asin acos atan pow atan2".split()
+
+
 def cases(radix):
-    for module in (radix.arithmetic, radix.elementary):
-        for op in getattr(module, "_REAL_KERNELS", module.__all__):
-            if op in ("BigInt", "FixedPoint"):
-                continue
+    for module, names in ((radix.arithmetic, ARITHMETIC), (radix.elementary, ELEMENTARY)):
+        for op in names:
             for kind, dtype, n in [("python", float, 0)] + [
                 ("numpy" if size == 0 else "array", t, size)
                 for t in (np.float32, np.float64) for size in (0, 1, 16, 64)

@@ -1,8 +1,9 @@
+#include "elementary/refinement/narrow.hpp"
 #include "kernels/dispatch.hpp"
 #if defined(RADIX_HAS_SVE) || defined(RADIX_HAS_NEON)
-#include "backend/simd/arm.hpp"
+#include "core/backend/simd/arm.hpp"
 #endif
-#include "scalar_math.hpp"
+#include "elementary/scalar/math.hpp"
 #include <radix/core/backend.hpp>
 
 #ifdef RADIX_HAS_FMA
@@ -61,7 +62,7 @@ std::size_t prefix(Op op, VectorView<T> a, VectorView<T> b, std::span<T> out,
     const auto path = select(op, sizeof(T) * 8, out.size(), a.size() == 1 || b.size() == 1);
 #ifdef RADIX_HAS_AVX512
     if constexpr (std::same_as<T, float>) {
-        if (path == Kernel::avx512) return avx512::float_prefix(op, a, out, fallback);
+        if (path == Kernel::avx512) return avx512::float_prefix(op, a, b, out, fallback, binary);
     }
 #endif
 #ifdef RADIX_HAS_FMA
@@ -135,30 +136,13 @@ constexpr Functions first_call{
 }  // namespace
 constinit std::atomic<const Functions*> selected{&first_call};
 
+bool resolve_extended() noexcept {
+    return select_table() == &native;
+}
+
 #else
 constinit std::atomic<const Functions*> selected{&native};
 #endif
-
-template<auto Member, class... Args>
-float fallback_single(Args... args) noexcept {
-    return static_cast<float>((functions().*Member)(args...));
-}
-
-template float fallback_single<&Functions::exp>(float) noexcept;
-template float fallback_single<&Functions::expm1>(float) noexcept;
-template float fallback_single<&Functions::exp2>(float) noexcept;
-template float fallback_single<&Functions::log>(float) noexcept;
-template float fallback_single<&Functions::log2>(float) noexcept;
-template float fallback_single<&Functions::log10>(float) noexcept;
-template float fallback_single<&Functions::log1p>(float) noexcept;
-template float fallback_single<&Functions::sin>(float) noexcept;
-template float fallback_single<&Functions::cos>(float) noexcept;
-template float fallback_single<&Functions::tan>(float) noexcept;
-template float fallback_single<&Functions::asin>(float) noexcept;
-template float fallback_single<&Functions::acos>(float) noexcept;
-template float fallback_single<&Functions::atan>(float) noexcept;
-template float fallback_single<&Functions::pow>(float, float) noexcept;
-template float fallback_single<&Functions::atan2>(float, float) noexcept;
 
 // Keep the indirect call out of the inline caller. On MSVC this lets
 // both sides of dispatch compile to tail jumps without a stack frame.
@@ -166,17 +150,37 @@ template<Functions::Unary Functions::*Member>
 double fallback(double x) noexcept {
     return (functions().*Member)(x);
 }
-template double fallback<&Functions::exp>(double) noexcept;
-template double fallback<&Functions::exp2>(double) noexcept;
-template double fallback<&Functions::expm1>(double) noexcept;
-template double fallback<&Functions::log>(double) noexcept;
-template double fallback<&Functions::log1p>(double) noexcept;
-template double fallback<&Functions::log2>(double) noexcept;
-template double fallback<&Functions::log10>(double) noexcept;
-template double fallback<&Functions::sin>(double) noexcept;
-template double fallback<&Functions::cos>(double) noexcept;
-template double fallback<&Functions::tan>(double) noexcept;
-template double fallback<&Functions::asin>(double) noexcept;
-template double fallback<&Functions::acos>(double) noexcept;
-template double fallback<&Functions::atan>(double) noexcept;
+
+template<auto Member> constexpr auto retry_op = backend::Op::none;
+
+template<auto Member, class... Args>
+float fallback_single(Args... args) noexcept {
+    static_assert(retry_op<Member> != backend::Op::none);
+    return narrow(retry_op<Member>, (functions().*Member)(args...), args...);
+}
+
+#define RADIX_UNARY_RETRY(name)                                                              \
+    template<> constexpr auto retry_op<&Functions::name> = backend::Op::name;                 \
+    template double fallback<&Functions::name>(double) noexcept;                              \
+    template float fallback_single<&Functions::name>(float) noexcept
+RADIX_UNARY_RETRY(exp);
+RADIX_UNARY_RETRY(exp2);
+RADIX_UNARY_RETRY(expm1);
+RADIX_UNARY_RETRY(log);
+RADIX_UNARY_RETRY(log1p);
+RADIX_UNARY_RETRY(log2);
+RADIX_UNARY_RETRY(log10);
+RADIX_UNARY_RETRY(sin);
+RADIX_UNARY_RETRY(cos);
+RADIX_UNARY_RETRY(tan);
+RADIX_UNARY_RETRY(asin);
+RADIX_UNARY_RETRY(acos);
+RADIX_UNARY_RETRY(atan);
+#undef RADIX_UNARY_RETRY
+
+template<> constexpr auto retry_op<&Functions::pow> = backend::Op::pow;
+template<> constexpr auto retry_op<&Functions::atan2> = backend::Op::atan2;
+template float fallback_single<&Functions::pow>(float, float) noexcept;
+template float fallback_single<&Functions::atan2>(float, float) noexcept;
+
 }  // namespace radix::elementary::detail

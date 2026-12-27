@@ -5,12 +5,6 @@
 
 namespace radix::tensor {
 
-namespace {
-bool register_type(DType t) {
-    return t == DType::boolean || t == DType::int32 || (t >= DType::float32 && t <= DType::complex128);
-}
-}
-
 TypedProgram::TypedProgram(std::vector<DType> inputs) : inputs_(inputs.size()), types_(std::move(inputs)) {
     if (!inputs_ || !std::all_of(types_.begin(), types_.end(), register_type))
         throw ShapeError("invalid typed program inputs");
@@ -21,7 +15,7 @@ std::string_view collective_issue(Operation op, DType t) {
     if (op==Operation::all || op==Operation::any)
         return t==DType::boolean ? "" : "boolean mask required";
     if (t<DType::float32 || t>DType::complex128) return "floating computation required";
-    if (t>=DType::complex64 && (op==Operation::reduce_min || op==Operation::reduce_max || op==Operation::matvec))
+    if (t>=DType::complex64 && (op==Operation::reduce_min || op==Operation::reduce_max))
         return "real inputs required";
     return {};
 }

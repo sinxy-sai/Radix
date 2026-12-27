@@ -1,6 +1,6 @@
 #include <radix/elementary.hpp>
 #include "elementwise.hpp"
-#include "sqrt_kernel.hpp"
+#include "elementary/scalar/sqrt_kernel.hpp"
 
 namespace radix::elementary {
 

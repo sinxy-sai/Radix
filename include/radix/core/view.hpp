@@ -34,6 +34,13 @@ public:
     ArrayView(const ArrayView<U>& view) : data_(view.data()), layout_(view.layout()) {}
 
     [[nodiscard]] T* data() const noexcept { return data_; }
+    // Smallest backing span, including gaps. A reversed view need not
+    // start at data() and a broadcast needs no repeated storage.
+    [[nodiscard]] std::span<T> storage() const {
+        const auto [lo, hi] = offset_range(shape(), strides());
+        if (hi < 0) return {data_, std::size_t{0}};
+        return {data_ + lo, static_cast<std::size_t>(hi - lo + 1)};
+    }
     [[nodiscard]] const Layout& layout() const noexcept { return layout_; }
     [[nodiscard]] const Shape& shape() const noexcept { return layout_.shape; }
     [[nodiscard]] const Strides& strides() const noexcept { return layout_.strides; }

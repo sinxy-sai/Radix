@@ -1,129 +1,71 @@
 """Arbitrary-precision integers, binary fixed point and real elementwise arithmetic."""
 
-from numpy.typing import ArrayLike
-
-from ._arrays import RealArray, binary, ternary, unary
 from ._core import arithmetic as _native
-from ._expression import FRONTENDS as _frontends, Operators, _real, function as _function
-from ._core.core import on_gpu as _on_gpu
+from ._elementwise import kernel as _kernel, typed as _typed
+from ._expression import FRONTENDS as _frontends, function as _function
 
 BigInt = _native.BigInt
 FixedPoint = _native.FixedPoint
 
+abs = _kernel(_native, "abs", "Magnitude, with positive zero for either signed zero.")
+trunc = _kernel(_native, "trunc", "Discard fractional bits toward zero.")
+floor = _kernel(_native, "floor", "Largest integer no greater than x, in the input floating format.")
+ceil = _kernel(_native, "ceil", "Smallest integer no less than x, in the input floating format.")
+round = _kernel(_native, "round", "Round to nearest, with ties away from zero.")
+negate = _kernel(_native, "negate", "Change the sign of each real or complex value.")
+rint = _kernel(_native, "rint", "Round to nearest with ties to even, preserving the sign of zero.")
+
+add = _kernel(_native, "add", "Elementwise sum.")
+subtract = _kernel(_native, "subtract", "Subtract y from x.")
+multiply = _kernel(_native, "multiply", "Elementwise product.")
+divide = _kernel(_native, "divide", "Floating division, with IEEE infinities and NaNs at zero.")
+fmod = _kernel(_native, "fmod", "Remainder after truncating the quotient, with the sign of x.")
+copysign = _kernel(_native, "copysign", "Combine the magnitude of x with the sign of y.")
+minimum = _kernel(_native, "minimum", "Smaller value, propagating NaNs and preferring negative zero.")
+maximum = _kernel(_native, "maximum", "Larger value, propagating NaNs and preferring positive zero.")
+fmin = _kernel(_native, "fmin", "Smaller value, ignoring a single NaN.")
+fmax = _kernel(_native, "fmax", "Larger value, ignoring a single NaN.")
+nextafter = _kernel(_native, "nextafter", "Next representable value after x in the direction of y.")
+ieee_remainder = _kernel(_native, "ieee_remainder", "Remainder after rounding the quotient to nearest with ties to even.")
+floor_divide = _kernel(_native, "floor_divide", "Quotient associated with a remainder having the sign of y.")
+remainder = _kernel(_native, "remainder", "Remainder after floor division, with the sign of y.")
+
+multiply_add = _kernel(_native, "multiply_add", "Evaluate x*y + z in one pass, rounding the product before addition.")
+fma = _kernel(_native, "fma", "Evaluate x*y + z with one final rounding.")
+clip = _kernel(_native, "clip", "Limit x to the interval from lo to hi, propagating NaNs.")
+
+
+def _mask(name, doc):
+    return _typed(_native, name, doc)
+
+
+isfinite = _mask("isfinite", "True for finite values. For a complex input both components must be finite.")
+isnan = _mask("isnan", "True if the value or either complex component is NaN.")
+isinf = _mask("isinf", "True if the value or either complex component is infinite.")
+signbit = _mask("signbit", "True if the sign bit is set, including for negative zero.")
+
+equal = _mask("equal", "Compare x and y for equality after broadcasting.")
+not_equal = _mask("not_equal", "True where x and y differ, including unordered comparisons with NaN.")
+less = _mask("less", "True where x < y for real inputs.")
+less_equal = _mask("less_equal", "True where x <= y for real inputs.")
+greater = _mask("greater", "True where x > y for real inputs.")
+greater_equal = _mask("greater_equal", "True where x >= y for real inputs.")
+
+logical_and = _mask("logical_and", "True where both boolean masks are true.")
+logical_or = _mask("logical_or", "True where either boolean mask is true.")
+logical_xor = _mask("logical_xor", "True where exactly one of the boolean masks is true.")
+logical_not = _mask("logical_not", "Invert a boolean mask.")
+
+where = _mask("where", "Select x where the boolean condition is true and y elsewhere. All inputs broadcast.")
+
+_divmod = _function("divmod", real_only=True)
+
+
+@_native._fast_divmod
+def divmod(x, y, *, out=None, device=None):
+    """Return floor_divide(x, y) and remainder(x, y). Supply a pair of destinations to reuse storage."""
+    return _divmod(x, y, out=out, device=device)
+
+
 __all__ = ["BigInt", "FixedPoint", *(op for op, (api, _, _) in _frontends.items()
-                                     if api == "arithmetic_real")]
-
-
-@_native._fast_abs
-def abs(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Magnitude, with positive zero for either signed zero."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators):
-        return _real("abs", x, out=out, device=device)
-    if out is not None:
-        return _native.abs_into(x, out, unary)
-    return _native.abs(x, unary)
-
-
-@_native._fast_trunc
-def trunc(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Discard fractional bits toward zero."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators):
-        return _real("trunc", x, out=out, device=device)
-    if out is not None:
-        return _native.trunc_into(x, out, unary)
-    return _native.trunc(x, unary)
-
-
-@_native._fast_floor
-def floor(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Largest integer no greater than x, in the input floating format."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators):
-        return _real("floor", x, out=out, device=device)
-    if out is not None:
-        return _native.floor_into(x, out, unary)
-    return _native.floor(x, unary)
-
-
-@_native._fast_ceil
-def ceil(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Smallest integer no less than x, in the input floating format."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators):
-        return _real("ceil", x, out=out, device=device)
-    if out is not None:
-        return _native.ceil_into(x, out, unary)
-    return _native.ceil(x, unary)
-
-
-@_native._fast_round
-def round(x: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Round to nearest, with ties away from zero."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators):
-        return _real("round", x, out=out, device=device)
-    if out is not None:
-        return _native.round_into(x, out, unary)
-    return _native.round(x, unary)
-
-
-@_native._fast_add
-def add(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Elementwise sum."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
-        return _real("add", x, y, out=out, device=device)
-    if out is not None:
-        return _native.add_into(x, y, out, binary)
-    return _native.add(x, y, binary)
-
-
-@_native._fast_subtract
-def subtract(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Subtract y from x."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
-        return _real("subtract", x, y, out=out, device=device)
-    if out is not None:
-        return _native.subtract_into(x, y, out, binary)
-    return _native.subtract(x, y, binary)
-
-
-@_native._fast_multiply
-def multiply(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Elementwise product."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
-        return _real("multiply", x, y, out=out, device=device)
-    if out is not None:
-        return _native.multiply_into(x, y, out, binary)
-    return _native.multiply(x, y, binary)
-
-
-@_native._fast_divide
-def divide(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Floating division, with IEEE infinities and NaNs at zero."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
-        return _real("divide", x, y, out=out, device=device)
-    if out is not None:
-        return _native.divide_into(x, y, out, binary)
-    return _native.divide(x, y, binary)
-
-
-@_native._fast_fmod
-def fmod(x: ArrayLike, y: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Remainder after truncating the quotient, with the sign of x."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators):
-        return _real("fmod", x, y, out=out, device=device)
-    if out is not None:
-        return _native.fmod_into(x, y, out, binary)
-    return _native.fmod(x, y, binary)
-
-
-@_native._fast_multiply_add
-def multiply_add(x: ArrayLike, y: ArrayLike, z: ArrayLike, *, out: RealArray | None = None, device=None) -> RealArray | float:
-    """Evaluate x*y + z in one pass, rounding the product before addition."""
-    if device is not None or isinstance(out, Operators) or _on_gpu() or isinstance(x, Operators) or isinstance(y, Operators) or isinstance(z, Operators):
-        return _real("multiply_add", x, y, z, out=out, device=device)
-    return _native.multiply_add_into(x, y, z, out, ternary)
-
-# The original MPFR harness has scalar real references for this subset.
-_REAL_KERNELS = tuple(n for n in __all__ if n not in ("BigInt", "FixedPoint"))
-_extra = (*(op for op, (api, _, _) in _frontends.items() if api == "arithmetic"), "divmod")
-for _op in _extra:
-    globals()[_op] = _function(_op)
-__all__ += list(_extra)
+                                     if api in ("arithmetic_real", "arithmetic")), "divmod"]

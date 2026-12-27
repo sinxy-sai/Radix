@@ -6,13 +6,14 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import geometric_mean, median
 
-from .interleave import CASES
+from .interleave import CASES, case_count
 
 
 KEY = ("compiler", "backend", "fma", "bits", "op", "mode", "n", "repeats")
 
 
-def paired(folders, mode, *, allow_backend_change=False):
+def paired(folders, mode, *, allow_backend_change=False, ops=()):
+    count = case_count(mode, ops)
     groups = defaultdict(list)
     versions = None
     backends = {}
@@ -34,6 +35,8 @@ def paired(folders, mode, *, allow_backend_change=False):
                         raise ValueError("mixed version pairs")
                     versions = pair
                     fields = tuple(old[k] for k in KEY)
+                    if ops and old["op"] not in ops:
+                        raise ValueError(f"unexpected operation in {before}")
                     if fields in seen:
                         raise ValueError(f"duplicate measurement in {before}: {fields}")
                     seen.add(fields)
@@ -41,7 +44,7 @@ def paired(folders, mode, *, allow_backend_change=False):
                         float(old["radix_ns"]), float(new["radix_ns"]), float(new["std_ns"]),
                         float(new["radix_min"]) / float(old["radix_min"]),
                         float(new["std_ns"]) / float(old["std_ns"])))
-                if len(seen) != CASES[mode]:
+                if len(seen) != count:
                     raise ValueError(f"incomplete comparison in {before}")
     for fields, values in groups.items():
         ratios = [new / old for old, new, *_ in values]
@@ -59,11 +62,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folders", nargs="+", type=Path)
     parser.add_argument("--mode", choices=CASES, default="full")
+    parser.add_argument("--ops", nargs="+", default=(), help="expected operation filter")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--allow-backend-change", action="store_true",
                         help="report different baseline and candidate backend names, retaining other checks")
     args = parser.parse_args()
-    rows = list(paired(args.folders, args.mode, allow_backend_change=args.allow_backend_change))
+    rows = list(paired(args.folders, args.mode, allow_backend_change=args.allow_backend_change, ops=args.ops))
     if not rows or len({r["rounds"] for r in rows}) != 1:
         raise ValueError("empty or incomplete comparison")
     with args.out.open("w", encoding="utf-8", newline="") as f:

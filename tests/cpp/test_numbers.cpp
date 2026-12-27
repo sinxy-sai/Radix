@@ -9,7 +9,25 @@
 using radix::arithmetic::BigInt;
 using radix::arithmetic::FixedPoint;
 
+template <class I>
+void conversions() {
+    const BigInt lo(std::numeric_limits<I>::min()), hi(std::numeric_limits<I>::max());
+    check(lo.to_integer<I>() == std::numeric_limits<I>::min(), "minimum integer");
+    check(hi.to_integer<I>() == std::numeric_limits<I>::max(), "maximum integer");
+    check(!(lo - 1).to_integer<I>().has_value(), "integer too small");
+    check(!(hi + 1).to_integer<I>().has_value(), "integer too large");
+    check((lo - lo).to_integer<I>() == 0, "integer zero");
+}
+
 int main() {
+    conversions<std::int8_t>();
+    conversions<std::uint8_t>();
+    conversions<std::int16_t>();
+    conversions<std::uint16_t>();
+    conversions<std::int32_t>();
+    conversions<std::uint32_t>();
+    conversions<std::int64_t>();
+    conversions<std::uint64_t>();
     const BigInt zero("-000");
     const BigInt a("18446744073709551616"), b("+4294967297");
     check(zero == 0 && (-zero).to_string() == "0", "canonical zero");
@@ -20,6 +38,13 @@ int main() {
     check((-a) / b == -4294967295LL && (-a) % b == -1, "truncated negative divmod");
     check(a / (-b) == -4294967295LL && a % (-b) == 1, "negative divisor");
     check(BigInt::from_bytes(a.magnitude_bytes(), true) == -a, "byte conversion");
+    for (std::size_t size = 0; size <= 193; ++size) {
+        const std::string bytes(size, '\xff');
+        auto n = BigInt::from_bytes(bytes);
+        check(n.magnitude_bytes() == bytes, "little-endian round trip");
+        check(BigInt::from_bytes(bytes + std::string(72, '\0')) == n, "trailing zero bytes");
+        check(((n + 42) - n).to_integer<int>() == 42, "conversion after cancellation");
+    }
     const BigInt full = BigInt::from_bytes(std::string(32, '\xff'));
     const BigInt local_max = BigInt::from_bytes(std::string(40, '\xff'));
     auto wide = -(local_max + 1);

@@ -2,11 +2,11 @@
 
 ## 从运算表到内核
 
-[运算表](../include/radix/core/program.hpp)为 75 个逐元素运算提供唯一的指令编号，记录参数个数、数域、结果规则、CPU 分派组、公开模块和设备函数符号。原来的 27 个实数向量入口仍由 [CPU 分派策略](../src/backend/registry.cpp)选择指令集。C++ 的 `tensor::apply` 和 Python 的 `Expression` 调用同一套 `resolve` 规则。
+[运算表](../include/radix/core/program.hpp)为 75 个逐元素运算提供唯一的指令编号，记录参数个数、数域、结果规则、CPU 分派组、公开模块和设备函数符号。原来的 27 个实数向量入口仍由 [CPU 分派策略](../src/core/backend/registry.cpp)选择指令集。C++ 的 `tensor::apply` 和 Python 的 `Expression` 调用同一套 `resolve` 规则。
 
 `TypedProgram` 的输入、指令和输出都用寄存器编号关联。输入先编号，后续指令只能引用已定义的寄存器。每条指令声明计算类型，结果类型由签名推导。`isfinite` 产生布尔值，`frexp` 的指数为 `int32`，复数的实部和虚部保留原分量精度。类型转换可以作为独立指令出现。C++ 同类型程序里的 `ldexp` 指数在转为 `int32` 前先限制在 ±4096 以内，防止宽整数或经浮点舍入的指数改变溢出方向。普通显式转换保留原有规则。一个程序最多有 64 个输入、256 条指令和 64 个输出。Metal 每次提交的输入与输出合计最多 31 个缓冲区。
 
-`gpu.explain` 接受运算名或带模块名的公开入口。它报告支持状态、原因、默认返回位置、实现类别和复核方式。公开模块先检查自己的输入域。通用 `abs` 在复数上解析为 `magnitude`，`arithmetic.abs` 只接受实数。设备条件由[原生能力查询](../src/backend/execute.cpp)检查，执行前再次校验。查询本身不会编译设备内核。
+`gpu.explain` 接受运算名或带模块名的公开入口。它报告支持状态、原因、默认返回位置、实现类别和复核方式。公开模块先检查自己的输入域。通用 `abs` 在复数上解析为 `magnitude`，`arithmetic.abs` 只接受实数。设备条件由[原生能力查询](../src/gpu/capability.cpp)检查，执行前再次校验。查询本身不会编译设备内核。
 
 ## 原生视图和多输出
 
@@ -20,7 +20,7 @@ d = gpu.devices()[0]
 x = gpu.asarray(np.arange(12, dtype="f4").reshape(3, 4), device=d)
 dst = gpu.empty((3, 4), "f4", device=d).T
 a = t.lazy(x[::-1].T)
-clean = t.where(ar.isfinite(a), a, np.float32(0))
+clean = ar.where(ar.isfinite(a), a, np.float32(0))
 mantissa, exponent = el.frexp(clean)
 before = gpu.statistics(d)
 restored, powers = t.evaluate((el.ldexp(mantissa, exponent), exponent), out=(dst, None))
@@ -37,7 +37,7 @@ np.testing.assert_array_equal(restored.numpy(), x.numpy()[::-1].T)
 
 ## 提交和主机复核
 
-[设备执行](../src/backend/device.cpp)生成部分和、误差界及异常索引。[主机复核](../src/backend/review.cpp)合并部分和，只有在无法确定舍入或出现异常时才取回原始项。矩阵乘法先在设备上筛选，仍需修正的元素按密度选择只回传相关行列或回传原矩阵。原有补偿公式、下溢判定和高精度重算保留。布尔 `all` 和 `any` 直接读取掩码。
+[设备执行](../src/gpu/collectives.cpp)生成部分和、误差界及异常索引。[主机复核](../src/gpu/review.cpp)合并部分和，只有在无法确定舍入或出现异常时才取回原始项。矩阵乘法先在设备上筛选，仍需修正的元素按密度选择只回传相关行列或回传原矩阵。原有补偿公式、下溢判定和高精度重算保留。布尔 `all` 和 `any` 直接读取掩码。
 
 `gpu.statistics(d)` 返回该驱动入口的累计计数。`launches` 包括静态与动态提交，`static_launches` 是其中的静态提交。`compilations` 记录运行时编译，`synchronizations` 记录显式同步、模块淘汰同步和 Metal 等待。`copies` 记录视图复制，`read_bytes` 和 `written_bytes` 为驱动读写字节数。`host_reviews` 记录主机合并或修正的调用次数，`replayed` 记录重新读取原始项计算的输出分量数。计数器是设备级的，其他线程也会改变它们。
 
@@ -55,7 +55,7 @@ np.testing.assert_array_equal(restored.numpy(), x.numpy()[::-1].T)
 
 ## CUDA 和其他设备语言
 
-[静态内核](../src/backend/cuda/static.cu)覆盖连续同形状的 FP32 和 FP64 四则运算、乘后加、显式 FMA 和实数点积。`nvcc` 在构建时生成 `compute_75` PTX，加载时由 NVIDIA 驱动生成目标设备代码。复杂图、一般步长、复数和分块矩阵乘法等使用 NVRTC。两条路径都禁用隐式乘加收缩和次正规数清零。驱动加载静态模块后单独保存它，避免占用动态模块缓存。
+[静态内核](../src/gpu/cuda/static.cu)覆盖连续同形状的 FP32 和 FP64 四则运算、乘后加、显式 FMA 和实数点积。`nvcc` 在构建时生成 `compute_75` PTX，加载时由 NVIDIA 驱动生成目标设备代码。复杂图、一般步长、复数和分块矩阵乘法等使用 NVRTC。两条路径都禁用隐式乘加收缩和次正规数清零。驱动加载静态模块后单独保存它，避免占用动态模块缓存。
 
 - `-DRADIX_CUDA_STATIC=AUTO` 默认探测 `nvcc`。没有工具链或无法生成 PTX 时仍可构建 NVRTC 路径。
 - `-DRADIX_CUDA_STATIC=ON` 要求成功生成 PTX，适合检查静态构建。

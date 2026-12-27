@@ -55,10 +55,7 @@ void check_overlap(const ArrayView<T>& out, const ArrayView<U>& in) {
     if constexpr (std::same_as<T, std::remove_const_t<U>>) {
         if (out.data() == in.data() && out.shape() == in.shape() && out.strides() == in.strides()) return;
     }
-    const auto a = offset_range(out.shape(), out.strides()), b = offset_range(in.shape(), in.strides());
-    const std::less<const void*> before;
-    if (before(out.data() + a.first, in.data() + b.last + 1) &&
-        before(in.data() + b.first, out.data() + a.last + 1)) {
+    if (memory::overlaps(out.storage(), in.storage())) {
         // Interleaved views (e.g. even/odd columns) can share a bounding
         // span but occupy disjoint residue classes in the same allocation.
         if constexpr (std::same_as<T, std::remove_const_t<U>>) {

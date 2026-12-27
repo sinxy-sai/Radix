@@ -1,31 +1,10 @@
 #pragma once
 
 #include <radix/core/expression.hpp>
-#include <radix/gpu.hpp>
+#include <radix/tensor/host.hpp>
 #include <deque>
-#include <variant>
 
 namespace radix::tensor {
-
-// Non-owning, typed input with a signed element layout. The host executor
-// produces independently owned arrays, so all output writes can be delayed.
-struct HostView {
-    DType type;
-    const std::byte* data;
-    Layout layout;
-
-    template<class T>
-    explicit HostView(ArrayView<T> v)
-        : type(dtype_of<std::remove_const_t<T>>), data(reinterpret_cast<const std::byte*>(v.data())),
-          layout(v.layout()) {}
-};
-
-using HostArray = std::variant<Array<Mask>,Array<std::int32_t>,Array<float>,Array<double>,
-                               Array<Complex<float>>,Array<Complex<double>>>;
-[[nodiscard]] std::vector<HostArray> execute(const Executable&, std::span<const HostView>,
-                                            execution::Context = execution::current_context());
-[[nodiscard]] std::vector<HostArray> execute(const TypedProgram&, std::span<const HostView>,
-                                            execution::Context = execution::current_context());
 
 template<Scalar T>
 void evaluate(const Program&, std::span<const ArrayView<const T>> inputs, ArrayView<T> output);

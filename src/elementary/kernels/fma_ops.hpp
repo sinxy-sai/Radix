@@ -1,14 +1,29 @@
 #pragma once
 
-// Included only from the two translation units compiled for AVX2 + FMA3.
-#include "backend/compensated.hpp"
+// Included only from translation units compiled for AVX2 + FMA3.
+#include "core/backend/compensated.hpp"
+#include "series_cell.hpp"
 #include <immintrin.h>
+#include <bit>
 #include <cmath>
 
 namespace radix::backend::math {
 
 struct Fused {
     static constexpr bool fused = true;
+
+    // The selected cell guarantees that value.hi - head is exact. The
+    // first cell of an odd function has value = 0 and slope = 1.
+    static RADIX_KERNEL_INLINE Split<double> linear(Split<double> value, Split<double> slope,
+                                                    double t) noexcept {
+        const auto shift = std::bit_cast<__m128d>(value);
+        const auto scale = std::bit_cast<__m128d>(slope);
+        const auto delta = _mm_set1_pd(t);
+        const auto pair = _mm_fmadd_pd(scale, delta, shift);
+        const auto error = _mm_fmadd_sd(scale, delta, _mm_sub_sd(shift, pair));
+        const auto correction = _mm_add_sd(_mm_unpackhi_pd(pair, pair), error);
+        return {_mm_cvtsd_f64(pair), _mm_cvtsd_f64(correction)};
+    }
 
     // Evaluate the two independent linear terms in one packed FMA,
     // keeping exactly the same rounding points as scalar Estrin.
@@ -17,14 +32,11 @@ struct Fused {
         return std::fma(z, _mm_cvtsd_f64(_mm_unpackhi_pd(terms, terms)), _mm_cvtsd_f64(terms));
     }
 
-    static inline double polynomial8(double t, double z, const double* c) noexcept {
-        // Form four linear terms, then combine even and odd pairs as in polynomial<Ops>.
-        const auto a0 = _mm256_loadu_pd(c);
-        const auto a1 = _mm256_loadu_pd(c + 4);
-        const auto terms = _mm256_fmadd_pd(_mm256_set1_pd(t), _mm256_unpackhi_pd(a0, a1),
-                                           _mm256_unpacklo_pd(a0, a1));
-        const auto halves = _mm_fmadd_pd(_mm_set1_pd(z), _mm256_extractf128_pd(terms, 1),
-                                         _mm256_castpd256_pd128(terms));
+    static inline double polynomial8(double t, double z, const tables::SeriesTail& c) noexcept {
+        const auto tt = _mm_set1_pd(t);
+        const auto first = _mm_fmadd_pd(tt, _mm_load_pd(c.odd), _mm_load_pd(c.even));
+        const auto second = _mm_fmadd_pd(tt, _mm_load_pd(c.odd + 2), _mm_load_pd(c.even + 2));
+        const auto halves = _mm_fmadd_pd(_mm_set1_pd(z), second, first);
         return madd(z * z, _mm_cvtsd_f64(_mm_unpackhi_pd(halves, halves)),
                     _mm_cvtsd_f64(halves));
     }
@@ -38,6 +50,12 @@ struct Fused {
     static inline double significand(double x) noexcept {
         const auto mask = _mm_castsi128_pd(_mm_set1_epi64x(0xfffffffffffffLL));
         return _mm_cvtsd_f64(_mm_or_pd(_mm_and_pd(_mm_set1_pd(x), mask), _mm_set1_pd(1.)));
+    }
+
+    // The magnitude has already been proved positive by the endpoint test.
+    static inline double signed_magnitude(double magnitude, double input) noexcept {
+        const auto sign = _mm_and_pd(_mm_set1_pd(input), _mm_set1_pd(-0.));
+        return _mm_cvtsd_f64(_mm_xor_pd(_mm_set1_pd(magnitude), sign));
     }
 
     static inline double clear_bits(double x, long long mask) noexcept {

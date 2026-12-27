@@ -22,7 +22,7 @@ def worker():
     import radix
 
     print(json.dumps([radix.__version__, np.__version__, radix.linalg.gemm_backend(),
-                      radix.linalg.thread_limit()]), flush=True)
+                      radix.core.thread_limit()]), flush=True)
     for line in sys.stdin:
         request = json.loads(line)
         if isinstance(request, list):

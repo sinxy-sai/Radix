@@ -1,8 +1,11 @@
 from fractions import Fraction
+import inspect
 import math
+import pickle
 import operator
 import random
 
+import numpy as np
 import pytest
 
 from radix.arithmetic import BigInt, FixedPoint
@@ -23,6 +26,12 @@ def test_integer_add_sub_crossing_inline_limit():
 
 def test_integer_conversions():
     assert not BigInt() and str(BigInt("-000")) == "0"
+    for v in (b"-00123456", bytearray(b"-00123456")):
+        assert BigInt(v) == -123456
+        with pytest.raises(ValueError):
+            BigInt(v + b"\0")
+    assert BigInt("1" + "0" * 18) == 10**18
+    assert BigInt("4294967296").bit_length() == 33
     assert int(BigInt("+001234567890123456789")) == 1234567890123456789
     # Do not depend on Python's limit for int-to-decimal conversion.
     text = "1234567890" * 600
@@ -88,6 +97,48 @@ def test_long_division_word_boundaries():
                         assert int(u // v) == x // y and int(u % v) == x % y
 
 
+def test_decimal_chunks():
+    rng = random.Random(9083)
+    lengths = [1, 9, 10, 18, 19, 20, 38, 76, 95, 96, 100, 153, 256, 619, 1024, 2048]
+    for digits in lengths:
+        for n in (10**digits - 1, 10**digits, 10**digits + 1, rng.randrange(10**digits)):
+            for sign in ("", "-", "+"):
+                text = sign + "0" * 39 + str(n)
+                value = BigInt(text)
+                assert int(value) == int(text)
+                assert str(value) == str(int(text))
+                assert BigInt(str(value)) == value
+        for bad in ("a", "+", "_", "\0", " "):
+            text = "9" * digits
+            with pytest.raises(ValueError):
+                BigInt(text + bad + text)
+
+
+def test_numeric_protocols():
+    for dtype in (np.int8, np.uint16, np.int64, np.uint64):
+        for value in (np.iinfo(dtype).min, np.iinfo(dtype).max):
+            assert int(BigInt(dtype(value))) == value
+    for bits in (0, 1, 8, 31, 32, 33, 63, 64, 65, 319, 320, 321, 4097, 50000):
+        for n in (1 << bits, (1 << bits) - 1):
+            for value in (n, -n):
+                x = BigInt(value)
+                assert int(+x) == value and int(abs(x)) == n
+                assert pickle.loads(pickle.dumps(x)) == x
+    for bits in range(32):
+        for raw in (-2**31, -10, -1, 0, 1, 9, 2**31 - 1):
+            x = FixedPoint.from_raw(raw, bits)
+            assert (+x).raw == raw
+            y = pickle.loads(pickle.dumps(x))
+            assert y.raw == raw and y.fractional_bits == bits
+            if raw == -2**31:
+                with pytest.raises(OverflowError):
+                    abs(x)
+            else:
+                assert abs(x).raw == abs(raw)
+    for f in (BigInt.bit_length, FixedPoint.rescale, FixedPoint.from_ratio, FixedPoint.from_raw):
+        assert f.__doc__ and inspect.signature(f)
+
+
 def test_numeric_slots_and_mixed_types():
     x = BigInt(value=-77)
     assert repr(x) == "BigInt('-77')" and str(BigInt(x)) == "-77"
@@ -109,7 +160,7 @@ def nearest(x):
     return (1 if x >= 0 else -1) * math.floor(abs(x) + Fraction(1, 2))
 
 
-@pytest.mark.parametrize("bits", [0, 1, 8, 16, 24, 30, 31])
+@pytest.mark.parametrize("bits", range(32))
 def test_fixed_against_exact_rationals(bits):
     rng = random.Random(bits)
     scale = 1 << bits
@@ -127,6 +178,26 @@ def test_fixed_against_exact_rationals(bits):
             else:
                 with pytest.raises(OverflowError):
                     fn(x, y)
+
+
+def test_fixed_shift_rounding():
+    for before in range(32):
+        for after in range(32):
+            step = 1 << max(0, before - after)
+            for n in (1, step // 2 - 1, step // 2, step // 2 + 1, 2**31 - 1):
+                for raw in (n, -n):
+                    x = FixedPoint.from_raw(raw, before)
+                    expected = nearest(Fraction(raw << after, 1 << before))
+                    if -2**31 <= expected < 2**31:
+                        assert x.rescale(after).raw == expected
+                    else:
+                        with pytest.raises(OverflowError):
+                            x.rescale(after)
+        for sign in (-1, 1):
+            x = FixedPoint.from_raw(sign, before)
+            if before:
+                half = FixedPoint.from_raw(1 << (before - 1), before)
+                assert (x * half).raw == sign
 
 
 def test_fixed_boundaries():

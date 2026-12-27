@@ -3,6 +3,8 @@
 #include <radix/arithmetic.hpp>
 #include <radix/elementary.hpp>
 #include <atomic>
+#include <barrier>
+#include <thread>
 #include <limits>
 #include <numeric>
 
@@ -81,6 +83,7 @@ void traversal() {
 
 void storage() {
     alignas(64) std::byte region[4096];
+    std::fill_n(region, sizeof(region), std::byte{0xa5});
     std::pmr::monotonic_buffer_resource arena(region, sizeof(region), std::pmr::null_memory_resource());
     memory::Workspace scratch(arena);
     auto* p = scratch.get<float>(64).data();
@@ -90,12 +93,32 @@ void storage() {
     scratch.release();
     check(!scratch.capacity(), "release");
     Array<double> a({2, 4}, arena);
+    Array<Mask> flags({37}, arena);
+    Array<Complex<double>> z({8}, arena);
+    for (auto value : a.span()) check(value == 0. && !std::signbit(value), "positive zero fill");
+    for (auto value : flags.span()) check(value == Mask::no, "mask fill");
+    for (auto value : z.span()) check(value == Complex<double>{}, "complex fill");
     a.data()[0] = 1;
+    Array<double> denied({0}, *std::pmr::null_memory_resource());
+    expect_error<std::bad_alloc>([&] { denied = a; }, "copy honors target allocator");
+    expect_error<std::bad_alloc>([&] { denied = std::move(a); }, "move honors target allocator");
+    check(!denied.size() && denied.shape() == Shape{0} && a.size() == 8 && a.data()[0] == 1,
+          "failed allocation preserves both arrays");
     auto copy = a;
     copy.data()[0] = 2;
     Array<double> moved(std::move(copy)), other({3});
     other = std::move(moved);
     check(a.data()[0] == 1 && other.data()[0] == 2 && copy.size() == 0 && moved.size() == 0, "ownership");
+    static_assert(std::is_nothrow_move_constructible_v<Array<double>>);
+    check(copy.shape() == Shape{0} && moved.shape() == Shape{0} && copy.view().size() == 0,
+          "moved-from shape and view");
+    Array<double> scalar({});
+    scalar.data()[0] = 9.;
+    Array<double> value(std::move(scalar));
+    check(value.shape().empty() && value.size() == 1 && value.span()[0] == 9., "scalar ownership");
+    check(scalar.shape() == Shape{0} && scalar.view().size() == 0, "moved-from scalar");
+    scalar = value;
+    check(scalar.shape().empty() && scalar.size() == 1, "reuse moved-from scalar");
     check(memory::is_aligned(other.data(), memory::alignment), "pool alignment");
     const DType types[]{DType::complex64, DType::integer};
     check(promote(types) == DType::complex128 && precision(DType::float32).accumulator == DType::float64,
@@ -127,6 +150,44 @@ void pool() {
     check(memory::cached_bytes() == 0 && live[0] == 17, "live allocations survive trim");
 }
 
+#ifndef __MINGW32__
+void large_pool() {
+    constexpr std::size_t count = 1 << 20;
+    constexpr std::size_t bytes = count * sizeof(double);
+    memory::clear_cache();
+    { Buffer<double> first(count); }
+    check(memory::cached_bytes() == 0, "one-off large allocation");
+    { Array<float> next({2 * count}); std::fill_n(next.data(), next.size(), -1.f); }
+    check(memory::cached_bytes() == bytes, "repeated large byte count");
+    {
+        Buffer<double> reuse(count);
+        check(memory::cached_bytes() == 0, "borrowed allocation is live");
+        for (auto value : reuse) check(value == 0. && !std::signbit(value), "cleared on reuse");
+    }
+    { Buffer<double> replace(16384); }
+    check(memory::cached_bytes() == 16384 * sizeof(double), "smaller array evicts large allocation");
+    memory::clear_cache();
+    for (int pass = 0; pass < 2; ++pass) {
+        // Hold every reservation until all six workers have reported it.
+        // Exercise both explicit trimming and implicit release at thread exit.
+        std::atomic<std::size_t> total{};
+        std::barrier ready(6);
+        {
+            std::thread threads[6];
+            for (auto& t : threads) t = std::thread([&] {
+                { Buffer<double> first(count); }
+                { Buffer<double> second(count); }
+                total += memory::cached_bytes();
+                ready.arrive_and_wait();
+                if (pass) memory::clear_cache();
+            });
+            for (auto& t : threads) t.join();
+        }
+        check(total == 32 * 1024 * 1024, "shared large allocation budget restored");
+    }
+}
+#endif
+
 void workers() {
     using namespace execution;
     const auto before = current_context();
@@ -154,5 +215,8 @@ int main() {
     traversal<double>();
     storage();
     pool();
+#ifndef __MINGW32__
+    large_pool();
+#endif
     workers();
 }

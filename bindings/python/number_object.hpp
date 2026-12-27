@@ -56,9 +56,10 @@ struct Number {
         Py_TYPE(obj)->tp_free(obj);
     }
 
-    static void publish(py::module_ m, const char* name, const char* qualified) {
+    static void publish(py::module_ m, const char* name, const char* qualified, const char* doc) {
         if (!(type.tp_flags & Py_TPFLAGS_READY)) {
             type.tp_name = qualified;
+            type.tp_doc = doc;
             type.tp_basicsize = sizeof(Number);
             type.tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE;
             type.tp_as_number = &slots;

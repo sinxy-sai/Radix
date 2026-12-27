@@ -132,7 +132,7 @@ def compare(args, stack):
     import numpy as np
     import radix
 
-    if radix.linalg.thread_limit() != args.threads:
+    if radix.core.thread_limit() != args.threads:
         raise ValueError("Radix thread setting was not applied")
     prior_native = bridge(args.prior, args.depth) if args.prior else None
     older = bridge(args.older, args.depth) if args.older else None
