@@ -94,7 +94,7 @@ def test_comparison_paths(simd, dtype):
 
 
 @pytest.mark.parametrize("simd", ["auto", "avx2", "scalar"])
-@pytest.mark.parametrize("n", [0, 1, 4, 7, 8, 31, 32, 33, 63, 65, 2051, 8199])
+@pytest.mark.parametrize("n", [0, 1, 4, 7, 8, 31, 32, 33, 63, 65, 2051, 8199, 16417])
 def test_boolean_storage(n, simd):
     with core.execution(simd=simd):
         check_mask_bytes(n)
@@ -113,6 +113,10 @@ def check_mask_bytes(n):
         alias = raw.copy().view(bool)
         assert call(alias, *args[1:], out=alias) is alias
         np.testing.assert_equal(alias.view("u1"), expected.astype("u1"))
+        if ref.nin == 2:
+            right = b.view("u1").copy().view(bool)
+            assert call(a, right, out=right) is right
+            np.testing.assert_equal(right.view("u1"), expected.astype("u1"))
     for dtype in (np.float32, np.float64):
         x = np.arange(n, dtype=dtype)
         y = -x

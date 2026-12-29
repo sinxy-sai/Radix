@@ -11,13 +11,13 @@ namespace radix::gpu::detail {
 struct PreparedLaunch {
 private:
     std::once_flag ready_;
-    std::string text_;
+    KernelKey key_;
     Memory params_;
     std::once_flag refinement_ready_;
     std::unique_ptr<PreparedLaunch> refinement_;
 
     void initialize(Driver&, KernelCode);
-    void invoke(Driver&, std::span<void* const>, std::size_t, unsigned) const;
+    void invoke(Driver&, std::span<void* const>, std::size_t, unsigned);
 
 public:
     // The refinement pass has a different signature. Its shape stays

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace radix::arithmetic::detail {
 namespace {
@@ -24,10 +25,40 @@ template <Real T> auto load(VectorView<T> values, std::size_t i) {
     return values.size() == 1 ? V::splat(values[0]) : V::load(values.data() + i);
 }
 
-__m256i falses(MaskInput m, std::size_t i) {
-    const auto v = m.size() == 1 ? _mm256_set1_epi8(static_cast<char>(m[0]))
-                                 : _mm256_loadu_si256(reinterpret_cast<const __m256i*>(m.data() + i));
-    return _mm256_cmpeq_epi8(v, _mm256_setzero_si256());
+__m256i mask_load(MaskInput x, std::size_t i) noexcept {
+    return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x.data() + i));
+}
+
+template <Op K> std::size_t logical_bytes(MaskInput x, MaskInput y, MaskOutput out) noexcept {
+    const auto end = out.size() / 32 * 32;
+    const auto one = _mm256_set1_epi8(1);
+    const auto apply = [&](__m256i a, [[maybe_unused]] __m256i b, std::size_t i) {
+        // A mask byte can be any nonzero value. Min is nonzero iff
+        // both inputs are true. For NOT, 1 minus a saturates at zero.
+        __m256i result;
+        if constexpr (K == Op::logical_and)
+            result = _mm256_min_epu8(_mm256_min_epu8(a, b), one);
+        else if constexpr (K == Op::logical_or)
+            result = _mm256_min_epu8(_mm256_or_si256(a, b), one);
+        else if constexpr (K == Op::logical_xor)
+            result = _mm256_xor_si256(_mm256_min_epu8(a, one), _mm256_min_epu8(b, one));
+        else
+            result = _mm256_subs_epu8(one, a);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out.data() + i), result);
+    };
+    if constexpr (K != Op::logical_not) {
+        if (x.size() == 1 || y.size() == 1) {
+            if (x.size() == 1) std::swap(x, y);
+            const auto b = _mm256_set1_epi8(static_cast<char>(y[0]));
+            for (std::size_t i = 0; i < end; i += 32) apply(mask_load(x, i), b, i);
+            return end;
+        }
+    }
+    for (std::size_t i = 0; i < end; i += 32) {
+        const auto a = mask_load(x, i);
+        apply(a, K == Op::logical_not ? a : mask_load(y, i), i);
+    }
+    return end;
 }
 } // namespace
 
@@ -73,17 +104,16 @@ template <Real T> std::size_t compare256(Op op, VectorView<T> x, VectorView<T> y
 }
 
 std::size_t logical256(Op op, MaskInput x, MaskInput y, MaskOutput out) noexcept {
-    const auto end = out.size() / 32 * 32;
-    const auto one = _mm256_set1_epi8(1);
-    for (std::size_t i = 0; i < end; i += 32) {
-        const auto a = falses(x, i), b = falses(y, i);
-        const auto mask = op == Op::logical_and   ? _mm256_andnot_si256(_mm256_or_si256(a, b), one)
-                          : op == Op::logical_or  ? _mm256_andnot_si256(_mm256_and_si256(a, b), one)
-                          : op == Op::logical_xor ? _mm256_and_si256(_mm256_xor_si256(a, b), one)
-                                                  : _mm256_and_si256(a, one);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out.data() + i), mask);
+    switch (op) {
+        case Op::logical_and:
+            return logical_bytes<Op::logical_and>(x, y, out);
+        case Op::logical_or:
+            return logical_bytes<Op::logical_or>(x, y, out);
+        case Op::logical_xor:
+            return logical_bytes<Op::logical_xor>(x, y, out);
+        default:
+            return logical_bytes<Op::logical_not>(x, y, out);
     }
-    return end;
 }
 
 template <Real T>

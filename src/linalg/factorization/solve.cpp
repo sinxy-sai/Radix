@@ -1,6 +1,7 @@
 #include "linalg/matrix_ops.hpp"
 #include "exact_factor.hpp"
 #include "substitution.hpp"
+#include "tridiagonal.hpp"
 #include <radix/core/traits.hpp>
 
 namespace radix::linalg {
@@ -21,7 +22,12 @@ template <Real T> Matrix<T> LUFactor::solve(MatrixView<T> rhs) const {
     }
     auto run = [&](MatrixView<double> b) {
         if (exact_) return exact_->solve<T>(b);
-        const detail::Substitution system{packed_, permutation_.span(), shifts_.span()};
+        if constexpr (std::same_as<T, double>) {
+            if (tridiagonal_) {
+                if (auto result = detail::solve_tridiagonal(original_.view(), b)) return std::move(*result);
+            }
+        }
+        const detail::Substitution system{packed_, permutation_.span(), shifts_.span(), bool(balanced_)};
         auto x = system.apply(b);
         system.check(b, x, "nonfinite solution during substitution");
         if constexpr (std::same_as<T, double>) detail::refine(original_.view(), b, x, system);
@@ -52,13 +58,17 @@ template <Real T> Matrix<T> LUFactor::inverse() const {
         }
         return x;
     }
-    const bool panels = !exact_ && size() >= 64 &&
-                        std::none_of(shifts_.begin(), shifts_.end(), [](int shift) { return shift > 1023; });
+    if constexpr (std::same_as<T, double>) {
+        if (tridiagonal_ && !exact_) {
+            if (auto result = detail::solve_tridiagonal(original_.view())) return std::move(*result);
+        }
+    }
+    const detail::Substitution system{packed_, permutation_.span(), shifts_.span(), bool(balanced_)};
+    const bool panels = !exact_ && size() >= 64 && system.can_form_identity();
     const auto order = panels && std::same_as<T, float> ? 0 : size();
     Matrix<double> identity(order, order);
     for (std::size_t i = 0; i < order; ++i) identity(i, i) = 1;
     if (exact_) return exact_->solve<T>(identity.view());
-    const detail::Substitution system{packed_, permutation_.span(), shifts_.span()};
     auto x = panels ? system.inverse_panels() : system.apply(identity.view());
     system.check(identity.view(), x, "nonfinite inverse during substitution");
     if constexpr (std::same_as<T, double>) detail::refine(original_.view(), identity.view(), x, system, true);

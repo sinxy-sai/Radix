@@ -4,6 +4,7 @@
 #include <radix/core/matrix.hpp>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace radix::linalg::detail {
@@ -33,6 +34,10 @@ private:
     int power_ = 0;
     void finish(int sign);
 };
+
+double exact_determinant(MatrixView<double> a);
+double exact_tridiagonal_entry(MatrixView<double> a, std::optional<MatrixView<double>> rhs, std::size_t i,
+                               std::size_t j);
 
 template <Real T> Matrix<T> exact_cholesky(MatrixView<T> a);
 

@@ -21,6 +21,8 @@ def scalars() -> None:
     assert_type(cx.sin(2j), complex)
     assert_type(cx.abs(3 + 4j), float)
     assert_type(ar.BigInt("9223372036854775808") // 3, ar.BigInt)
+    assert_type(ar.BigInt(-5) >> 2, ar.BigInt)
+    assert_type(1 << ar.BigInt(129), ar.BigInt)
     assert_type(ar.FixedPoint.from_ratio(3, 2).rescale(8), ar.FixedPoint)
 
 

@@ -1,11 +1,36 @@
 #include "fma_ops.hpp"
-#include "complex_log.hpp"
+#include "single/avx2.hpp"
+#include "core/backend/simd/complex4.hpp"
+#include "elementary/complex/log.hpp"
 #include "avx2/angles.hpp"
 
 namespace radix::elementary::detail {
 using backend::Op;
 using backend::avx2::D4;
 using Ops = backend::math::Fused;
+
+template <Op K, ComplexScalar T> T fused_log(T z) noexcept {
+    return log_value<K, Ops>(z);
+}
+
+template <Op K> void float_logs(const Complex<float>* x, Complex<float>* out, std::size_t n) noexcept {
+    using backend::avx2::Complex4;
+    std::size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const auto z = Complex4::load(x + i);
+        unsigned mask = 0;
+        const auto [r, phase] = float_complex_log<K, backend::avx2::Float4<Ops>>(z.real, z.imag, mask);
+        Complex<float> saved[4];
+        if (mask) z.store(saved);
+        Complex4{r, phase}.store(out + i);
+        while (mask) {
+            const auto j = Complex4::first<Complex<float>>(mask);
+            out[i + j] = log_value<K, Ops>(saved[j]);
+            mask &= mask - 1;
+        }
+    }
+    for (; i < n; ++i) out[i] = log_value<K, Ops>(x[i]);
+}
 
 template <Op K> void log_angles(const double* x, const double* y, double* out, std::size_t n) noexcept {
     std::size_t i = 0;
@@ -66,6 +91,9 @@ template <Op K> void log_radii(const double* x, const double* y, double* r, std:
 }
 
 #define RADIX_RADII(name)                                                                                    \
+    template void float_logs<Op::name>(const Complex<float>*, Complex<float>*, std::size_t) noexcept;        \
+    template Complex<float> fused_log<Op::name>(Complex<float>) noexcept;                                    \
+    template Complex<double> fused_log<Op::name>(Complex<double>) noexcept;                                  \
     template void log_radii<Op::name>(const double*, const double*, double*, std::size_t) noexcept
 RADIX_RADII(log);
 RADIX_RADII(log1p);

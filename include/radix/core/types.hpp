@@ -30,6 +30,8 @@ concept Scalar = Real<T> || ComplexScalar<T>;
 namespace detail {
 // Shared by inline expression nodes and the arithmetic scalar kernels.
 template<Real T>
+[[nodiscard]] Complex<T> complex_multiply(Complex<T> a, Complex<T> b) noexcept;
+template<Real T>
 [[nodiscard]] Complex<T> complex_divide(Complex<T> a, Complex<T> b) noexcept;
 }  // namespace detail
 

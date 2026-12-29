@@ -1,5 +1,6 @@
 #include "small.hpp"
-#include "elementary/tables/circular_table.hpp"
+#include "elementary/kernels/single/angles.hpp"
+#include "core/backend/tables/circular_table.hpp"
 #include "elementary/tables/inverse_table.hpp"
 #include "elementary/tables/tangent_table.hpp"
 
@@ -138,14 +139,6 @@ RADIX_KERNEL_INLINE float tangent(float x) noexcept {
 
 // The atan2 table shares a single polynomial across four shifted
 // constants. Keep the existing layout to avoid duplicating the tails.
-RADIX_KERNEL_INLINE double arc(double x, const tables::SeriesCell& cell, double base) noexcept {
-    const double t = x - cell.center;
-    const double z = t * t;
-    const auto& c = cell.tail;
-    const double p = fma_step(z, fma_step(t, c[3], c[2]), fma_step(t, c[1], c[0]));
-    return fma_step(z, p, fma_step(t, cell.slope.hi, base));
-}
-
 constexpr double float_atan_guard = 0x1p-38;
 constexpr double float_inverse_guard = 0x1p-38;
 
@@ -229,12 +222,13 @@ float atan2(float y, float x) noexcept {
     using Ops = backend::math::Fused;
     const double ratio = Ops::minimum(a, b) / Ops::maximum(a, b);
 #else
+    using Ops = backend::math::Portable;
     const double ratio = std::min(a, b) / std::max(a, b);
 #endif
     const auto index = static_cast<int>(ratio * 128.);
     const auto phase = static_cast<unsigned>(a > b) | (sign_bit(x) >> 30);
     const auto base = tables::atan_values[4 * index + phase].hi;
-    const auto t = arc(ratio, tables::atan_cells[index], base);
+    const auto t = backend::math::float_arc<Ops>(ratio, tables::atan_cells[index], base);
     return checked(std::abs(t), float_inverse_guard, retry, sign_bit(y));
 }
 

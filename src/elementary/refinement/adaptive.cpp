@@ -1,6 +1,7 @@
 #include "adaptive.hpp"
 #include "narrow.hpp"
 #include "positive.hpp"
+#include "complex_power.hpp"
 #include "elementary/scalar/sqrt_kernel.hpp"
 
 #include "arithmetic/dyadic.hpp"
@@ -11,8 +12,6 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <string>
-#include <string_view>
 #include <utility>
 
 namespace radix::elementary::detail {
@@ -36,11 +35,6 @@ struct Interval {
     Interval times(const BigInt& n) const { return {lo*n, hi*n}; }
     Interval divide(const BigInt& n) const { return {lo/n, hi/n + 1}; }
 };
-
-BigInt drop_bytes(const BigInt& x, std::size_t count) {
-    const auto s = x.magnitude_bytes();
-    return count >= s.size() ? BigInt{} : BigInt::from_bytes(std::string_view(s).substr(count));
-}
 
 // An exact midpoint is dyadic. Write x = m*2^e with m odd and
 // |y| = n/2^q in lowest terms. A dyadic result requires an exact
@@ -76,15 +70,21 @@ std::optional<T> dyadic_power(double x, double y) {
 }
 
 class Grid {
+protected:
     std::size_t p;
     BigInt unit;
     bool single;
 
-protected:
+    // Bounds computed once at this scale also enclose every coarser
+    // grid after an outward shift. Extra bits cover a binary64 exponent.
+    static constexpr std::size_t stored = 1216;
+    static Interval coarsen(const Interval& t, std::size_t bits) {
+        return {t.lo >> bits, (t.hi >> bits) + 1};
+    }
     using Range = Interval;
     static constexpr bool fixed = true;
     Interval ratio(const Interval& a, const Interval& b) const {
-        return {a.lo*unit/b.hi, a.hi*unit/b.lo + 1};
+        return {(a.lo << p) / b.hi, (a.hi << p) / b.lo + 1};
     }
     bool done(const Interval& term, const Interval&) const { return term.hi <= 4; }
     double approximate(const Interval& a) const { return nearest(a.lo, p); }
@@ -111,7 +111,7 @@ protected:
             const auto converted = [&](const BigInt& a, std::size_t bits) -> double {
                 return single ? nearest<float>(a, bits) : nearest<double>(a, bits);
             };
-            return shift > 0 ? converted(n*power_of_two(shift), p) : converted(n, p+(-shift));
+            return shift > 0 ? converted(n << shift, p) : converted(n, p+(-shift));
         };
         const double lo = endpoint(a.lo), hi = endpoint(a.hi);
         if (lo != hi) return {};
@@ -119,14 +119,14 @@ protected:
     }
 
     Interval product(const Interval& a, const Interval& b) const {
-        return {drop_bytes(a.lo*b.lo, p/8), drop_bytes(a.hi*b.hi, p/8) + 1};
+        return {(a.lo*b.lo) >> p, ((a.hi*b.hi) >> p) + 1};
     }
 
     Interval argument(double x) const {
         const Dyadic a(x);
         if (a.exponent >= 0 || p >= static_cast<std::size_t>(-a.exponent)) {
             const auto shift = a.exponent >= 0 ? p + a.exponent : p - (-a.exponent);
-            const auto v = power_of_two(shift)*a.mantissa;
+            const auto v = BigInt(a.mantissa) << shift;
             return {v, v};
         }
         const BigInt v(a.mantissa);
@@ -144,20 +144,28 @@ protected:
                 v = std::move(next);
             }
         };
-        return {floor_root(a.lo*unit), floor_root(a.hi*unit) + 1};
+        return {floor_root(a.lo << p), floor_root(a.hi << p) + 1};
     }
 
     // Positive term magnitudes. The next term and the omitted tail are
     // bounded geometrically (ratio <= 1/2, including the first cosine term).
     Interval series(Op op, const Interval& x) const {
         const auto z = product(x, x);
+        if (op == Op::atan) {
+            Interval power = x, sum = x;
+            for (std::uint64_t k = 3;; k += 2) {
+                power = product(power, z);
+                const auto term = power.divide(k);
+                if (term.hi <= 4) return {sum.lo-term.hi, sum.hi+term.hi};
+                sum = (k & 2) ? sum - term : sum + term;
+            }
+        }
         Interval term = op == Op::cos ? Interval{unit, unit} : x;
         Interval sum = term;
         for (std::uint64_t k = 1;; k += 2) {
             term = product(term, z);
             if (op == Op::sin) term = term.divide(BigInt(k+1)*(k+2));
             if (op == Op::cos) term = term.divide(BigInt(k)*(k+1));
-            if (op == Op::atan) term = term.times(k).divide(k+2);
             if (op == Op::asin) term = term.times(BigInt(k)*k).divide(BigInt(k+1)*(k+2));
             if (term.hi <= 4) return {sum.lo-term.hi*2, sum.hi+term.hi*2};
             sum = (op == Op::asin || (k & 2)) ? sum + term : sum - term;
@@ -165,18 +173,23 @@ protected:
     }
 
     Interval half_pi() const {
+        if (p > stored) return machin();
+        static const Interval value = Grid(stored).machin();
+        return coarsen(value, stored-p);
+    }
+
+    Interval machin() const {
         // Machin's identity. This pass is independent of the binary64 tables.
         const Interval one{unit, unit};
         return series(Op::atan, one.divide(5)).times(8)
              - series(Op::atan, one.divide(239)).times(2);
     }
 
-    std::optional<Interval> circular(Op op, double x) const {
-        auto t = argument(x);
+    std::optional<Interval> circular(Op op, Interval t) const {
         unsigned q = 0;
         // The series already converges here. Avoid constructing pi for
         // small inputs whose first correction is close to half an ulp.
-        if (x > 0.75) {
+        if (t.hi*4 > unit*3) {
             const auto half = half_pi();
             const auto n = (t.lo + half.lo/2)/half.lo;
             t = t - half.times(n);
@@ -198,6 +211,10 @@ protected:
         return (phase >= 2) != (minus && !swap) ? -v : v;
     }
 
+    std::optional<Interval> circular(Op op, double x) const {
+        return circular(op, argument(x));
+    }
+
     Interval inverse(Op op, double y) const {
         const auto x = argument(std::abs(y));
         const bool big = std::abs(y) > 0.5;
@@ -212,22 +229,31 @@ protected:
         return op == Op::acos ? half_pi()-v : v;
     }
 
-    Interval angle(double y, double x) const {
+    Interval angle(double y, double x, bool increment = false) const {
         const Dyadic a(std::abs(y)), b(std::abs(x));
-        const auto e = std::min(a.exponent, b.exponent);
+        int e = std::min(a.exponent, b.exponent);
+        if (increment) e = std::min(e, 0);
         auto n = power_of_two(a.exponent-e)*a.mantissa;
         auto d = power_of_two(b.exponent-e)*b.mantissa;
+        bool negative = x < 0.;
+        if (increment) {
+            // Keep 1+x on the exact dyadic grid, even if |x| is tiny.
+            const auto one = power_of_two(-e);
+            d = negative ? one-d : one+d;
+            negative = d.negative();
+            if (negative) d = -d;
+        }
         const bool swap = n > d;
         if (swap) std::swap(n,d);
         const bool shift = n+n > d;
-        const auto numerator = (shift ? d-n : n)*unit;
+        const auto numerator = (shift ? d-n : n) << p;
         const auto den = shift ? n+d : d;
         auto v = series(Op::atan, Interval{numerator, numerator}.divide(den));
-        if (shift || swap || x < 0) {
+        if (shift || swap || negative) {
             const auto half = half_pi();
             if (shift) v = half.divide(2) - v;
             if (swap) v = half - v;
-            if (x < 0) v = half.times(2) - v;
+            if (negative) v = half.times(2) - v;
         }
         return y < 0 ? -v : v;
     }
@@ -235,14 +261,6 @@ protected:
 public:
     explicit Grid(std::size_t bits, bool binary32 = false)
         : p(bits), unit(power_of_two(bits)), single(binary32) {}
-
-    std::optional<double> log1p_small_angle(double x, double y) const {
-        const auto a = argument(std::abs(x)), b = argument(std::abs(y));
-        const Interval one{unit, unit};
-        const auto d = x < 0. ? one - a : one + a;
-        if (d.lo <= 0) return {};
-        return round(series(Op::atan, ratio(b, d)), 0, y < 0.);
-    }
 
     std::optional<double> evaluate(Op op, double y, double x) const {
         Interval v;
@@ -310,14 +328,41 @@ T adaptive_hyperbolic(Op op, double x) noexcept {
 template float adaptive_hyperbolic<float>(Op, double) noexcept;
 template double adaptive_hyperbolic<double>(Op, double) noexcept;
 
-double exact_log1p_small_angle(double x, double y) noexcept {
-    for (std::size_t p = 128;; p *= 2)
-        if (auto v = Grid(p).log1p_small_angle(x, y)) return *v;
+double refine_rotation(ComplexOp op, double scale, double phase,
+                       bool imag, double estimate, bool single) noexcept {
+    // Exact real powers of two (in particular 2^-150) may themselves
+    // be ties. The result on that axis is already exact in binary64.
+    if (op == ComplexOp::exp2 && phase == 0.) return estimate;
+    if (std::abs(scale) > 2200.) return estimate;
+    for (std::size_t p = 128; p <= 4096; p *= 2) {
+        const auto v = ComplexGrid<Grid>(p, single).rotation(op, scale, phase, imag, std::signbit(estimate));
+        if (v) return *v;
+    }
+    return estimate;
 }
 
-double exact_log_near_unit(Op op, double x, double y) noexcept {
+double exact_log_component(Op op, double x, double y, bool phase, bool single) noexcept {
     for (std::size_t p = 128;; p *= 2)
-        if (auto v = Positive<Grid>(p).log_near_unit(op, x, y)) return *v;
+        if (auto v = ComplexGrid<Grid>(p, single).log_component(op, x, y, phase)) return *v;
+}
+
+std::optional<Complex<double>> wide_complex_power(double x, double y, double a, double b, bool single) noexcept {
+    // Algebraic special cases may land on an exact midpoint. The caller
+    // retains its symbolic or dyadic result when an interval straddles it.
+    // The phase error is multiplied by w. Leave enough fractional
+    // bits after that multiplication for the two final roundings.
+    const int growth = std::max(0, std::ilogb(std::max(std::abs(a), std::abs(b))));
+    const auto first = std::size_t(std::max(128, (growth + (single ? 64 : 96) + 31) & ~31));
+    for (std::size_t p = first;; p = std::min<std::size_t>(4096, p*2)) {
+        if (auto v = PowerGrid<Grid>(p, single).evaluate(x, y, a, b)) return v;
+        if (p == 4096) break;
+    }
+    return {};
+}
+
+double exact_atan_imag(double x, double y) noexcept {
+    for (std::size_t p = 128;; p *= 2)
+        if (auto v = ComplexGrid<Grid>(p).atan_imag(x, y)) return *v;
 }
 
 double exact_expm1_real(double x, double y) noexcept {

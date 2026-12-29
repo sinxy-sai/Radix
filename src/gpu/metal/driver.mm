@@ -17,10 +17,11 @@ namespace {
 struct MetalDriver final : Driver {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    NSMutableDictionary<NSString*,id<MTLComputePipelineState>>* pipelines;
+    struct Pipeline { id<MTLComputePipelineState> state; };
+    KernelCache<Pipeline> pipelines;
 
     explicit MetalDriver(id<MTLDevice> gpu) : Driver(ApiKind::metal), device(gpu),
-        queue([gpu newCommandQueue]), pipelines([NSMutableDictionary new]) {
+        queue([gpu newCommandQueue]) {
         if (!queue) fail(@"command queue",nil);
         // MSL has no double. Never advertise FP64 via a float conversion.
         desc = {gpu.name.UTF8String,"Apple Metal",static_cast<std::size_t>(gpu.recommendedMaxWorkingSetSize),
@@ -47,9 +48,9 @@ struct MetalDriver final : Driver {
 
     void synchronize() override {} // Every command completes before launch returns.
 
-    id<MTLComputePipelineState> pipeline(const std::string& src) {
-        NSString* key = [NSString stringWithUTF8String:src.c_str()];
-        if (auto existing = pipelines[key]) return existing;
+    id<MTLComputePipelineState> pipeline(KernelKey& source) {
+        if (auto hit = pipelines.find(source)) return hit->state;
+        NSString* key = [NSString stringWithUTF8String:source.text->c_str()];
         ++stats.compilations;
         MTLCompileOptions* options = [MTLCompileOptions new];
         // Select equivalent settings at the deployment target. A build for
@@ -67,12 +68,12 @@ struct MetalDriver final : Driver {
         if (!fn) fail(@"kernel lookup",nil);
         auto state = [device newComputePipelineStateWithFunction:fn error:&error];
         if (!state) fail(@"pipeline",error);
-        if (pipelines.count >= 64) [pipelines removeObjectForKey:pipelines.allKeys.firstObject];
-        pipelines[key] = state;
+        // ARC releases the old pipeline when the slot is replaced.
+        pipelines.insert(source, Pipeline{state}, [](const Pipeline&) {});
         return state;
     }
 
-    void launch(const std::string& source, std::span<void* const> args, std::size_t count,
+    void launch(KernelKey& source, std::span<void* const> args, std::size_t count,
                 unsigned block) override {
         @autoreleasepool {
             auto state = pipeline(source);

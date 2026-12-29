@@ -103,6 +103,12 @@ set_tests_properties(radix.multiword radix.adaptive radix.adaptive_no_fma PROPER
 set_tests_properties(radix.dispatch radix.dispatch_no_fma PROPERTIES LABELS "backend;concurrency")
 set_tests_properties(radix.backend radix.backend_scalar radix.backend_no_fma radix.backend_no_avx512 PROPERTIES LABELS "backend")
 
+add_executable(test_kernel_cache test_kernel_cache.cpp)
+target_link_libraries(test_kernel_cache PRIVATE radix::core)
+target_include_directories(test_kernel_cache PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME radix.kernel_cache COMMAND test_kernel_cache)
+set_tests_properties(radix.kernel_cache PROPERTIES LABELS "backend")
+
 add_executable(test_devices test_devices.cpp)
 target_link_libraries(test_devices PRIVATE radix::tensor)
 target_include_directories(test_devices PRIVATE "${PROJECT_SOURCE_DIR}/src")

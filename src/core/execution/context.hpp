@@ -5,7 +5,7 @@
 namespace radix::execution::detail {
 
 inline constexpr std::size_t max_threads = 32;
-extern constinit thread_local Context active;
+inline constinit thread_local Context active{};
 bool team_available() noexcept;
 #ifdef _WIN32
 void stop_workers() noexcept;

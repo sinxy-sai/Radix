@@ -5,9 +5,14 @@
 
 #include <bit>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
+namespace radix::linalg::detail {
+void refine_standard(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x,
+                     const Substitution& system, bool inverse);
+}
 namespace radix::linalg::detail::refinement {
 
 struct Layout {
@@ -15,6 +20,7 @@ struct Layout {
     CorrectionFn kernel;
 };
 Layout layout(std::size_t cols);
+double shifted_residuals(Layout path, const Correction& work);
 bool residuals(MatrixView<double> a, MatrixView<double> rhs, MatrixView<double> x, Matrix<double>& r,
                Buffer<double>& norms, double* loss = nullptr);
 double row_norm(MatrixView<double> a);
@@ -23,6 +29,31 @@ Matrix<double> gather(MatrixView<double> a, VectorView<std::size_t> active);
 struct Bounds {
     double matrix{}, inverse{};
 };
+
+std::optional<Bounds> bounds(MatrixView<double> a, MatrixView<double> x, VectorView<double> norms,
+                             bool inverse, VectorView<std::size_t> permutation = {});
+
+struct Column {
+    double correction{}, defect{}, rounding{};
+    double gap = std::numeric_limits<double>::max();
+
+    double add(double x, double w, double& error, double weight, double scale) noexcept;
+
+    double radius(const Bounds& b, double norm, std::size_t n, double residual_error) const noexcept {
+        if (!(norm > 0x1p-900 && norm < 0x1p900)) return std::numeric_limits<double>::infinity();
+        // residual_error bounds the estimated b - Ax in infinity norm.
+        // A length-n FMA update gives z = r - Aw
+        // with absolute error <= gamma(n)(||r|| + ||A|| ||w||) plus
+        // underflow. Thus ||b - A(x+w)|| is bounded by delta.
+        const auto scale = norm + b.matrix * correction;
+        const auto delta = defect + residual_error + scale * (n * 0x1p-51) + 0x1p-1000;
+        return 2 * b.inverse * delta;
+    }
+};
+
+std::vector<Column> check_correction(MatrixView<double> a, MatrixView<double> x, Matrix<double>& correction,
+                                     Matrix<double>& residual, VectorView<double> weights = {},
+                                     VectorView<double> scales = {});
 
 struct Residual {
     Matrix<double> values;
@@ -67,7 +98,7 @@ template <class Pending> std::vector<std::size_t> active_columns(std::size_t col
             --padding;
         }
     }
-    if (!active.empty() && active.size() < 8 && active.size() < cols) {
+    if (!active.empty() && active.size() < width && active.size() < cols && layout(active.size()).width > 1) {
         active.resize(cols);
         for (std::size_t j = 0; j < cols; ++j) active[j] = j;
     }
@@ -76,7 +107,17 @@ template <class Pending> std::vector<std::size_t> active_columns(std::size_t col
 
 void refine_columns(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x,
                     const Substitution& system, bool inverse, std::optional<Bounds> verified = {},
-                    std::optional<Residual> initial = {});
+                    std::optional<Residual> initial = {}, VectorView<unsigned char> pending = {});
+void finish_columns(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x,
+                    const Substitution& system, bool inverse, Bounds b, Matrix<double>&& change,
+                    VectorView<unsigned char> pending, std::optional<Residual> measured = {});
+double refine_entry(MatrixView<double> a, MatrixView<double> x, MatrixView<double> r, std::size_t i,
+                    std::size_t j, double first, double second, double tail);
+Matrix<double> certified_step(MatrixView<double> a, MatrixView<double> rhs, MatrixView<double> y,
+                              const Substitution& system, double inverse_norm, bool inverse,
+                              VectorView<double> previous);
+bool certify_solve(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x,
+                   const Substitution& system);
 bool certify_inverse(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x,
                      const Substitution& system);
 

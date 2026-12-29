@@ -6,7 +6,6 @@
 #include <thread>
 
 namespace radix::execution {
-constinit thread_local Context detail::active{};
 
 Context current_context() noexcept {
     return detail::active;

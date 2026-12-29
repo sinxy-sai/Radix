@@ -45,6 +45,18 @@ int main() {
         check(BigInt::from_bytes(bytes + std::string(72, '\0')) == n, "trailing zero bytes");
         check(((n + 42) - n).to_integer<int>() == 42, "conversion after cancellation");
     }
+    for (const std::int64_t count : {0, 1, 7, 31, 32, 33, 63, 64, 65, 255, 319, 320, 321, 2048}) {
+        const auto unit = BigInt{1} << count;
+        check(unit.bit_length() == std::size_t(count + 1), "shift introduces zero limbs");
+        check((-b << count) == -b * unit && ((-b << count) >> count) == -b,
+              "shifted negative integer round trip");
+        check((((-a << count) - 1) >> count) == -a - 1 &&
+              (((a << count) + unit - 1) >> count) == a, "right shift rounds down");
+        check(((-unit) >> (count + 1)) == -1 && (unit >> (count + 1)) == 0,
+              "right shift beyond magnitude");
+    }
+    expect_error<std::invalid_argument>([&] { (void)(a << -1); }, "negative left shift");
+    expect_error<std::invalid_argument>([&] { (void)(zero >> -1); }, "negative right shift");
     const BigInt full = BigInt::from_bytes(std::string(32, '\xff'));
     const BigInt local_max = BigInt::from_bytes(std::string(40, '\xff'));
     auto wide = -(local_max + 1);

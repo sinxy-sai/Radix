@@ -104,6 +104,82 @@ template <Real T> bool encode(MatrixView<T> a, Buffer<int>& scale, std::vector<B
 }
 } // namespace
 
+// Integer continuants for the two chains on either side of row i.
+// Each row is scaled independently, including the corresponding RHS.
+// The boundary and RHS numerators share the chain determinant.
+double exact_tridiagonal_entry(MatrixView<double> a, std::optional<MatrixView<double>> rhs, std::size_t i,
+                               std::size_t j) {
+    struct Chain {
+        BigInt determinant = 1, edge, value;
+    };
+    const auto n = a.rows();
+    const auto inputs = [&](std::size_t k) {
+        const double lo = k ? a(k, k - 1) : 0., hi = k + 1 < n ? a(k, k + 1) : 0.;
+        const double b = rhs ? (*rhs)(k, j) : double(k == j);
+        auto exponent = grid(a(k, k));
+        for (const double v : {lo, hi, b})
+            if (v) exponent = std::min(exponent, grid(v));
+        struct Row {
+            BigInt lo, hi, diag, b;
+        };
+        return Row{integer(lo, exponent), integer(hi, exponent), integer(a(k, k), exponent),
+                   integer(b, exponent)};
+    };
+    const auto advance = [&](Chain& chain, std::size_t k, bool forward) {
+        const auto row = inputs(k);
+        const auto& in = forward ? row.lo : row.hi;
+        const auto& out = forward ? row.hi : row.lo;
+        auto pivot = row.diag * chain.determinant - in * chain.edge;
+        chain.value = row.b * chain.determinant - in * chain.value;
+        chain.edge = out * chain.determinant;
+        chain.determinant = std::move(pivot);
+    };
+    Chain left, right;
+    for (std::size_t k = 0; k < i; ++k) advance(left, k, true);
+    for (auto k = n; k-- > i + 1;) advance(right, k, false);
+    const auto row = inputs(i);
+    auto combine = [&](const BigInt& v, const BigInt& x, const BigInt& y) {
+        return (v * left.determinant - row.lo * x) * right.determinant - row.hi * y * left.determinant;
+    };
+    const auto numerator = combine(row.b, left.value, right.value);
+    const auto denominator = combine(row.diag, left.edge, right.edge);
+    return ratio<double>(numerator, denominator, 0);
+}
+
+// A midpoint in the final determinant calls for a sign decision in
+// integer arithmetic. Bareiss elimination only needs the trailing
+// block. The preceding pivot divides each of these minors exactly.
+double exact_determinant(MatrixView<double> a) {
+    const auto n = a.rows();
+    if (!n) return 1.;
+    Buffer<int> scale(n);
+    std::vector<BigInt> m(n * n);
+    if (!encode(a, scale, m)) return 0.;
+    int power = 0, sign = 1;
+    for (int shift : scale.span()) power += shift;
+    BigInt last = 1;
+    for (std::size_t k = 0; k + 1 < n; ++k) {
+        auto pivot = k;
+        while (pivot < n && m[pivot * n + k].is_zero()) ++pivot;
+        if (pivot == n) return 0.;
+        if (pivot != k) {
+            for (auto j = k; j < n; ++j) std::swap(m[k * n + j], m[pivot * n + j]);
+            sign = -sign;
+        }
+        const auto& d = m[k * n + k];
+        for (auto i = k + 1; i < n; ++i) {
+            const auto& multiplier = m[i * n + k];
+            for (auto j = k + 1; j < n; ++j) {
+                auto& cell = m[i * n + j];
+                auto value = d * cell - multiplier * m[k * n + j];
+                cell = k ? value / last : std::move(value);
+            }
+        }
+        last = d;
+    }
+    return sign * ratio<double>(m.back(), 1, power);
+}
+
 ExactFactor::ExactFactor(MatrixView<double> a) : scale_(a.rows()), numerators_(a.rows() * a.rows()) {
     const auto n = a.rows();
     std::vector<BigInt> values(n * n);

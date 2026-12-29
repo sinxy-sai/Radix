@@ -3,7 +3,7 @@
 #include "elementary/kernels/exp_coefficients.hpp"
 #include "elementary/kernels/polynomial.hpp"
 #include "core/backend/operations.hpp"
-#include "elementary/tables/fused_tables.hpp"
+#include "core/backend/tables/fused_tables.hpp"
 #include <array>
 
 namespace radix::backend::math {
@@ -38,6 +38,16 @@ RADIX_KERNEL_INLINE V float_exponential(V x, Scale scale) noexcept {
     // expm1 must keep delta separate until after subtracting one. For
     // k == 0 this also preserves the leading term of tiny arguments.
     return Ops::madd(factor, delta, K == Op::expm1 ? factor - V{1.} : factor);
+}
+
+// Widened binary32 logarithm on the 1024-cell grid. A degree-five
+// series suffices on |r| <= 0.0012 and for the direct interval 1/256.
+template<class Ops, class V>
+RADIX_KERNEL_INLINE V float_log_value(V r, V base, V tail) noexcept {
+    const V r2 = r*r;
+    const V a = Ops::madd(r, V{1./3}, V{-1./2});
+    const V b = Ops::madd(r, V{1./5}, V{-1./4});
+    return (base + r) + Ops::madd(r2, Ops::madd(r2, b, a), tail);
 }
 
 template <Op K>

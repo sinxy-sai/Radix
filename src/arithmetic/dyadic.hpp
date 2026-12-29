@@ -7,21 +7,15 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <string>
 
 namespace radix::arithmetic::detail {
 
 inline BigInt power_of_two(std::size_t k) {
-    std::string bytes(k / 8 + 1, '\0');
-    bytes.back() = static_cast<char>(1u << (k % 8));
-    return BigInt::from_bytes(bytes);
+    return BigInt{1} << static_cast<std::int64_t>(k);
 }
 
 inline std::uint64_t as_uint(const BigInt& x) {
-    const auto bytes = x.magnitude_bytes();
-    std::uint64_t n = 0;
-    for (auto i = bytes.size(); i-- > 0;) n = (n << 8) | static_cast<unsigned char>(bytes[i]);
-    return n;
+    return x.to_integer<std::uint64_t>().value();
 }
 
 struct Dyadic {
@@ -45,11 +39,17 @@ T nearest(const BigInt& x, std::size_t p) {
     if (length > p + Limits::max_exponent) return Limits::infinity();
     const auto bits = std::max(length > precision ? length - precision : 0,
                                p > scale ? p - scale : 0);
-    const auto step = power_of_two(bits);
-    auto [q, rem] = x.divmod(step);
-    auto n = as_uint(q);
-    const auto twice = rem + rem;
-    if (twice > step || (twice == step && (n & 1))) ++n;
+    // Keep one guard bit. Only an even significand with this bit
+    // set needs the discarded tail to distinguish a tie from a carry.
+    std::uint64_t n;
+    if (bits) {
+        const auto shift = static_cast<std::int64_t>(bits - 1);
+        const auto guard = as_uint(x >> shift);
+        n = guard >> 1;
+        if ((guard & 1) && ((n & 1) || (BigInt(guard) << shift) != x)) ++n;
+    } else {
+        n = as_uint(x);
+    }
     const int exponent = bits < p ? -static_cast<int>(p - bits) : static_cast<int>(bits - p);
     return std::ldexp(static_cast<T>(n), exponent);
 }

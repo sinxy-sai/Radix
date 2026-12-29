@@ -2,7 +2,6 @@
 #include "core/backend/simd/real256.hpp"
 
 #include <bit>
-#include <limits>
 #include <cstdint>
 
 namespace radix::arithmetic::detail {
@@ -30,21 +29,6 @@ template <Real R> struct Lanes : backend::avx2::RealLanes<R> {
             return _mm256_castsi256_ps(_mm256_set1_epi64x(std::bit_cast<std::int64_t>(z)));
         else
             return _mm256_setr_pd(z.real(), z.imag(), z.real(), z.imag());
-    }
-    static bool finite(V x) noexcept {
-        using S = backend::avx2::RealLanes<R>;
-        return S::mask(S::template cmp<_CMP_NLE_UQ>(S::abs(x), S::splat(std::numeric_limits<R>::max()))) == 0;
-    }
-    static V product(V u, V v) noexcept {
-        if constexpr (std::same_as<R, float>) {
-            const auto p = _mm256_mul_ps(_mm256_moveldup_ps(u), v);
-            const auto q = _mm256_mul_ps(_mm256_movehdup_ps(u), _mm256_permute_ps(v, 0xb1));
-            return _mm256_addsub_ps(p, q);
-        } else {
-            const auto p = _mm256_mul_pd(_mm256_movedup_pd(u), v);
-            const auto q = _mm256_mul_pd(_mm256_permute_pd(u, 15), _mm256_permute_pd(v, 5));
-            return _mm256_addsub_pd(p, q);
-        }
     }
 };
 } // namespace
@@ -78,7 +62,6 @@ std::size_t extract256(const T* x, typename T::value_type* out, std::size_t n, b
     template std::size_t conjugate256(const T*, T*, std::size_t) noexcept;                                   \
     template std::size_t binary256<Op::add>(VectorView<T>, VectorView<T>, std::span<T>) noexcept;            \
     template std::size_t binary256<Op::subtract>(VectorView<T>, VectorView<T>, std::span<T>) noexcept;       \
-    template std::size_t binary256<Op::multiply>(VectorView<T>, VectorView<T>, std::span<T>) noexcept;       \
     template std::size_t extract256(const T*, T::value_type*, std::size_t, bool) noexcept
 RADIX_COMPLEX256(Complex<float>);
 RADIX_COMPLEX256(Complex<double>);

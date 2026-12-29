@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
 
 namespace radix::elementary::detail {
@@ -18,6 +19,12 @@ inline double copy_sign(double value, double input) noexcept {
     constexpr auto sign = std::uint64_t{1} << 63;
     const auto magnitude = std::bit_cast<std::uint64_t>(value) & ~sign;
     return std::bit_cast<double>(magnitude | (std::bit_cast<std::uint64_t>(input) & sign));
+}
+
+// Keep floating inputs in registers on FMA builds.
+template <class Ops> inline double copy_sign(double value, double input) noexcept {
+    if constexpr (Ops::fused) return Ops::signed_magnitude(std::abs(value), input);
+    return copy_sign(value, input);
 }
 
 }  // namespace radix::elementary::detail

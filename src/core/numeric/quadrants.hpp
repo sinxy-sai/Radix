@@ -5,6 +5,20 @@
 
 namespace radix::numeric {
 
+// Little-endian 32-bit limbs of RN(2^1280 * 2/pi). Even the largest
+// binary64 input leaves over 250 fractional bits after multiplication.
+// The MPFR test suite regenerates and checks the table independently.
+inline constexpr std::array<std::uint32_t, 40> two_over_pi{
+    0x9af4361eu, 0xf0cfbc20u, 0xfc7b6babu, 0x56033046u, 0x1f8d5d08u,
+    0x6bfb5fb1u, 0x8a5292eau, 0x3d0739f7u, 0xebe5f17bu, 0x7527bac7u,
+    0x9e5fea2du, 0x4f463f66u, 0x27cb09b7u, 0x6d367ecfu, 0x5a0a6d1fu,
+    0xef2f118bu, 0xde05980fu, 0x1ff897ffu, 0xbdf9283bu, 0x9c845f8bu,
+    0x835339f4u, 0x3991d639u, 0xb45f7e41u, 0xe99c7026u, 0x2ebb4484u,
+    0xe88235f5u, 0xb129a73eu, 0xfe1deb1cu, 0x09d1921cu, 0x06492eeau,
+    0x424dd2e0u, 0xb7246e3au, 0xdebbc561u, 0xfe5163abu, 0x3c439041u,
+    0xdb629599u, 0xf534ddc0u, 0xfc2757d1u, 0x4e441529u, 0xa2f9836eu,
+};
+
 // Little-endian words of RN((2*ln(2)/pi)*2^1280) shared by the host
 // and generated device kernels. Verified by accuracy/test_check.py.
 inline constexpr std::array<std::uint32_t, 40> ln2_quadrants{

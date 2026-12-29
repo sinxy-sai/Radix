@@ -148,7 +148,6 @@ RADIX_KERNEL_INLINE bool in_rotation_grid(double magnitude, double limit) noexce
 template<backend::Op Kernel>
 RADIX_KERNEL_INLINE double origin_interval(double x) noexcept {
     constexpr bool cosine = Kernel == backend::Op::cos;
-    if (std::abs(x) < 0x1p-27) return cosine ? 1. : x;
     constexpr auto c = short_series<Kernel>();
     constexpr double guard = Kernel == backend::Op::atan ? 0x1p-50 : 0x1p-52;
     const auto t = _mm_set1_pd(x);
@@ -174,6 +173,7 @@ template<backend::Op Kernel>
 RADIX_KERNEL_INLINE double phase_rotation(double x) noexcept {
     constexpr bool cosine = Kernel == backend::Op::cos;
     const double a = std::abs(x);
+    if (a < origin::direct_limit<Kernel>) return origin::direct<Kernel>(x);
     if (in_rotation_grid(a, 16.)) {
         // The ulp of bias is 1/64 and its low 11 bits are zero.
         constexpr double bias = 0x1.8p46;
@@ -248,6 +248,7 @@ RADIX_COLD double far_tangent(double x) noexcept {
 
 RADIX_KERNEL_INLINE double direct_tan(double x) noexcept {
     const double a = std::abs(x);
+    if (a < origin::direct_limit<backend::Op::tan>) return origin::direct<backend::Op::tan>(x);
     if (in_rotation_grid(a, 0x1p20)) return tangent_grid<false>(x, a);
     if (a < 0x1p-7) return origin_interval<backend::Op::tan>(x);
     return a < inf ? far_tangent(x) : nan_value;
@@ -268,6 +269,7 @@ RADIX_KERNEL_INLINE bool direct_series(double a, const backend::tables::SeriesCe
 // to the distance to the singularities at +/-i. See accuracy/bounds.py.
 double direct_atan(double x) noexcept {
     const auto a = std::abs(x);
+    if (a < origin::direct_limit<backend::Op::atan>) return origin::direct<backend::Op::atan>(x);
     const auto index = (std::bit_cast<std::uint64_t>(1. + a) >> 46) - (1023u << 6);
     // Keep cells 1..255 on the table path. Cell zero implies |x| < 1/64.
     if (index - 1 >= 255) {
@@ -292,6 +294,13 @@ double short_angle(double y, double x) noexcept {
     };
     const double a = std::abs(y), b = std::abs(x);
     if (!regular(a) || !regular(b)) return angle<Ops>(y, x);
+    // Division by a positive power of two is exact. Both inputs are
+    // regular, so the quotient stays normal even at the range limits.
+    const auto exponent = std::bit_cast<std::uint64_t>(x);
+    if (!(exponent & 0x800fffffffffffffull)) {
+        const auto bits = std::bit_cast<std::uint64_t>(y) + std::bit_cast<std::uint64_t>(1.) - exponent;
+        return direct_atan(std::bit_cast<double>(bits));
+    }
     const double n = Ops::minimum(a,b), d = Ops::maximum(a,b);
     if (n <= d * 0x1p-56) return angle<Ops>(y, x);
     const double inv = 1. / d, q = n * inv;
@@ -341,17 +350,19 @@ RADIX_COLD double inverse_exception(std::uint64_t word) noexcept {
     const double x = std::bit_cast<double>(word);
     const auto a = std::abs(x);
     if (!(a <= short_acos_limit)) return inverse_edge<Cos>(x, a);
-    if (a < (Cos ? 0x1p-55 : 0x1p-27)) return Cos ? half_pi : x;
     return inverse_slow<Ops,Cos>(x);
 }
 
 template<bool Cos>
 RADIX_KERNEL_INLINE double short_inverse(double x) noexcept {
-    constexpr unsigned minimum = std::bit_cast<std::uint64_t>(Cos ? 0x1p-55 : 0x1p-27) >> 32;
+    constexpr unsigned minimum = std::bit_cast<std::uint64_t>(origin::direct_limit<Cos ? backend::Op::acos : backend::Op::asin>) >> 32;
     constexpr unsigned maximum = std::bit_cast<std::uint64_t>(short_acos_limit) >> 32;
     const auto word = std::bit_cast<std::uint64_t>(x);
     const auto magnitude = static_cast<unsigned>(word >> 32) & 0x7fffffffu;
-    if (magnitude - minimum >= maximum - minimum) return inverse_exception<Cos>(word);
+    if (magnitude - minimum >= maximum - minimum) {
+        if (magnitude < minimum) return origin::direct<Cos ? backend::Op::acos : backend::Op::asin>(x);
+        return inverse_exception<Cos>(word);
+    }
     const double a = std::abs(x);
     const auto i = cell_index(std::bit_cast<std::uint64_t>(1. - a));
     if constexpr (Cos) {

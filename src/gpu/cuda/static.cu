@@ -1,4 +1,4 @@
-// Built to PTX, embedded in radix_backend and loaded through the driver API.
+// Built to PTX, embedded in radix_gpu and loaded through the driver API.
 // Arithmetic must use the same no-contraction and gradual-underflow flags as NVRTC.
 using Index = unsigned long long;
 

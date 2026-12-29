@@ -1,10 +1,12 @@
 #pragma once
 
-#include "elementary/complex/values.hpp"
+#include "elementary/complex/operations.hpp"
+#include "elementary/complex/scaling.hpp"
+#include <numbers>
 #include "exp_kernel.hpp"
 #include "hyperbolic_grid.hpp"
 #include "trig_kernel.hpp"
-#include "elementary/tables/circular_table.hpp"
+#include "core/backend/tables/circular_table.hpp"
 
 namespace radix::elementary::detail::rotation {
 

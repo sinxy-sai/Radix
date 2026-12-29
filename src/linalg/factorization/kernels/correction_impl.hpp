@@ -106,65 +106,82 @@ RADIX_KERNEL_INLINE void correct_rows(const Correction& m, std::size_t i, std::s
 // [0.74 B, 1.26 B]. Subtracting successive high words is exact by
 // Sterbenz's lemma. The second FMA recovers the missing product bits.
 // The caller tests the absolute error budget on the final solution.
-template <int Rows>
-RADIX_KERNEL_INLINE void shifted_rows(const Correction& m, std::size_t i, std::size_t j, V& norms,
+// Each group owns a consecutive vector of right-hand sides. Reusing the
+// broadcast across groups preserves the individual FMA chains along k.
+template <int Rows, int Groups>
+RADIX_KERNEL_INLINE void shifted_rows(const Correction& m, std::size_t i, std::size_t j, V* norms,
                                       const double* x, std::size_t stride) {
-    V high[Rows], low[Rows];
+    constexpr int size = Rows * Groups;
+    V high[size], low[size];
     const auto bias = splat(m.bias);
-    for (int d = 0; d < Rows; ++d) {
+    for (int d = 0; d < size; ++d) {
         high[d] = bias;
         low[d] = splat(0.);
     }
     const auto n = m.a.cols();
+    const auto* const first = m.a.row(i).data();
+    const auto lda = m.a.row_stride();
     for (std::size_t begin = 0; begin < n; begin += residual_panel) {
-        V part[Rows]{};
+        V part[size]{};
         const auto end = std::min(begin + residual_panel, n);
         for (std::size_t k = begin; k < end; ++k) {
-            const V b = unaligned(x + k * stride);
-            for (int d = 0; d < Rows; ++d) {
-                const V a = splat(m.a(i + d, k));
-                const V next = minus_product(a, b, high[d]);
-                part[d] = plus(part[d], minus_product(a, b, minus(high[d], next)));
-                high[d] = next;
+            V b[Groups];
+            for (int w = 0; w < Groups; ++w) b[w] = unaligned(x + k * stride + w * lanes);
+            for (int index = 0; index < size; ++index) {
+                const auto a = splat(first[(index / Groups) * lda + k]);
+                const auto rhs = b[index % Groups];
+                const auto next = minus_product(a, rhs, high[index]);
+                part[index] = plus(part[index], minus_product(a, rhs, minus(high[index], next)));
+                high[index] = next;
             }
         }
-        for (int d = 0; d < Rows; ++d) low[d] = plus(low[d], part[d]);
+        for (int d = 0; d < size; ++d) low[d] = plus(low[d], part[d]);
     }
     for (int d = 0; d < Rows; ++d) {
-        const auto rhs = unaligned(m.rhs.row(i + d).data() + j);
-        const auto value = plus(plus(minus(high[d], bias), rhs), low[d]);
-        write_unaligned(m.residual + (i + d) * m.x.cols() + j, value);
-        norms = greater(norms, absolute(value));
+        for (int w = 0; w < Groups; ++w) {
+            const auto index = d * Groups + w;
+            const auto col = j + w * lanes;
+            const auto rhs = unaligned(m.rhs.row(i + d).data() + col);
+            const auto v = plus(plus(minus(high[index], bias), rhs), low[index]);
+            write_unaligned(m.residual + (i + d) * m.x.cols() + col, v);
+            norms[w] = greater(norms[w], absolute(v));
+        }
     }
 }
 
-void shifted_residuals(const Correction& m, std::size_t j) {
-    constexpr std::size_t block = lanes == 8 ? 8 : 4;
+template <int Groups> void shifted_residuals(const Correction& m, std::size_t j) {
+    constexpr std::size_t block = lanes / Groups;
+    constexpr auto step = lanes * Groups;
     memory::Workspace scratch;
     const double* x = m.x.storage().data() + j;
     std::size_t stride = m.x.row_stride();
     if (m.a.cols() >= 192) {
-        auto* packed = scratch.get<double>(m.a.cols() * lanes).data();
+        auto* packed = scratch.get<double>(m.a.cols() * step).data();
         for (std::size_t i = 0; i < m.a.cols(); ++i)
-            write_unaligned(packed + i * lanes, unaligned(x + i * stride));
+            for (int w = 0; w < Groups; ++w)
+                write_unaligned(packed + i * step + w * lanes, unaligned(x + i * stride + w * lanes));
         x = packed;
-        stride = lanes;
+        stride = step;
     }
-    auto norms = splat(0.);
+    V norms[Groups]{};
     std::size_t i = 0;
-    for (; i + block <= m.a.rows(); i += block) shifted_rows<block>(m, i, j, norms, x, stride);
-    for (; i < m.a.rows(); ++i) shifted_rows<1>(m, i, j, norms, x, stride);
-    write_unaligned(m.norms + j, norms);
+    for (; i + block <= m.a.rows(); i += block) shifted_rows<block, Groups>(m, i, j, norms, x, stride);
+    for (; i < m.a.rows(); ++i) shifted_rows<1, Groups>(m, i, j, norms, x, stride);
+    for (int w = 0; w < Groups; ++w) write_unaligned(m.norms + j + w * lanes, norms[w]);
 }
 
 } // namespace
 
 #ifdef RADIX_SIMD_512
+void correct_wide512(const Correction& m, std::size_t j) {
+    shifted_residuals<wide_residual / lanes>(m, j);
+}
+
 void correct512(const Correction& m, std::size_t j) {
 #else
 void correct256(const Correction& m, std::size_t j) {
 #endif
-    if (m.bias) return shifted_residuals(m, j);
+    if (m.bias) return shifted_residuals<1>(m, j);
     constexpr std::size_t unroll = lanes == 8 ? 4 : 2;
     auto norms = splat(0.), peaks = splat(0.);
     if (m.loss) write_unaligned(m.loss + j, splat(0.));

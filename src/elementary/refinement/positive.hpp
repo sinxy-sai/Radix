@@ -15,6 +15,7 @@ namespace radix::elementary::detail {
 // differences below are known a priori to be nonnegative.
 template<class Grid>
 class Positive : public Grid {
+protected:
     using I = typename Grid::Range;
     using Op = backend::Op;
     using Grid::argument;
@@ -37,8 +38,14 @@ class Positive : public Grid {
     }
 
     I ln2() const {
-        if constexpr (Grid::fixed) return log_series(one.divide(3));
-        else return this->log_two();
+        if constexpr (Grid::fixed) {
+            if (this->p > Grid::stored) return log_series(one.divide(3));
+            static const I value = [] {
+                const Positive base(Grid::stored);
+                return base.log_series(base.one.divide(3));
+            }();
+            return this->coarsen(value, Grid::stored-this->p);
+        } else return this->log_two();
     }
 
     I ln10() const {
@@ -87,26 +94,6 @@ public:
             if (done(term, sum)) return {sum.lo, (sum + term.times(2)).hi};
             sum = sum + term;
         }
-    }
-
-    // The caller found a nonzero displacement from the unit circle.
-    // Evaluate log(1+d)/2 without rounding either d or its logarithm.
-    std::optional<double> log_near_unit(Op op, double x, double y) const {
-        const auto a = argument(std::abs(x)), b = argument(std::abs(y));
-        auto left = product(a, a) + product(b, b);
-        auto right = one;
-        if (op == Op::log1p) {
-            right = x < 0. ? a.times(2) : argument(0.);
-            if (x >= 0.) left = left + a.times(2);
-        }
-        const bool negative = left.hi < right.lo;
-        if (!negative && !(right.hi < left.lo)) return {};
-        const auto d = negative ? right - left : left - right;
-        const auto two = one.times(2);
-        auto l = log_series(ratio(d, negative ? two - d : two + d));
-        if (op == Op::log2) l = ratio(l, ln2());
-        if (op == Op::log10) l = ratio(l, ln10());
-        return this->round(l, -1, negative);
     }
 
     // For severe cancellation, independently enclose exp(x)*cos(y) on

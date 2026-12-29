@@ -2,44 +2,8 @@
 
 namespace radix::gpu::source {
 namespace {
-// MSL does not expose all the libm entry points used by the other generators.
-// Keep these local to elementwise and component kernels.
-constexpr auto metal_math = R"(
-FN float rdx_log1p(float x) {
-    if(fabs(x)<0x1p-24f) return x;
-    float s=1.0f+x;
-    if(!(s>0.0f) || !isfinite(s)) return log(s);
-    return log(s)+(x-(s-1.0f))/s;
-}
-FN float rdx_expm1(float x) {
-    if(fabs(x)<0x1p-24f) return x;
-    if(fabs(x)>0.5f) return exp(x)-1.0f;
-    // Degree 10 at zero, avoiding cancellation near zero.
-    float p=1.0f/3628800.0f;
-    p=fma(x,p,1.0f/362880.0f);
-    p=fma(x,p,1.0f/40320.0f);
-    p=fma(x,p,1.0f/5040.0f);
-    p=fma(x,p,1.0f/720.0f);
-    p=fma(x,p,1.0f/120.0f);
-    p=fma(x,p,1.0f/24.0f);
-    p=fma(x,p,1.0f/6.0f);
-    p=fma(x,p,0.5f);
-    return fma(x*x,p,x);
-}
-FN float rdx_hypot(float a,float b) {
-    float x=fabs(a),y=fabs(b);
-    if(isinf(x) || isinf(y)) return as_type<float>(0x7f800000u);
-    if(isnan(x) || isnan(y)) return x+y;
-    float s=max(x,y);
-    if(s==0.0f) return s;
-    float r=min(x,y)/s;
-    return s*sqrt(fma(r,r,1.0f));
-}
-#define log1p rdx_log1p
-#define expm1 rdx_expm1
-#define hypot rdx_hypot
-)";
-
+// Device arithmetic compensates for flush-to-zero and operations
+// without direct shading-language equivalents.
 constexpr auto metal_arithmetic = R"(
 // Use binary32 encodings throughout. In particular the GPU may flush
 // both operands of a floating comparison to zero for subnormals.
@@ -172,10 +136,6 @@ Dialect::Replacement replacement(tensor::Operation op) {
             return [](std::ostream& out, Operation, Arg x, Arg y, Arg z) {
                 out << "rdx_add(rdx_mul(" << x << "," << y << ")," << z << ")";
             };
-        case Operation::cbrt:
-            return [](std::ostream& out, Operation, Arg x, Arg, Arg) {
-                out << "copysign(pow(fabs(" << x << "),1.0f/3.0f)," << x << ")";
-            };
         case Operation::nextafter: case Operation::ieee_remainder:
             return [](std::ostream& out, Operation kind, Arg x, Arg y, Arg) {
                 out << "rdx_" << tensor::info(kind).name << "(" << x << "," << y << ")";
@@ -197,7 +157,7 @@ const Dialect& metal() {
         {"as_type<uint>(x)", "as_type<float>(u)", "clz(u)"}, {},
         ",uint tid [[thread_position_in_grid]]){idx_t i=tid;\n",
         ",uint tg [[threadgroup_position_in_grid]],uint lid [[thread_index_in_threadgroup]]",
-        "ulong", "atomic_uint", metal_math, metal_arithmetic, R"(
+        "ulong", "atomic_uint", metal_arithmetic, R"(
     uint ax=as_type<uint>(x)&0x7fffffffu, ay=as_type<uint>(y)&0x7fffffffu;
     if(ax && ay && (ax<0x800000u || ay<0x800000u || fabs(p)<0x1p-102f)) a.pad=1;
 )", true, replacement, metal_norm};

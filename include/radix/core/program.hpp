@@ -24,87 +24,86 @@ struct OperationInfo {
     CpuGroup cpu;
     Frontend frontend;
     bool complex_api;
-    std::string_view real_symbol;  // Empty for operators and structured lowering.
 };
 
 #define RADIX_OPERATIONS(X) \
-    X(add, 2, both, value, basic, arithmetic_real, true, "") \
-    X(subtract, 2, both, value, basic, arithmetic_real, true, "") \
-    X(multiply, 2, both, value, basic, arithmetic_real, true, "") \
-    X(divide, 2, both, value, basic, arithmetic_real, true, "") \
-    X(negate, 1, both, value, selection, arithmetic, true, "") \
-    X(sqrt, 1, both, value, root, elementary, true, "sqrt") \
-    X(exp, 1, both, value, wide_float, elementary, true, "exp") \
-    X(log, 1, both, value, short_math, elementary, true, "log") \
-    X(sin, 1, both, value, wide_float, elementary, true, "sin") \
-    X(cos, 1, both, value, wide_float, elementary, true, "cos") \
-    X(conj, 1, both, value, scalar, internal, true, "") \
-    X(exp2, 1, both, value, wide_float, elementary, true, "exp2") \
-    X(expm1, 1, both, value, wide_float, elementary, true, "expm1") \
-    X(log2, 1, both, value, wide_float, elementary, true, "log2") \
-    X(log10, 1, both, value, wide_float, elementary, true, "log10") \
-    X(log1p, 1, both, value, wide_float, elementary, true, "log1p") \
-    X(tan, 1, both, value, wide_float, elementary, true, "tan") \
-    X(asin, 1, both, value, wide_float, elementary, true, "asin") \
-    X(acos, 1, both, value, short_math, elementary, true, "acos") \
-    X(atan, 1, both, value, short_math, elementary, true, "atan") \
-    X(pow, 2, both, value, wide_float, elementary, true, "pow") \
-    X(atan2, 2, real, value, wide_float, elementary, false, "atan2") \
-    X(abs, 1, real, value, rounding, arithmetic_real, false, "fabs") \
-    X(trunc, 1, real, value, rounding, arithmetic_real, false, "trunc") \
-    X(floor, 1, real, value, rounding, arithmetic_real, false, "floor") \
-    X(ceil, 1, real, value, rounding, arithmetic_real, false, "ceil") \
-    X(round, 1, real, value, basic, arithmetic_real, false, "round") \
-    X(rint, 1, real, value, selection, arithmetic, false, "rdx_rint") \
-    X(fmod, 2, real, value, remainder, arithmetic_real, false, "fmod") \
-    X(floor_divide, 2, real, value, remainder, arithmetic, false, "rdx_floor_divide") \
-    X(remainder, 2, real, value, remainder, arithmetic, false, "rdx_remainder") \
-    X(ieee_remainder, 2, real, value, remainder, arithmetic, false, "remainder") \
-    X(copysign, 2, real, value, selection, arithmetic, false, "copysign") \
-    X(nextafter, 2, real, value, selection, arithmetic, false, "nextafter") \
-    X(minimum, 2, real, value, selection, arithmetic, false, "rdx_minimum") \
-    X(maximum, 2, real, value, selection, arithmetic, false, "rdx_maximum") \
-    X(fmin, 2, real, value, selection, arithmetic, false, "rdx_fmin") \
-    X(fmax, 2, real, value, selection, arithmetic, false, "rdx_fmax") \
-    X(hypot, 2, real, value, elementary, elementary, false, "hypot") \
-    X(multiply_add, 3, real, value, ternary, arithmetic_real, false, "") \
-    X(fma, 3, real, value, fused, arithmetic, false, "fma") \
-    X(clip, 3, real, value, selection, arithmetic, false, "rdx_clip") \
-    X(isfinite, 1, both, predicate, selection, arithmetic, false, "") \
-    X(isnan, 1, both, predicate, selection, arithmetic, false, "") \
-    X(isinf, 1, both, predicate, selection, arithmetic, false, "") \
-    X(signbit, 1, real, predicate, selection, arithmetic, false, "") \
-    X(equal, 2, both, predicate, selection, arithmetic, false, "") \
-    X(not_equal, 2, both, predicate, selection, arithmetic, false, "") \
-    X(less, 2, real, predicate, selection, arithmetic, false, "") \
-    X(less_equal, 2, real, predicate, selection, arithmetic, false, "") \
-    X(greater, 2, real, predicate, selection, arithmetic, false, "") \
-    X(greater_equal, 2, real, predicate, selection, arithmetic, false, "") \
-    X(logical_and, 2, real, logical, mask, arithmetic, false, "") \
-    X(logical_or, 2, real, logical, mask, arithmetic, false, "") \
-    X(logical_xor, 2, real, logical, mask, arithmetic, false, "") \
-    X(logical_not, 1, real, logical, mask, arithmetic, false, "") \
-    X(where, 3, both, select, selection, arithmetic, false, "") \
-    X(sinh, 1, both, value, wide_float, elementary, true, "sinh") \
-    X(cosh, 1, both, value, wide_float, elementary, true, "cosh") \
-    X(tanh, 1, both, value, wide_float, elementary, true, "tanh") \
-    X(asinh, 1, both, value, elementary, elementary, true, "asinh") \
-    X(acosh, 1, both, value, elementary, elementary, true, "acosh") \
-    X(atanh, 1, both, value, elementary, elementary, true, "atanh") \
-    X(cbrt, 1, real, value, elementary, elementary, false, "cbrt") \
-    X(sinpi, 1, real, value, wide_float, elementary, false, "rdx_sinpi") \
-    X(cospi, 1, real, value, wide_float, elementary, false, "rdx_cospi") \
-    X(mantissa, 1, real, value, scalar, internal, false, "rdx_mantissa") \
-    X(fractional, 1, real, value, scalar, internal, false, "rdx_fractional") \
-    X(integral, 1, real, value, scalar, internal, false, "rdx_integral") \
-    X(exponent, 1, real, exponent, scalar, internal, false, "rdx_exponent") \
-    X(ldexp, 2, real, scale, selection, elementary, false, "rdx_ldexp") \
-    X(real, 1, complex, component, scalar, internal, true, "") \
-    X(imag, 1, complex, component, scalar, internal, true, "") \
-    X(magnitude, 1, complex, component, scalar, internal, false, "") \
-    X(angle, 1, complex, component, scalar, internal, true, "")
+    X(add, 2, both, value, basic, arithmetic_real, true) \
+    X(subtract, 2, both, value, basic, arithmetic_real, true) \
+    X(multiply, 2, both, value, basic, arithmetic_real, true) \
+    X(divide, 2, both, value, basic, arithmetic_real, true) \
+    X(negate, 1, both, value, selection, arithmetic, true) \
+    X(sqrt, 1, both, value, root, elementary, true) \
+    X(exp, 1, both, value, wide_float, elementary, true) \
+    X(log, 1, both, value, short_math, elementary, true) \
+    X(sin, 1, both, value, wide_float, elementary, true) \
+    X(cos, 1, both, value, wide_float, elementary, true) \
+    X(conj, 1, both, value, scalar, internal, true) \
+    X(exp2, 1, both, value, wide_float, elementary, true) \
+    X(expm1, 1, both, value, wide_float, elementary, true) \
+    X(log2, 1, both, value, wide_float, elementary, true) \
+    X(log10, 1, both, value, wide_float, elementary, true) \
+    X(log1p, 1, both, value, wide_float, elementary, true) \
+    X(tan, 1, both, value, wide_float, elementary, true) \
+    X(asin, 1, both, value, wide_float, elementary, true) \
+    X(acos, 1, both, value, short_math, elementary, true) \
+    X(atan, 1, both, value, short_math, elementary, true) \
+    X(pow, 2, both, value, wide_float, elementary, true) \
+    X(atan2, 2, real, value, wide_float, elementary, false) \
+    X(abs, 1, real, value, rounding, arithmetic_real, false) \
+    X(trunc, 1, real, value, rounding, arithmetic_real, false) \
+    X(floor, 1, real, value, rounding, arithmetic_real, false) \
+    X(ceil, 1, real, value, rounding, arithmetic_real, false) \
+    X(round, 1, real, value, basic, arithmetic_real, false) \
+    X(rint, 1, real, value, selection, arithmetic, false) \
+    X(fmod, 2, real, value, remainder, arithmetic_real, false) \
+    X(floor_divide, 2, real, value, remainder, arithmetic, false) \
+    X(remainder, 2, real, value, remainder, arithmetic, false) \
+    X(ieee_remainder, 2, real, value, remainder, arithmetic, false) \
+    X(copysign, 2, real, value, selection, arithmetic, false) \
+    X(nextafter, 2, real, value, selection, arithmetic, false) \
+    X(minimum, 2, real, value, selection, arithmetic, false) \
+    X(maximum, 2, real, value, selection, arithmetic, false) \
+    X(fmin, 2, real, value, selection, arithmetic, false) \
+    X(fmax, 2, real, value, selection, arithmetic, false) \
+    X(hypot, 2, real, value, elementary, elementary, false) \
+    X(multiply_add, 3, real, value, ternary, arithmetic_real, false) \
+    X(fma, 3, real, value, fused, arithmetic, false) \
+    X(clip, 3, real, value, selection, arithmetic, false) \
+    X(isfinite, 1, both, predicate, selection, arithmetic, false) \
+    X(isnan, 1, both, predicate, selection, arithmetic, false) \
+    X(isinf, 1, both, predicate, selection, arithmetic, false) \
+    X(signbit, 1, real, predicate, selection, arithmetic, false) \
+    X(equal, 2, both, predicate, selection, arithmetic, false) \
+    X(not_equal, 2, both, predicate, selection, arithmetic, false) \
+    X(less, 2, real, predicate, selection, arithmetic, false) \
+    X(less_equal, 2, real, predicate, selection, arithmetic, false) \
+    X(greater, 2, real, predicate, selection, arithmetic, false) \
+    X(greater_equal, 2, real, predicate, selection, arithmetic, false) \
+    X(logical_and, 2, real, logical, mask, arithmetic, false) \
+    X(logical_or, 2, real, logical, mask, arithmetic, false) \
+    X(logical_xor, 2, real, logical, mask, arithmetic, false) \
+    X(logical_not, 1, real, logical, mask, arithmetic, false) \
+    X(where, 3, both, select, selection, arithmetic, false) \
+    X(sinh, 1, both, value, wide_float, elementary, true) \
+    X(cosh, 1, both, value, wide_float, elementary, true) \
+    X(tanh, 1, both, value, wide_float, elementary, true) \
+    X(asinh, 1, both, value, elementary, elementary, true) \
+    X(acosh, 1, both, value, elementary, elementary, true) \
+    X(atanh, 1, both, value, elementary, elementary, true) \
+    X(cbrt, 1, real, value, elementary, elementary, false) \
+    X(sinpi, 1, real, value, wide_float, elementary, false) \
+    X(cospi, 1, real, value, wide_float, elementary, false) \
+    X(mantissa, 1, real, value, scalar, internal, false) \
+    X(fractional, 1, real, value, scalar, internal, false) \
+    X(integral, 1, real, value, scalar, internal, false) \
+    X(exponent, 1, real, exponent, scalar, internal, false) \
+    X(ldexp, 2, real, scale, selection, elementary, false) \
+    X(real, 1, complex, component, scalar, internal, true) \
+    X(imag, 1, complex, component, scalar, internal, true) \
+    X(magnitude, 1, complex, component, scalar, internal, false) \
+    X(angle, 1, complex, component, scalar, internal, true)
 
-#define RADIX_ENUM(name, arity, domain, rule, cpu, api, cx, symbol) name,
+#define RADIX_ENUM(name, arity, domain, rule, cpu, api, cx) name,
 // Internal conversions follow the public operation catalogue. A scale exponent
 // saturates before int32 conversion, unlike an ordinary explicit cast.
 enum class Operation { RADIX_OPERATIONS(RADIX_ENUM) count, none = count, cast, scale_exponent,
@@ -133,7 +132,7 @@ constexpr bool conversion(Operation op) {
     return op == Operation::cast || op == Operation::scale_exponent;
 }
 #undef RADIX_ENUM
-#define RADIX_INFO(name, arity, domain, rule, cpu, api, cx, symbol) OperationInfo{#name, arity, Domain::domain, ResultRule::rule, CpuGroup::cpu, Frontend::api, cx, symbol},
+#define RADIX_INFO(name, arity, domain, rule, cpu, api, cx) OperationInfo{#name, arity, Domain::domain, ResultRule::rule, CpuGroup::cpu, Frontend::api, cx},
 inline constexpr std::array operations{RADIX_OPERATIONS(RADIX_INFO)};
 #undef RADIX_INFO
 #undef RADIX_OPERATIONS

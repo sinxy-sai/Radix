@@ -97,6 +97,8 @@ from radix.arithmetic import BigInt, FixedPoint
 
 n = BigInt("18446744073709551616")
 print(n + 1)                           # 18446744073709551617
+assert n == BigInt(1) << 64
+assert BigInt(-9) >> 2 == -3
 
 gain = FixedPoint.from_ratio(3, 2)     # 默认有 16 个小数位
 print(gain.raw)                        # 98304
@@ -104,7 +106,7 @@ print(float(gain * FixedPoint(-2)))    # -3.0
 print(gain.rescale(8).raw)             # 384
 ```
 
-`BigInt` 在 Python 中用 `//` 向下取整，在 C++ 中用 `/` 向零截断。`FixedPoint` 支持 0 至 31 个小数位，格式不同时需先用 `rescale` 统一。定点运算在中点处向远离零的方向舍入，溢出时抛出异常。
+`BigInt` 在 Python 中用 `//` 向下取整，在 C++ 中用 `/` 向零截断。Python 和 C++ 都要求移位数非负，右移时向下取整。`FixedPoint` 支持 0 至 31 个小数位，格式不同时需先用 `rescale` 统一。定点运算在中点处向远离零的方向舍入，溢出时抛出异常。
 
 ## C++ 集成
 

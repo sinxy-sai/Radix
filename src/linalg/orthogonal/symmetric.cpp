@@ -21,18 +21,6 @@ struct Eigenbasis {
     }
 };
 
-double check_symmetry(MatrixView<double> a) {
-    double peak = 0.;
-    for (std::size_t i = 0; i < a.rows(); ++i) {
-        peak = std::max(peak, std::abs(a(i, i)));
-        for (std::size_t j = 0; j < i; ++j) {
-            if (a(i, j) != a(j, i)) throw LinAlgError("expected a symmetric matrix");
-            peak = std::max(peak, std::abs(a(i, j)));
-        }
-    }
-    return peak;
-}
-
 // In a connected rank-one block the trace is the only nonzero root.
 // Check proportionality on the input lattice before changing its scale.
 // One reflector completes the normalized pivot row to a full basis.
@@ -130,8 +118,8 @@ template <Real T> EigenResult<T> symmetric(MatrixView<T> input, bool vectors) {
     auto a = square_copy(input);
     const auto n = a.rows();
     Eigenbasis answer(n, vectors);
-    const auto peak = check_symmetry(a.view());
-    if (diagonal(a.view())) {
+    const auto [peak, is_diagonal] = check_symmetry(a.view());
+    if (is_diagonal) {
         for (std::size_t i = 0; i < n; ++i) answer.values[i] = a(i, i);
     } else {
         // A nonzero first row connects all indices. Otherwise check for
@@ -149,7 +137,7 @@ template <Real T> EigenResult<T> symmetric(MatrixView<T> input, bool vectors) {
                 }
                 auto block = principal_block(a.view(), group);
                 Eigenbasis local(group.size(), vectors);
-                solve_block(block, local, check_symmetry(block.view()));
+                solve_block(block, local, check_symmetry(block.view()).peak);
                 for (std::size_t j = 0; j < group.size(); ++j) {
                     answer.values[group[j]] = local.values[j];
                     if (vectors)

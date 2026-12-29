@@ -1,6 +1,5 @@
 #include "api.hpp"
 #include "gpu/driver.hpp"
-#include <unordered_map>
 
 namespace radix::gpu {
 namespace {
@@ -35,7 +34,7 @@ struct Runtime final : Driver {
     cl_device_id id{};
     cl_context context{};
     cl_command_queue queue{};
-    std::unordered_map<std::string, cl_kernel> kernels;
+    KernelCache<cl_kernel> kernels;
 
     explicit Runtime(cl_device_id device) : Driver(ApiKind::opencl), id(device) {
         auto flags = info<cl_device_fp_config>(id, CL_DEVICE_SINGLE_FP_CONFIG);
@@ -62,8 +61,9 @@ struct Runtime final : Driver {
         check(status, "create queue");
     }
 
-    cl_kernel compile(const std::string& src) {
-        if (auto it = kernels.find(src); it != kernels.end()) return it->second;
+    cl_kernel compile(KernelKey& key) {
+        if (auto hit = kernels.find(key)) return *hit;
+        const auto& src = *key.text;
         ++stats.compilations;
         const char* string = src.c_str();
         cl_int status{};
@@ -83,15 +83,9 @@ struct Runtime final : Driver {
             if (n) api().GetProgramBuildInfo(prog, id, CL_PROGRAM_BUILD_LOG, n, reason.data(), nullptr);
             throw std::runtime_error("OpenCL compilation failed: " + reason);
         }
-        if (kernels.size() >= 64) {
-            auto it = kernels.begin();
-            api().ReleaseKernel(it->second);
-            kernels.erase(it);
-        }
         auto k = api().CreateKernel(prog, "run", &status);
         check(status, "create kernel");
-        try { kernels.emplace(src, k); }
-        catch (...) { api().ReleaseKernel(k); throw; }
+        kernels.insert(key, k, [](cl_kernel old) { api().ReleaseKernel(old); });
         return k;
     }
 
@@ -117,7 +111,7 @@ struct Runtime final : Driver {
         if (queue) check(api().Finish(queue), "finish");
     }
 
-    void launch(const std::string& source, std::span<void* const> args, std::size_t count,
+    void launch(KernelKey& source, std::span<void* const> args, std::size_t count,
                 unsigned block) override {
         auto kernel = compile(source);
         ++stats.launches;
@@ -131,7 +125,7 @@ struct Runtime final : Driver {
     }
 
     ~Runtime() override {
-        for (auto& entry : kernels) api().ReleaseKernel(entry.second);
+        kernels.clear([](cl_kernel k) { api().ReleaseKernel(k); });
         if (queue) api().ReleaseCommandQueue(queue);
         if (context) api().ReleaseContext(context);
     }

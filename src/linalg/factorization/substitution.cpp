@@ -65,6 +65,16 @@ void substitute_block(const Matrix<double>& lu, double* x, std::size_t stride, s
                       std::size_t skip = 0) {
     const auto n = lu.rows();
     const auto update = update_kernel();
+    DiagonalFn diagonal = nullptr;
+#ifdef RADIX_HAS_AVX512
+    if (update == update512 && count % 8 == 0) diagonal = diagonal512;
+#endif
+#ifdef RADIX_HAS_FMA
+    if (update == update256 && count % 4 == 0) diagonal = diagonal256;
+#endif
+    auto apply_diagonal = [&](std::size_t i, std::size_t end, bool upper) {
+        diagonal({end - i, count, x + i * stride, lu.data() + i * n + i, stride, n, upper});
+    };
     // Outside a diagonal panel every dependency is available. Reuse
     // these rows of x for the whole panel in a rectangular update.
     const auto width = stride >= 4 ? std::size_t{16} : n;
@@ -76,6 +86,10 @@ void substitute_block(const Matrix<double>& lu, double* x, std::size_t stride, s
         if (first > skip)
             update({end - first, count, first - skip, x + first * stride, lu.data() + first * n + skip,
                     x + skip * stride, stride, n, stride});
+        if (diagonal) {
+            apply_diagonal(first, end, false);
+            continue;
+        }
         for (auto i = first + 1; i < end; ++i)
             update({1, count, i - first, x + i * stride, lu.data() + i * n + first, x + first * stride,
                     stride, n, stride});
@@ -85,6 +99,11 @@ void substitute_block(const Matrix<double>& lu, double* x, std::size_t stride, s
         if (end < n)
             update({end - first, count, n - end, x + first * stride, lu.data() + first * n + end,
                     x + end * stride, stride, n, stride});
+        if (diagonal) {
+            apply_diagonal(first, end, true);
+            end = first;
+            continue;
+        }
         for (auto i = end; i-- > first;) {
             auto* const out = x + i * stride;
             if (i + 1 < end)
@@ -114,7 +133,7 @@ Matrix<double> Substitution::inverse_panels() const {
             const auto count = std::min(width, offset + cols - first);
             std::fill_n(panel, n * width, 0.);
             for (std::size_t j = 0; j < count; ++j) {
-                const auto scale = shifts[permutation[first + j]];
+                const auto scale = row_shift(permutation[first + j]);
                 panel[(first + j) * width + j] = scale ? std::scalbn(1., scale) : 1.;
             }
             substitute_block(lu, panel, width, count, first);
@@ -139,7 +158,7 @@ Matrix<double> Substitution::apply(MatrixView<double> rhs) const {
         std::vector<unsigned char> pending;
         for (std::size_t i = 0; i < n; ++i) {
             const auto row = permutation[i];
-            const auto shift = shifts[row];
+            const auto shift = row_shift(row);
             auto* const out = &x(i, offset);
             if (shift) {
                 // Scaling a row must not overflow or discard bits of the RHS.
@@ -178,7 +197,7 @@ bool Substitution::retry(MatrixView<double> b, Matrix<double>& x, std::size_t co
         const auto row = permutation[i];
         const auto rhs = b.cols() ? b(row, col) : double(row == col);
         if (!radix::detail::is_finite(rhs)) return false;
-        values.emplace_back(rhs, shifts[row]);
+        values.emplace_back(rhs, row_shift(row));
         for (std::size_t k = 0; k < i; ++k) values[i].subtract_product(lu(i, k), values[k]);
     }
     for (std::size_t i = n; i-- > 0;) {

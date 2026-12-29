@@ -25,6 +25,7 @@ template <class Ops> struct Float4 : Ops {
         return _mm256_xor_pd(v.v, _mm256_castsi256_pd(sign));
     }
     static D4 choose(Mask m, D4 a, D4 b) noexcept { return select(m, a, b); }
+    static bool all(Mask valid) noexcept { return avx2::all(valid); }
     static Mask both(Mask m, Mask n) noexcept { return _mm256_and_pd(m, n); }
     static Mask equal_zero(D4 x) noexcept { return _mm256_cmp_pd(x.v, _mm256_setzero_pd(), _CMP_EQ_OQ); }
     static Mask positive(D4 x) noexcept {
@@ -68,12 +69,19 @@ template <class Ops> struct Float4 : Ops {
         return interval(v * (1. - guard), v * (1. + guard), valid, out);
     }
 
-    static unsigned interval(D4 lower, D4 upper, Mask valid, float* out) noexcept {
-        const auto lo = _mm256_cvtpd_ps(lower.v);
-        const auto hi = _mm256_cvtpd_ps(upper.v);
+    static unsigned uncertain(D4 lower, D4 upper) noexcept {
+        const auto lo = _mm256_cvtpd_ps(lower.v), hi = _mm256_cvtpd_ps(upper.v);
         const auto same = _mm_cmpeq_epi32(_mm_castps_si128(lo), _mm_castps_si128(hi));
-        _mm_storeu_ps(out, lo);
-        return 15 ^ (_mm256_movemask_pd(valid) & _mm_movemask_ps(_mm_castsi128_ps(same)));
+        return 15 ^ _mm_movemask_ps(_mm_castsi128_ps(same));
+    }
+
+    static unsigned uncertain(D4 lower, D4 upper, Mask valid) noexcept {
+        return uncertain(lower, upper) | (15 ^ _mm256_movemask_pd(valid));
+    }
+
+    static unsigned interval(D4 lower, D4 upper, Mask valid, float* out) noexcept {
+        _mm_storeu_ps(out, _mm256_cvtpd_ps(lower.v));
+        return uncertain(lower, upper, valid);
     }
 };
 

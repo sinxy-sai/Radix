@@ -36,7 +36,7 @@ def domain_size(op):
     return 2 * finite
 
 
-def turn(op, x):
+def turn(op, x, bits=32):
     cosine = op == "cospi"
     k = round(abs(x))
     t = abs(x) - k
@@ -56,7 +56,7 @@ def turn(op, x):
                 argument = g.const_pi() * g.mpfr(abs(t))
             with g.context(precision=precision, round=direction):
                 v = g.cos(argument) if cosine else g.sin(argument)
-            with g.ieee(32):
+            with g.ieee(bits):
                 bounds.append(float(+v))
         if same(*bounds):
             return -bounds[0] if negative else bounds[0]

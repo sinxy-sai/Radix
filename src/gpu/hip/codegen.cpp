@@ -15,31 +15,32 @@ void preamble(std::ostream& out, bool) {
 #define isinf __builtin_isinf
 )";
     // Driver COMGR supplies OCML. No HIP SDK headers are needed.
-    for (auto name : {"sqrt","sin","cos","exp","log","cosh","sinh","fabs","exp2","log2",
-                      "expm1","log1p","log10","tan","asin","acos","atan","hypot","atan2",
-                      "copysign","pow","fma","trunc","floor","ceil","round","fmod","cbrt",
-                      "nextafter","remainder","tanh","asinh","acosh","atanh"}) {
+    for (auto name : {"sqrt", "fabs", "exp2", "log2", "copysign", "fma", "trunc", "floor", "ceil", "round",
+                      "fmod", "nextafter", "remainder"}) {
         const auto op = std::string_view(name);
-        const bool multi_arg = op=="hypot" || op=="atan2" || op=="pow" || op=="copysign" || op=="fma" ||
-                               op=="fmod" || op=="nextafter" || op=="remainder";
-        for (bool fp64 : {false,true}) {
+        const bool multi_arg =
+            op == "copysign" || op == "fma" || op == "fmod" || op == "nextafter" || op == "remainder";
+        for (bool fp64 : {false, true}) {
             auto t = fp64 ? "double" : "float";
-            auto args = std::string(t)+" a";
-            if (multi_arg) args += std::string(",")+t+" b";
-            if (op=="fma") args += std::string(",")+t+" c";
-            auto symbol = "__ocml_"+std::string(name)+(fp64 ? "_f64" : "_f32");
+            auto args = std::string(t) + " a";
+            if (multi_arg) args += std::string(",") + t + " b";
+            if (op == "fma") args += std::string(",") + t + " c";
+            auto symbol = "__ocml_" + std::string(name) + (fp64 ? "_f64" : "_f32");
             out << "extern \"C\" __attribute__((device)) " << t << ' ' << symbol << '(' << args << ");\n"
-                  << "FN " << t << ' ' << name << '(' << args << "){return " << symbol
-                  << "(a" << (multi_arg ? ",b" : "") << (op=="fma" ? ",c" : "") << ");}\n";
+                << "FN " << t << ' ' << name << '(' << args << "){return " << symbol << "(a"
+                << (multi_arg ? ",b" : "") << (op == "fma" ? ",c" : "") << ");}\n";
         }
     }
 }
-}  // namespace
+} // namespace
 
 const Dialect& hip() {
-    static const Dialect value{preamble, "extern \"C\" __attribute__((global)) ", "",
+    static const Dialect value{
+        preamble,
+        "extern \"C\" __attribute__((global)) ",
+        "",
         {"__builtin_bit_cast(word_t,x)", "__builtin_bit_cast(real,u)", "__builtin_clz(u)"},
         {"__builtin_bit_cast(word_t,x)", "__builtin_bit_cast(real,u)", "__builtin_clzll(u)"}};
     return value;
 }
-}  // namespace radix::gpu::source
+} // namespace radix::gpu::source

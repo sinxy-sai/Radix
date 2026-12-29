@@ -1,72 +1,153 @@
-#include "values.hpp"
-#include "core/compiler.hpp"
-#include "elementary/refinement/reduction.hpp"
+#include "rotation.hpp"
 
-#include <algorithm>
+namespace radix::elementary::detail::rotation {
 
-namespace radix::elementary::detail {
+using Ops = math::Portable;
 
-RADIX_COLD Complex<double> scaled_exp2(Complex<double> z, double sine, double cosine) noexcept {
-    const double x = z.real(), y = z.imag();
-    if (!radix::detail::is_finite(y) || std::isnan(x)) return std::exp(z * std::numbers::ln2);
+template <ComplexOp K> Parts<double> phase_parts(double y) noexcept {
+    const double a = std::abs(y);
+    ReducedAngle angle;
+    if constexpr (K == ComplexOp::exp2)
+        angle = a > 1 ? fixed_point_ln2(a) : ReducedAngle{0, argument<K, Ops>(a)};
+    else
+        angle = a > 1 ? fixed_point_reduce(a) : reduce_angle(a);
+    return refined_phase<Ops>(angle, y < 0.);
+}
 
-    int boost = 0;
-    if (std::abs(y) >= exp2_phase_limit) {
-        // Reducing RN(y*ln(2)) would discard entire quadrants.
-        const auto [quadrant, r] = fixed_point_ln2(std::abs(y));
-        const auto [s, c] = elementary::sincos(r.hi);
-        sine = std::fma(r.lo, c, s);
-        cosine = std::fma(-r.lo, s, c);
-        if (quadrant & 1) {
-            std::swap(sine, cosine);
-            cosine = -cosine;
+template <Op Func> Pair refined_scale(double x) noexcept {
+    int k;
+    const auto m = refinement::exp_significand<Func, Ops>(x, 1., k);
+    const auto f = binary_scale(k);
+    return {m.hi * f, m.lo * f};
+}
+
+static double real_minus_one(Pair p, int shift, Parts<double> trig, double x, double y) noexcept {
+    if (std::abs(x) <= 1. && trig.cosine.hi > .5) {
+        if (std::abs(y) < 0x1p-180) {
+            // In this branch trig.sine has a separate exponent.
+            if (std::abs(x) > 0x1p-240) return elementary::expm1(x);
+            return exact_expm1_real(x, y);
         }
-        if (quadrant & 2) {
-            sine = -sine;
-            cosine = -cosine;
-        }
-        if (y < 0) sine = -sine;
-    } else if (std::abs(y) < 0x1p-960) {
-        // Preserve a subnormal angle that will be magnified by 2^x.
-        boost = 600;
-        sine = elementary::ldexp(y, boost) * std::numbers::ln2;
-        cosine = 1.;
-    } else {
-        const auto unit = correct_phase(y, y * std::numbers::ln2, sine, cosine);
-        sine = unit.imag();
-        cosine = unit.real();
+        // Near one, form expm1(x)*cos(y) + (cos(y)-1). The latter
+        // difference is -sin(y)^2 / (1+cos(y)).
+        const auto d = math::quotient<Ops>(math::multiply<Ops>(trig.sine, trig.sine),
+                                           refinement::add(trig.cosine, {1., 0.}));
+        const auto value =
+            refinement::add(math::multiply<Ops>(trig.cosine, refined_scale<Op::expm1>(x)), negate(d));
+        if (std::abs(value.hi) < 0x1p-28 * std::abs(x) || !math::within_limit(value, math::refined_limit))
+            return exact_expm1_real(x, y);
+        return value.hi;
     }
-    // Apply the exponent last: one component can remain representable
-    // even when exp2(x) alone would overflow.
-    const int k = static_cast<int>(std::clamp(x, -2200., 2200.));
-    const double m = std::abs(x) < 2200. ? elementary::exp2(x - k) : 1.;
-    return {elementary::ldexp(m * cosine, k), elementary::ldexp(m * sine, k - boost)};
+    if (!p.hi) return -1.;
+    const int e = std::ilogb(p.hi) + shift;
+    if (e < -55) return -1.;
+    if (e > 120) return rescale(p, shift);
+    const auto value = refinement::add({std::ldexp(p.hi, shift), std::ldexp(p.lo, shift)}, {-1., 0.});
+    if (std::abs(value.hi) < 0x1p-28) return exact_expm1_real(x, y);
+    if (!math::within_limit(value, math::refined_limit))
+        return refine_rotation(ComplexOp::expm1, x, y, false, value.hi, false);
+    return value.hi;
 }
 
-RADIX_COLD std::pair<Complex<double>, Complex<double>> scaled_rotation(ComplexOp op, double x, double s,
-                                                                       double c) noexcept {
-    const bool exp = op == ComplexOp::exp || op == ComplexOp::expm1;
-    const double a = exp ? x : std::abs(x);
-    // For |x|>700 the correction exp(-|x|)/2 to a hyperbolic
-    // component is smaller than 2^-2000 relative to the leading term.
-    // Beyond 1500 even the smallest nonzero direction overflows.
-    const bool saturated = std::abs(a) > 1500.;
-    const int n = saturated ? (a < 0 ? -2200 : 2200) : static_cast<int>(a * std::numbers::log2e);
-    const double r = std::fma(-double(n), ln2_tail, std::fma(-double(n), std::numbers::ln2, a));
-    const double m = saturated ? 1. : elementary::exp(r);
-    const auto component = [&](double v) {
-        const int boost = std::abs(v) < 0x1p-960 ? 600 : 0;
-        const double u = boost ? elementary::ldexp(v, boost) : v;
-        return elementary::ldexp(m * u, n - int(!exp) - boost);
-    };
-    const double real = component(c), imag = component(s);
-    if (exp) return {{op == ComplexOp::expm1 ? real - 1 : real, imag}, {}};
-    const double sign = std::copysign(1., x);
-    if (op == ComplexOp::sinh) return {{sign * real, imag}, {}};
-    if (op == ComplexOp::cosh) return {{real, sign * imag}, {}};
-    const Complex<double> sine{imag, sign * real}, cosine{real, -sign * imag};
-    if (op == ComplexOp::cos) return {cosine, {}};
-    return {sine, cosine};
+template <ComplexOp K> RADIX_COLD RotationResult refine_products(double y, double x) noexcept {
+    int shift = 0, sine_shift = 0, sinh_shift = 0;
+    Parts<double> trig;
+    if (std::abs(y) < 0x1p-180) {
+        // The omitted correction to sin(y)/y is below 2^-360.
+        trig = {argument<K, Ops>(std::frexp(y, &sine_shift)), {1., 0.}};
+    } else {
+        trig = phase_parts<K>(y);
+    }
+    if constexpr (tangent<K>) {
+        if (std::abs(x) > 40.) {
+            // The correction to 4*sin(y)*cos(y)*exp(-2*|x|) is below
+            // 2^-113 relative. Apply the exponent after the products.
+            const auto p = math::multiply<Ops>(trig.sine, trig.cosine);
+            double t = std::copysign(0., p.hi);
+            if (std::abs(x) <= 380.) {
+                const auto e = refinement::exp_significand<Op::exp, Ops>(-2. * std::abs(x), 1., shift);
+                t = rescale(math::multiply<Ops>(p, e), shift + 2 + sine_shift);
+            }
+            return {tangent_value<K>(t, std::copysign(1., x)), {}};
+        }
+    }
+    Scale<double> scale;
+    if constexpr (exponential_rotation<K>) {
+        constexpr auto op = K == ComplexOp::exp2 ? Op::exp2 : Op::exp;
+        scale = {refinement::exp_significand<op, Ops>(x, 1., shift), {}};
+    } else if (std::abs(x) > 40.) {
+        // exp(-|x|) contributes less than 2^-115 relative to exp(|x|).
+        const auto m = refinement::exp_significand<Op::exp, Ops>(std::abs(x), 1., shift);
+        --shift;
+        scale = {x < 0. ? negate(m) : m, m};
+    } else if (std::abs(x) < 0x1p-180) {
+        scale = {{std::frexp(x, &sinh_shift), 0.}, {1., 0.}};
+    } else {
+        const auto m = refined_scale<Op::expm1>(std::abs(x));
+        const auto sh = math::from_expm1<Op::sinh, Ops>(m);
+        scale = {x < 0. ? negate(sh) : sh, math::from_expm1<Op::cosh, Ops>(m)};
+    }
+    if constexpr (tangent<K>) {
+        // For |x| < 2^-180, sinh(x) has a separate exponent and its
+        // square does not affect the denominator at this precision.
+        const auto [circular, hyper] = tangent_parts<Ops>(trig, scale, sinh_shift != 0);
+        return {tangent_value<K>(rescale(circular, sine_shift), rescale(hyper, sinh_shift)), {}};
+    }
+    double v[4]{};
+    combine<K>(
+        trig, scale,
+        [&](int i, Pair a, Pair b, int extra) {
+            const auto p = math::multiply<Ops>(a, b);
+            if constexpr (K == ComplexOp::expm1) {
+                if (i == 0) {
+                    v[i] = real_minus_one(p, shift, trig, x, y);
+                    return;
+                }
+            }
+            const int exponent = shift + extra;
+            v[i] = rescale(p, exponent);
+            if (!ambiguous_scale(p, exponent)) return;
+            const auto op = K == ComplexOp::sincos ? (i < 2 ? ComplexOp::sin : ComplexOp::cos) : K;
+            // sin(y)*sinh(x) = x*y*(1+(x^2-y^2)/6+...). With both
+            // arguments below 2^-60 the correction cannot change a
+            // non-midpoint product of two 53-bit mantissas. At a tie,
+            // use the sign of the correction. The quartic term is
+            // negative when the two magnitudes coincide.
+            if constexpr (K == ComplexOp::cos || K == ComplexOp::cosh || K == ComplexOp::sincos) {
+                constexpr auto last = K == ComplexOp::sincos ? 3 : 1;
+                if (i == last && std::max(std::abs(x), std::abs(y)) < 0x1p-60 && std::abs(v[i]) < 0x1p-1022) {
+                    int ex, ey;
+                    const auto r = math::raw_product<Ops>(Pair{std::frexp(std::abs(x), &ex), 0.},
+                                                          Pair{std::frexp(std::abs(y), &ey), 0.});
+                    const auto units = std::ldexp(r.hi, ex + ey + 1074);
+                    const auto floor = std::uint64_t(units);
+                    if (units - double(floor) == .5) {
+                        const bool up = r.lo != 0. ? r.lo > 0. : std::abs(x) > std::abs(y);
+                        v[i] = std::copysign(std::bit_cast<double>(floor + std::uint64_t(up)), v[i]);
+                    } else {
+                        v[i] = std::copysign(std::ldexp(r.hi, ex + ey), v[i]);
+                    }
+                    return;
+                }
+            }
+            v[i] = refine_rotation(op, x, y, i & 1, v[i], false);
+        },
+        sine_shift, sinh_shift);
+    return {{v[0], v[1]}, {v[2], v[3]}};
 }
 
-} // namespace radix::elementary::detail
+#define RADIX_REFINE_ROTATION(op)                                                                            \
+    template RotationResult refine_products<ComplexOp::op>(double, double) noexcept
+RADIX_REFINE_ROTATION(exp);
+RADIX_REFINE_ROTATION(exp2);
+RADIX_REFINE_ROTATION(expm1);
+RADIX_REFINE_ROTATION(sin);
+RADIX_REFINE_ROTATION(cos);
+RADIX_REFINE_ROTATION(sinh);
+RADIX_REFINE_ROTATION(cosh);
+RADIX_REFINE_ROTATION(tan);
+RADIX_REFINE_ROTATION(tanh);
+RADIX_REFINE_ROTATION(sincos);
+#undef RADIX_REFINE_ROTATION
+
+} // namespace radix::elementary::detail::rotation

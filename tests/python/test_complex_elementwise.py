@@ -64,6 +64,18 @@ def test_paths(dtype, n):
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_zero_base_powers(dtype):
+    z = np.array([complex(x, y) for x in (0., -0.) for y in (0., -0.)], dtype)[:, None]
+    w = np.array([0., 1.-2j, 1j, -1., -1.+2j], dtype)
+    expected = np.array([1., 0., complex(np.nan, np.nan),
+                         complex(np.inf, np.nan), complex(np.inf, np.nan)], dtype)
+    for output in (cx.pow(z, w), cx.pow(t.lazy(z), w).eval()):
+        assert output.dtype == dtype
+        np.testing.assert_equal(output.real, np.broadcast_to(expected.real, (4, 5)))
+        np.testing.assert_equal(output.imag, np.broadcast_to(expected.imag, (4, 5)))
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_special_values(dtype):
     values = (0., -0., .5, -.5, 1., -1., np.inf, -np.inf, np.nan)
     a = np.array([complex(x,y) for x in values for y in values],dtype)
@@ -110,6 +122,27 @@ def test_binary_packets(dtype, n):
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_divide_special_components(dtype):
+    info = np.finfo(dtype)
+    values = [0., -0., 1., -1., info.max, info.smallest_subnormal, np.inf, -np.inf, np.nan]
+    grid = np.array([complex(a, b) for a in values for b in values], dtype)
+    order = np.random.default_rng(721).permutation(grid.size**2)
+    x, y = np.repeat(grid, grid.size)[order], np.tile(grid, grid.size)[order]
+    other = dtype(complex(info.smallest_subnormal, -info.max))
+    for left, right in ((x, y), (x, other), (dtype(complex(0., -np.inf)), y)):
+        with core.execution(simd="scalar"):
+            ref = cx.divide(left, right)
+        for src in (left, right):
+            if src.ndim:
+                out = src.copy()
+                args = (out if src is left else left, out if src is right else right)
+                assert cx.divide(*args, out=out) is out
+                a, b = (u.view(info.dtype) for u in (out, ref))
+                np.testing.assert_equal(a, b)
+                np.testing.assert_equal(np.signbit(a[~np.isnan(a)]), np.signbit(b[~np.isnan(b)]))
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_divide_zero_components(dtype):
     rng = np.random.default_rng(77)
     x, y = (rng.normal(size=(2, 531)) + 1j * rng.normal(size=(2, 531))).astype(dtype)
@@ -124,6 +157,34 @@ def test_divide_zero_components(dtype):
         args = (dst, b) if a.ndim else (a, dst)
         assert cx.divide(*args, out=dst) is dst
         equal_bits(dst, expected)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_self_division_and_cancellation(dtype):
+    rng = np.random.default_rng(472)
+    info = np.finfo(dtype)
+    z = (rng.normal(size=1027) + 1j*rng.normal(size=1027)).astype(dtype)
+    z[:8] = [0., complex(-0., -0.), complex(0., -1.), complex(1., -0.),
+             info.max, info.smallest_subnormal, complex(np.inf, 1.), complex(1., np.nan)]
+    x = z.copy()
+    assert cx.divide(x, x, out=x) is x
+    valid = np.isfinite(z) & (z != 0)
+    equal_bits(x[valid], np.ones(valid.sum(), dtype))
+    assert np.isnan(x[~valid].real).all() and np.isnan(x[~valid].imag).all()
+
+    # The small component cancels across a whole vector, not just a
+    # single lane. The result must survive either input being overwritten.
+    z = z[8:]
+    adjacent = np.nextafter(z.real, 0.)
+    for fn, re, im in ((cx.divide, adjacent, z.imag), (cx.multiply, z.imag, adjacent)):
+        w = np.empty_like(z)
+        w.real, w.imag = re, im
+        with core.execution(simd="scalar"):
+            expected = fn(z, w)
+        for i in range(2):
+            args = [z.copy(), w.copy()]
+            assert fn(*args, out=args[i]) is args[i]
+            equal_bits(args[i], expected)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])

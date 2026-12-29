@@ -6,6 +6,8 @@
 
 namespace radix::elementary::detail {
 
+enum class ComplexOp;
+
 struct AdaptiveResult {
     double value;
     std::size_t bits;
@@ -15,10 +17,17 @@ struct AdaptiveResult {
 [[nodiscard]] double tiny_ratio(double n, double d) noexcept;
 
 [[nodiscard]] std::optional<double> wide_trig(backend::Op op, double y, double x = 1.) noexcept;
-// Positive 1+x with a nonzero rounding residual and |y/(1+x)| < 2^-89.
-[[nodiscard]] double exact_log1p_small_angle(double x, double y) noexcept;
-// Radius squared is close to one, with a nonzero exact displacement.
-[[nodiscard]] double exact_log_near_unit(backend::Op op, double x, double y) noexcept;
+// A rotation product too close to a rounding boundary for two words.
+[[nodiscard]] double refine_rotation(ComplexOp op, double scale, double phase,
+                                      bool imag, double estimate, bool single) noexcept;
+// The caller has established a finite, nonzero radius or phase.
+[[nodiscard]] double exact_log_component(backend::Op op, double x, double y,
+                                         bool phase, bool single) noexcept;
+// Componentwise enclosure for complex powers near cancellation.
+[[nodiscard]] std::optional<Complex<double>> wide_complex_power(
+    double x, double y, double a, double b, bool single) noexcept;
+// Magnitude of Im atan(x+iy) with a small log1p increment, y > 0.
+[[nodiscard]] double exact_atan_imag(double x, double y) noexcept;
 // Real part of exp(x+iy)-1 near cancellation, |x| <= 1 and |y| <= 1.5.
 [[nodiscard]] std::optional<double> wide_expm1_real(double x, double y) noexcept;
 // Nonzero phase and positive cosine, when subtracting one loses the result.

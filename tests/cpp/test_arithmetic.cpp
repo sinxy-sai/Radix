@@ -1,4 +1,5 @@
 #include <radix/arithmetic.hpp>
+#include <radix/core/expression.hpp>
 #include "check.hpp"
 
 #include <bit>
@@ -149,10 +150,19 @@ void run() {
     const auto sign = ar::signbit<T>(y.span());
     const auto less = ar::less<T>(x.span(),y.span());
     const auto both = ar::logical_and(finite.span(),sign.span());
+    // Broadcast masks on either side, including noncanonical truth bytes.
+    const radix::Mask yes[]{static_cast<radix::Mask>(128)};
+    const radix::Mask no[]{radix::Mask::no};
+    auto inverse = ar::logical_xor(yes, sign.span());
+    const auto passthrough = ar::logical_or(sign.span(), no);
+    ar::logical_and_into(yes, inverse.span(), inverse.span());
     const auto selected = ar::where<T>(less.span(),x.span(),y.span());
     for (std::size_t i = 0; i < x.size(); ++i) {
         check((finite[i]==radix::Mask::yes)==std::isfinite(x[i]), "classification");
         check((both[i]==radix::Mask::yes)==(std::isfinite(x[i]) && std::signbit(y[i])), "logical and");
+        check(inverse[i] == (sign[i] == radix::Mask::yes ? radix::Mask::no : radix::Mask::yes),
+              "broadcast logical xor and aliased and");
+        check(passthrough[i] == sign[i], "broadcast logical or");
         check(identical(selected[i],x[i]<y[i] ? x[i] : y[i]), "selection");
         const auto pair = ar::divmod(x[i], y[i]);
         check(identical(q[i], pair.first) && identical(r[i], pair.second), "paired division");
@@ -169,6 +179,9 @@ void run() {
 template<radix::Real R>
 void complex_arithmetic() {
     using C = radix::Complex<R>;
+    static_assert(ar::add(C(1,2),C(2,1)) == C(3,3));
+    static_assert(ar::real(ar::subtract(C(1,2),C(2,1))) == -1);
+    static_assert(ar::imag(ar::conj(C(1,2))) == -2);
     radix::Buffer<C> x(135), y(135);
     for (std::size_t i=0; i<x.size(); ++i) {
         x[i] = C(R(i)-32, R(i)/4 - 9);
@@ -194,6 +207,23 @@ void complex_arithmetic() {
     ar::conj_into<C>(y.span(),y.span());
     for (std::size_t i=0; i<x.size(); ++i) check(y[i] == std::conj(q[i]), "in-place conjugation");
     const R m = std::numeric_limits<R>::max(), u = std::numeric_limits<R>::denorm_min();
+    const R eps = std::numeric_limits<R>::epsilon();
+    const C a(1+eps,1), b(1-eps,1), exact(-eps*eps,2);
+    check(ar::multiply(a,b) == exact, "complex multiplication keeps product residuals");
+    check(ar::multiply(C(1+eps,u), C(R(1.5),u)).real() == R(1.5)+eps,
+          "tiny product breaks a complex multiplication tie");
+    check(identical(ar::divide(C(1,-2),C(1,-2)).imag(), R{}),
+          "exact division cancellation returns positive zero");
+    check(identical(ar::divide(C(0,0),C(-1,-2)).real(), -R{}) &&
+          identical(ar::divide(C(0,0),C(-1,-2)).imag(), R{}),
+          "complex division preserves signs of zero products");
+    radix::Array<C> left(radix::Shape{1});
+    left.span()[0] = a;
+    const auto expr = (left * b).eval();
+    check(expr.span()[0] == exact, "expression and scalar complex products agree");
+    check(ar::multiply(C(m,m),C(2,2)) == C(0,std::numeric_limits<R>::infinity()),
+          "overflowing products cancel before rounding");
+    check(ar::multiply(C(u,u),C(R(.5),R(.5))) == C(0,u), "subnormal products add before rounding");
     check(ar::divide(C(m,m),C(m,-m)) == C(0,1), "huge complex division");
     check(ar::divide(C(u,u),C(u,-u)) == C(0,1), "subnormal complex division");
 }

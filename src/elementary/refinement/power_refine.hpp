@@ -88,19 +88,17 @@ RADIX_KERNEL_INLINE bool scale(Pair v, int k, double limit, double& out) noexcep
 }
 
 template<backend::Op Kernel, class Ops>
-Pair exp_significand(double x, double y, int& k) noexcept {
+Pair exp_significand(Pair p, int& k) noexcept {
     using namespace backend::tables;
     using backend::Op;
     constexpr bool two = Kernel == Op::exp2;
-    Pair p{x,0};
-    if constexpr (Kernel == Op::pow) p = math::multiply<Ops>(logarithm<Ops>(x), Pair{y,0});
     const double encoded = p.hi * (two ? 32. : 32*backend::exp_constants::inv_ln2) + math::rounding_bias;
     const double n = encoded - math::rounding_bias;
     k = static_cast<int>(n) >> 5;
     const auto i = std::bit_cast<std::uint64_t>(encoded) & 31;
     Pair r;
     if constexpr (two) {
-        r = math::multiply<Ops>(Pair{x-n/32,0}, Pair{constants::ln2<double>,0x1.abc9e3b39803fp-56});
+        r = math::multiply<Ops>(Pair{p.hi-n/32,0}, Pair{constants::ln2<double>,0x1.abc9e3b39803fp-56});
     } else {
         const Pair low{ln2_lo,log_residual[255]};
         r = add(math::sum(p.hi - n*(ln2_hi/32), p.lo), math::multiply<Ops>(Pair{-n/32,0},low));
@@ -112,6 +110,13 @@ Pair exp_significand(double x, double y, int& k) noexcept {
         if (k <= 1022) base = add(center, {-binary_scale(-k),0});
     }
     return add(base, math::multiply<Ops>(center, delta));
+}
+
+template<backend::Op Kernel, class Ops>
+Pair exp_significand(double x, double y, int& k) noexcept {
+    Pair p{x, 0.};
+    if constexpr (Kernel == backend::Op::pow) p = math::multiply<Ops>(logarithm<Ops>(x), Pair{y,0});
+    return exp_significand<Kernel, Ops>(p, k);
 }
 
 template<backend::Op Kernel, class Ops>
