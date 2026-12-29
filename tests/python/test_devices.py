@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -151,6 +154,34 @@ def test_promotion_and_scope(d):
                 el.exp(x.astype("f8"))
     lazy = el.sin(tensor.lazy(x))
     assert isinstance(lazy,tensor.Expression)
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not devices, reason="Windows GPU shutdown")
+def test_release_pool_before_dll_teardown():
+    # Run our check after the extension's exit hook. The interpreter may
+    # still own arrays then, so returning the last block must not refill a pool.
+    script = """
+import atexit
+
+@atexit.register
+def check():
+    live.clear()
+    if all(gpu.pool_info(d)[:2] == (0, 0) for d in devices):
+        print("pools drained")
+
+from radix import gpu
+devices = gpu.devices()
+assert devices
+live = []
+for d in devices:
+    gpu.set_cache_limit(1 << 20, d)
+    live.append(gpu.empty(1024, 'f4', device=d))
+    gpu.empty(1024, 'f4', device=d)
+    assert gpu.pool_info(d).cached_bytes == 4096
+"""
+    flags = ["-S"] if sys.flags.no_site else []
+    child = subprocess.run([sys.executable, *flags, "-c", script], check=True, stdout=subprocess.PIPE, timeout=120)
+    assert b"pools drained" in child.stdout
 
 
 @on_device

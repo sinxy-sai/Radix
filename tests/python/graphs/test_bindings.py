@@ -168,6 +168,23 @@ def test_offsets_and_signed_strides_are_runtime_arguments(d):
 
 
 @on_device
+def test_index_corrections_for_views_and_broadcasts(d):
+    data = np.arange(5*7*11*13, dtype="f4").reshape(5, 7, 11, 13)
+    a = gpu.asarray(data, device=d)
+    bias = np.arange(6, dtype="f4").reshape(1, 6, 1)
+    b = gpu.asarray(bias, device=d)
+    first = (slice(None), None, slice(None), slice(1, None, 3), slice(1, None, 2), None)
+    other = (slice(None, None, -1), None, slice(None, None, -1),
+             slice(10, 0, -3), slice(12, 0, -2), None)
+    plan = t.plan(t.lazy(a[first]) + t.lazy(b))
+    for key in (first, other):
+        ref = data[key] + bias
+        np.testing.assert_array_equal(plan(a[key], b).numpy(), ref)
+        np.testing.assert_array_equal(t.plan(t.lazy(a[key]).sum(axis=(0, 3, 4)))().numpy(),
+                                      data[key].sum(axis=(0, 3, 4)))
+
+
+@on_device
 def test_compact_exceptional_replay(d):
     x = gpu.asarray(np.array([np.inf], "f4"), device=d)
     n = (1 << 21) + 1

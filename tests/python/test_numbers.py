@@ -24,6 +24,40 @@ def test_integer_add_sub_crossing_inline_limit():
             assert total - y == diff + y == x and x - diff == y
 
 
+def test_integer_shifts():
+    rng = random.Random(881706)
+    boundaries = [0, 1, 7, 31, 32, 33, 63, 64, 65, 127, 255, 256, 319, 320, 321, 511, 2048]
+    for size in boundaries:
+        for v in (0, 1 << size, (1 << size) - 1, rng.getrandbits(size)):
+            for a in (v, -v, -v-1):
+                x = BigInt(a)
+                for bits in boundaries:
+                    n = BigInt(bits)
+                    for lhs, rhs in ((x, bits), (x, n), (a, n)):
+                        left, right = lhs << rhs, lhs >> rhs
+                        assert isinstance(left, BigInt) and isinstance(right, BigInt)
+                        assert int(left) == a << bits and int(right) == a >> bits
+                        assert left >> bits == x
+                    assert int(x) == a
+
+
+def test_integer_shift_counts():
+    huge = 1 << 100
+    assert BigInt(0) << huge == 0
+    assert BigInt(1) >> huge == 0
+    assert -1 >> BigInt(huge) == -1
+    with pytest.raises(OverflowError):
+        BigInt(1) << huge
+    for op in (operator.lshift, operator.rshift):
+        for count in (-1, BigInt(-1), -huge):
+            with pytest.raises(ValueError, match="negative shift count"):
+                op(BigInt(0), count)
+        with pytest.raises(TypeError):
+            op(BigInt(3), .5)
+        with pytest.raises(TypeError):
+            op("3", BigInt(2))
+
+
 def test_integer_conversions():
     assert not BigInt() and str(BigInt("-000")) == "0"
     for v in (b"-00123456", bytearray(b"-00123456")):

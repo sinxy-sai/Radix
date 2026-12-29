@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 namespace radix::gpu::review {
 using source::Product;
@@ -80,7 +81,7 @@ class Reader {
                 Array buffer(src_.device(),dtype_of<T>,{size,channels_});
                 void* args[]{Access::get(src_.storage()),Access::get(buffer)};
                 auto kernel=source::window(d.api_kind,src_.dtype(),compact_,origin_,first_,size,component_,channels_);
-                submit(d,kernel,args,size);
+                submit(d, std::move(kernel), args, size);
                 buffer.download(std::as_writable_bytes(dst));
             });
     }

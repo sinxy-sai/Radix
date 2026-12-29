@@ -2,7 +2,7 @@
 
 #include <radix/elementary.hpp>
 #include "core/backend/operations.hpp"
-#include "elementary/tables/circular_table.hpp"
+#include "core/backend/tables/circular_table.hpp"
 #include "elementary/tables/inverse_table.hpp"
 #include "elementary/refinement/adaptive.hpp"
 #include "elementary/refinement/angle_window.hpp"
@@ -161,8 +161,7 @@ double large_angle(double x) noexcept {
 
 template<backend::Op Kernel, class Ops>
 RADIX_KERNEL_INLINE double short_origin(double x) noexcept {
-    constexpr bool cosine = Kernel == backend::Op::cos;
-    if (std::abs(x) < 0x1p-27) return cosine ? 1. : x;
+    if (std::abs(x) < origin::direct_limit<Kernel>) return origin::direct<Kernel>(x);
     double quick;
     if (small_angle<Kernel, Ops>(x, quick)) return quick;
     return circular_slow<Kernel, Ops>(x);
@@ -187,7 +186,7 @@ double circular(double x) noexcept {
 // The index is taken from the high word, even on a cell boundary.
 // In cell zero the center is zero to preserve relative accuracy.
 template<bool Asin, class Ops, bool Shift = false>
-RADIX_KERNEL_INLINE Pair inverse_cell(Pair x, std::uint64_t phase = 0) noexcept {
+RADIX_KERNEL_INLINE Pair raw_inverse_cell(Pair x, std::uint64_t phase = 0) noexcept {
     // Halve the cell width whenever the distance to 1 halves.
     const auto index = Asin
         ? (0x3ff0000000000000ULL - std::bit_cast<std::uint64_t>(1. - x.hi)) >> 46
@@ -206,7 +205,13 @@ RADIX_KERNEL_INLINE Pair inverse_cell(Pair x, std::uint64_t phase = 0) noexcept 
         const double ordered[]{c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7]};
         tail = math::polynomial<Ops>(ordered, y);
     }
-    return math::fast_sum(p.hi, Ops::madd(y * y, tail, low + p.lo));
+    return {p.hi, Ops::madd(y * y, tail, low + p.lo)};
+}
+
+template<bool Asin, class Ops, bool Shift = false>
+RADIX_KERNEL_INLINE Pair inverse_cell(Pair x, std::uint64_t phase = 0) noexcept {
+    const auto p = raw_inverse_cell<Asin, Ops, Shift>(x, phase);
+    return math::fast_sum(p.hi, p.lo);
 }
 
 inline constexpr double inverse_limit = 0x1.ffp-54;  // reserve 1/1024
@@ -248,7 +253,8 @@ double inverse(double x) noexcept {
         if (ax == 1) return Acos ? (x < 0 ? pi : 0) : copy_sign(half_pi, x);
         return nan_value;
     }
-    if (ax < (Acos ? 0x1p-55 : 0x1p-27)) return Acos ? half_pi : x;
+    constexpr auto kind = Acos ? backend::Op::acos : backend::Op::asin;
+    if (ax < origin::direct_limit<kind>) return origin::direct<kind>(x);
     const auto v = inverse_cell<true, Ops, Acos>({ax,0}, std::bit_cast<std::uint64_t>(x)>>63);
     if (!within_limit(v, inverse_limit)) return inverse_slow<Ops, Acos>(x);
     return Acos ? toggle_sign(v.hi, x, 1) : copy_sign(v.hi, x);
@@ -280,7 +286,7 @@ RADIX_COLD double angle_refined(double y, double x, double n, double d, bool swa
 template<class Ops>
 double arctangent(double x) noexcept {
     const double a = std::abs(x);
-    if (!(a >= 0x1p-27)) return x;
+    if (!(a >= origin::direct_limit<backend::Op::atan>)) return origin::direct<backend::Op::atan>(x);
     if (a > 0x1p55) return copy_sign(half_pi, x);
     double quick;
     if (a <= 0x1p-7 && small_angle<backend::Op::atan, Ops>(x, quick)) return quick;
@@ -328,6 +334,8 @@ double angle(double y, double x) noexcept {
     const Pair r{q, Ops::difference(n, q, d)*w};
     const bool negative = x < 0;
     const auto phase = 2*(std::bit_cast<std::uint64_t>(x) >> 63) + swap;
+    if (!phase && q < origin::direct_limit<backend::Op::atan> && r.lo == 0.)
+        return copy_sign(origin::direct<backend::Op::atan>(q), y);
     const auto v = inverse_cell<false, Ops>(r, phase);
     if (!within_limit(v, inverse_limit)) return angle_refined<Ops, true>(y, x, n, d, swap, negative);
     return copy_sign(v.hi, y);

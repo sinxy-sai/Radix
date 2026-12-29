@@ -1,73 +1,15 @@
 #include "exact.hpp"
+#include "integer_rounding.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <type_traits>
-#if defined(_MSC_VER) && defined(_M_X64)
-#include <intrin.h>
-#endif
 
 namespace radix::numeric {
 namespace {
 
-using Word = std::uint64_t;
-
-struct Product {
-    Word low, high;
-};
-
-// Each factor is at most 54 bits, including the extra bit used for
-// testing a square-root midpoint. The cross products fit in 55 bits.
-Product multiply(Word a, Word b) noexcept {
-#if defined(_MSC_VER) && defined(_M_X64)
-    Word high;
-    const Word low = _umul128(a, b, &high);
-    return {low, high};
-#elif defined(__SIZEOF_INT128__)
-    const auto value = static_cast<__uint128_t>(a) * b;
-    return {static_cast<Word>(value), static_cast<Word>(value >> 64)};
-#else
-    const Word a0 = static_cast<std::uint32_t>(a), a1 = a >> 32;
-    const Word b0 = static_cast<std::uint32_t>(b), b1 = b >> 32;
-    const Word cross = a0 * b1 + a1 * b0;
-    const Word base = a0 * b0, low = base + (cross << 32);
-    return {low, a1 * b1 + (cross >> 32) + (low < base)};
-#endif
-}
-
-template <Real T> using UInt = std::conditional_t<std::same_as<T, float>, std::uint32_t, std::uint64_t>;
-
-// Round a nonnegative fixed-point integer divided by 2^shift to nearest,
-// ties to even. The caller has left at most one significand of high bits.
-template <class Words> Word leading(const Words& value, unsigned shift) noexcept {
-    if (!shift) return value.front();
-    const auto index = shift / 64, r = shift % 64;
-    Word kept = value[index] >> r;
-    if (r && index + 1 < value.size()) kept |= value[index + 1] << (64 - r);
-    const auto guard_index = (shift - 1) / 64;
-    const Word guard = Word{1} << ((shift - 1) % 64);
-    if (value[guard_index] & guard) {
-        Word sticky = value[guard_index] & (guard - 1);
-        for (unsigned i = 0; i < guard_index; ++i) sticky |= value[i];
-        if (sticky || (kept & 1)) ++kept;
-    }
-    return kept;
-}
-
-template <Real T> struct Parts {
-    static constexpr unsigned fraction = std::numeric_limits<T>::digits - 1;
-    static constexpr UInt<T> hidden = UInt<T>{1} << fraction;
-    static constexpr UInt<T> sign = UInt<T>{1} << (sizeof(T) * 8 - 1);
-
-    UInt<T> raw;
-    unsigned exponent;
-    explicit Parts(T x) noexcept
-        : raw(std::bit_cast<UInt<T>>(x)), exponent(static_cast<unsigned>((raw & ~sign) >> fraction)) {}
-    Word significand() const noexcept { return (raw & (hidden - 1)) | (exponent ? hidden : 0); }
-    unsigned offset() const noexcept { return exponent ? exponent - 1 : 0; }
-    bool special() const noexcept { return exponent == (sign >> fraction) - 1; }
-};
+using namespace fixed;
 
 // Given floor(4*S) and a sticky bit for its discarded fraction,
 // round sqrt(S) to the nearest integer. The target fits in 108 bits.
@@ -151,16 +93,7 @@ template <Real T> T ExactSum<T>::rounded() const noexcept {
     bool negative{};
     Words magnitude{};
     const auto length = static_cast<unsigned>(this->magnitude(magnitude, negative));
-    if (!length) return T{};
-    if (length > 2 * scale + Limits::max_exponent) return negative ? -Limits::infinity() : Limits::infinity();
-
-    // Round once on the target lattice, including subnormals. The hidden
-    // leading bit supplies the first unit of exponent in the IEEE encoding.
-    const auto shift = std::max(length, scale + Limits::digits) - Limits::digits;
-    const auto kept = leading(magnitude, shift);
-    const auto exponent = static_cast<UInt<T>>(shift - scale) << Parts<T>::fraction;
-    const auto encoded = static_cast<UInt<T>>(kept) + exponent;
-    return std::bit_cast<T>(static_cast<UInt<T>>(encoded | (negative ? Parts<T>::sign : 0)));
+    return rounded_units<T>(magnitude, length, negative);
 }
 
 template <Real T> T ExactSum<T>::normalized(int& exponent, T* tail) const noexcept {
@@ -200,71 +133,7 @@ template <Real T> T ExactSum<T>::divided_by(const ExactSum& divisor) const noexc
     if (!nb || invalid || divisor.special_ != 0) return Limits::quiet_NaN();
     const int na = magnitude(a, negative);
     if (!na) return T{};
-    const auto signed_value = [negative](T v) { return negative ? -v : v; };
-    constexpr int least = Limits::min_exponent - Limits::digits;
-    int exponent = na - nb;
-    if (exponent > Limits::max_exponent) return signed_value(Limits::infinity());
-    if (exponent < least - 1) return signed_value(T{});
-
-    // Align the top bits, leaving room to double a remainder. Skip whole
-    // trailing zero limbs common to both operands throughout the division.
-    static_assert(Words{}.size() * 64 >= bits + 2);
-    const auto last = static_cast<unsigned>(std::max(na, nb) / 64);
-    const auto shift = [last](Words& v, unsigned count) {
-        const auto n = count / 64, r = count % 64;
-        for (unsigned i = last + 1; i-- > n;) {
-            Word w = v[i - n] << r;
-            if (r && i != n) w |= v[i - n - 1] >> (64 - r);
-            v[i] = w;
-        }
-        std::fill_n(v.begin(), n, Word{});
-    };
-    if (exponent < 0) shift(a, unsigned(-exponent));
-    if (exponent > 0) shift(b, unsigned(exponent));
-    unsigned first = 0;
-    while (!(a[first] | b[first])) ++first;
-    const auto compare = [&] {
-        for (unsigned i = last + 1; i-- > first;)
-            if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
-        return 0;
-    };
-    const auto twice = [&] {
-        Word carry = 0;
-        for (auto i = first; i <= last; ++i) {
-            const auto v = a[i];
-            a[i] = (v << 1) | carry;
-            carry = v >> 63;
-        }
-    };
-    if (compare() < 0) {
-        twice();
-        --exponent;
-    }
-    if (exponent >= Limits::max_exponent) return signed_value(Limits::infinity());
-    if (exponent < least - 1) return signed_value(T{});
-
-    // 1 <= a/b < 2. Generate only the bits representable at this scale.
-    // The final doubled remainder determines rounding, even at half the
-    // smallest subnormal, where no significand bits have been generated.
-    const int unit = std::max(least, exponent + 1 - Limits::digits);
-    Word q = 0;
-    for (int k = exponent; k >= unit; --k) {
-        q <<= 1;
-        if (compare() >= 0) {
-            ++q;
-            Word borrow = 0;
-            for (auto i = first; i <= last; ++i) {
-                const Word d = a[i] - b[i];
-                const Word next = (a[i] < b[i]) || (d < borrow);
-                a[i] = d - borrow;
-                borrow = next;
-            }
-        }
-        twice();
-    }
-    const int midpoint = compare();
-    if (midpoint > 0 || (midpoint == 0 && (q & 1))) ++q;
-    return signed_value(std::scalbn(static_cast<T>(q), unit));
+    return *fixed::quotient<T>(a, b, na, nb, negative);
 }
 
 template <Real T> T ExactSum<T>::root() const noexcept {

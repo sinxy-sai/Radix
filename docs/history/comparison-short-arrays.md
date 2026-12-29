@@ -102,7 +102,7 @@
 
 - [短数组路径](../../src/elementary/kernels/avx2/fma.cpp)在检测到 AVX2 和 FMA3 后，直接复用 `log`、`acos` 和 `atan` 各自的四路内核，省去通用操作分派。最后一组从长度减四的位置开始。与前一组重叠的元素由最后一组负责修正，避免越界及重复的高精度重算。临时存储最多 256 字节。
 - [acos 和 asin](../../src/elementary/kernels/avx2/angles.hpp) 在 |x| > 1/2 时直接用精确的 (1 − |x|)/2 求多项式。开方和修正可以同时进行。沿用原有多项式和舍入保护范围。
-- [atan](../../src/elementary/tables/atan_grid.hpp) 新增 1,025 对高低位常数，共 16,400 字节。按 1 + |x| 的指数和七位小数确定中心，余量限制在 ±1/128，使用 FMA 修正商，再求九次多项式。上下端点舍入不一致时仅重算对应位置。[`accuracy.bounds`](../../accuracy/bounds.py) 核对表值、区间和[误差预算](../fused-rounding.md)，估算上界占预留量的 75.08%。标量 `atan`、`atan2` 和无 FMA 版 `atan` 沿用原实现。
+- [atan](../../src/core/backend/tables/atan_grid.hpp) 新增 1,025 对高低位常数，共 16,400 字节。按 1 + |x| 的指数和七位小数确定中心，余量限制在 ±1/128，使用 FMA 修正商，再求九次多项式。上下端点舍入不一致时仅重算对应位置。[`accuracy.bounds`](../../accuracy/bounds.py) 核对表值、区间和[误差预算](../fused-rounding.md)，估算上界占预留量的 75.08%。标量 `atan`、`atan2` 和无 FMA 版 `atan` 沿用原实现。
 
 ## 精度核验
 

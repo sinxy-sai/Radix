@@ -59,6 +59,31 @@ template <radix::Real T> void run() {
             compare(sum, ref);
         }
     }
+    const auto pair = [](T a,T b,T c,T d) {
+        Sum reference;
+        reference.product(a,b);
+        reference.product(c,d);
+        const auto actual=radix::numeric::rounded_pair(a,b,c,d);
+        check(std::bit_cast<UInt>(actual) == std::bit_cast<UInt>(reference.rounded()),
+              "two-product window matches exact accumulation");
+    };
+    for (unsigned trial = 0; trial < 8192; ++trial) {
+        const auto a=random(), b=random(), c=random(), d=random();
+        if (!a || !b) continue;
+        pair(a,b,c,d);
+        pair(a,b,-b,a);
+        pair(a,b,-std::nextafter(a,T{}),b);
+        if (c && d) {
+            Sum denominator, numerator;
+            denominator.product(c,c);
+            denominator.product(d,d);
+            numerator.product(a,c);
+            numerator.product(b,d);
+            const auto quotient=radix::numeric::rounded_division(radix::Complex<T>(a,b),radix::Complex<T>(c,d));
+            check(std::bit_cast<UInt>(quotient.real()) == std::bit_cast<UInt>(numerator.divided_by(denominator)),
+                  "two-product quotient matches exact accumulation");
+        }
+    }
     for (unsigned trial = 0; trial < 1536; ++trial) {
         Sum sum;
         Reference<T> ref;
@@ -76,6 +101,9 @@ template <radix::Real T> void run() {
     }
     for (int exponent = Limits::min_exponent - 1; exponent < Limits::max_exponent; ++exponent) {
         const T start = std::ldexp(T{1}, exponent);
+        const T step = std::nextafter(start, largest);
+        pair(step,T{1.5},tiny,tiny);
+        pair(step,T{1.5},tiny,-tiny);
         for (auto sign : {T{-1}, T{0}, T{1}}) {
             Sum sum;
             Reference<T> ref;
@@ -186,10 +214,24 @@ template <radix::Real T> void run() {
             num.product(tiny, tiny);
             check(num.divided_by(den) == (std::fmod(a, 2 * gap) == T{} ? a : a + gap),
                   "ties to even at a division midpoint");
+            // A change far below the leading word of the divisor
+            // must still settle the direction at a numerator tie.
+            auto larger = den, smaller = den;
+            larger.product(tiny, tiny);
+            smaller.product(-tiny, tiny);
+            check(num.divided_by(larger) == a && num.divided_by(smaller) == a + gap,
+                  "trailing divisor bits settle a midpoint");
             num.product(tiny, tiny);
             check(num.divided_by(den) == a + gap, "above a division midpoint");
         }
     }
+    Sum upper, one;
+    upper.product(largest, T{1});
+    upper.product(std::ldexp(T{1}, Limits::max_exponent - Limits::digits), T{.5});
+    one.product(T{1}, T{1});
+    check(upper.divided_by(one) == Limits::infinity(), "quotient at the overflow midpoint");
+    one.product(tiny, tiny);
+    check(upper.divided_by(one) == largest, "quotient below the overflow midpoint");
     Sum small, two;
     small.product(-tiny, T{1});
     two.product(T{2}, T{1});

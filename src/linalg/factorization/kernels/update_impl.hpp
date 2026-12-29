@@ -1,6 +1,7 @@
 #pragma once
 
 #include "update.hpp"
+#include "paired.hpp"
 #include "core/backend/simd/fp64.hpp"
 #include "core/backend/simd/transpose4.hpp"
 
@@ -104,7 +105,77 @@ template <int Rows> RADIX_KERNEL_INLINE void block(const Update& u, std::size_t 
         }
     }
 }
+
+// Keep the right-hand sides in registers across the whole inner
+// product and the pivot division. Lower and upper panels use the same
+// increasing order for each row as the rectangular update.
+template <int Groups, bool Upper>
+RADIX_KERNEL_INLINE void triangular(const Diagonal& d, std::size_t j) noexcept {
+    for (std::size_t step = Upper ? 0 : 1; step < d.rows; ++step) {
+        const auto i = Upper ? d.rows - 1 - step : step;
+        const auto* a = d.lu + i * d.n;
+        auto* row = d.x + i * d.stride + j;
+        V v[Groups];
+        for (int group = 0; group < Groups; ++group) v[group] = unaligned(row + group * lanes);
+        const auto end = Upper ? d.rows : i;
+        for (std::size_t k = Upper ? i + 1 : 0; k < end; ++k) {
+            const auto scale = splat(a[k]);
+            const auto* b = d.x + k * d.stride + j;
+            for (int group = 0; group < Groups; ++group)
+                v[group] = minus_product(scale, unaligned(b + group * lanes), v[group]);
+        }
+        if constexpr (Upper) {
+            const auto pivot = splat(a[i]);
+            for (int group = 0; group < Groups; ++group) {
+#ifdef RADIX_SIMD_512
+                v[group] = _mm512_div_pd(v[group], pivot);
+#else
+                v[group] = _mm256_div_pd(v[group], pivot);
+#endif
+            }
+        }
+        for (int group = 0; group < Groups; ++group) write_unaligned(row + group * lanes, v[group]);
+    }
+}
+
+template <bool Upper> void triangular(const Diagonal& d) noexcept {
+    std::size_t j = 0;
+    for (; j + 4 * lanes <= d.cols; j += 4 * lanes) triangular<4, Upper>(d, j);
+    for (; j < d.cols; j += lanes) triangular<1, Upper>(d, j);
+}
+
 } // namespace
+#ifdef RADIX_SIMD_512
+void paired512(PairedBlock b) noexcept {
+#else
+void paired256(PairedBlock b) noexcept {
+#endif
+    paired_update(b, [](double* hi, double* lo, const double* u, const double* tail, numeric::Split<double> q,
+                        std::size_t count) {
+        const auto a = splat(q.hi), error = splat(q.lo);
+        for (std::size_t j = 0; j < count; j += lanes) {
+            const auto h = unaligned(hi + j), v = unaligned(u + j);
+            const auto p = times(a, v);
+            const auto cross = plus(times(a, unaligned(tail + j)), times(error, v));
+            const auto e = minus(cross, minus_product(a, v, p));
+            const auto d = minus(h, p);
+            const auto z = minus(h, d);
+            const auto t = plus(minus(h, plus(d, z)), minus(z, p));
+            write_unaligned(hi + j, d);
+            write_unaligned(lo + j, plus(unaligned(lo + j), minus(t, e)));
+        }
+    });
+}
+#ifdef RADIX_SIMD_512
+void diagonal512(Diagonal d) noexcept {
+#else
+void diagonal256(Diagonal d) noexcept {
+#endif
+    if (d.upper)
+        triangular<true>(d);
+    else
+        triangular<false>(d);
+}
 
 #ifdef RADIX_SIMD_512
 void update512(Update u) noexcept {

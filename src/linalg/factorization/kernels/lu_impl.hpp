@@ -33,22 +33,20 @@ double pivot_size(const double* col, std::size_t rows) noexcept {
         a = greater(a, absolute(unaligned(col + i)));
         b = greater(b, absolute(unaligned(col + i + lanes)));
     }
-    double peak = peak_lane(greater(a, b));
-    for (; i < rows; ++i) peak = std::max(peak, std::abs(col[i]));
-    return peak;
+    if (i < rows) a = greater(a, absolute(unaligned(col + i)));
+    if (i + lanes < rows) b = greater(b, absolute(unaligned(col + i + lanes)));
+    return peak_lane(greater(a, b));
 }
 
 void multipliers(double* col, std::size_t rows, double diag) noexcept {
     const V divisor = splat(diag);
-    std::size_t i = 0;
-    for (; i + lanes <= rows; i += lanes) {
+    for (std::size_t i = 0; i < rows; i += lanes) {
 #ifdef RADIX_SIMD_512
         write_unaligned(col + i, _mm512_div_pd(unaligned(col + i), divisor));
 #else
         write_unaligned(col + i, _mm256_div_pd(unaligned(col + i), divisor));
 #endif
     }
-    for (; i < rows; ++i) col[i] /= diag;
 }
 
 } // namespace
@@ -61,6 +59,10 @@ int panel256(const LUPanel& p) {
     const auto n = p.n, ld = p.pitch, h = n - p.first, w = p.end - p.first;
     auto* const data = p.matrix + p.first * n + p.first;
     transpose_panel(data, h, w, n, p.panel, ld);
+    // The active columns all end at row h. Leave a vector of
+    // zeroes there so a shrinking panel needs no scalar remainder.
+    // The pitch reserves at least eight extra rows for this purpose.
+    for (std::size_t j = 0; j < w; ++j) write_unaligned(p.panel + j * ld + h, splat(0.));
     int parity = 1;
     for (std::size_t j = 0; j < w; ++j) {
         auto* col = p.panel + j * ld;
@@ -86,8 +88,12 @@ int panel256(const LUPanel& p) {
             parity = -parity;
         }
         multipliers(col + j + 1, h - j - 1, col[j]);
-        if (j + 1 < w)
-            p.update({w - j - 1, h - j - 1, 1, col + ld + j + 1, col + ld + j, col + j + 1, ld, ld, ld});
+        for (auto k = j + 1; k < w; ++k) {
+            double* other = p.panel + k * ld;
+            const V value = splat(other[j]);
+            for (auto i = j + 1; i < h; i += lanes)
+                write_unaligned(other + i, minus_product(value, unaligned(col + i), unaligned(other + i)));
+        }
     }
     transpose_panel(p.panel, w, h, ld, data, n);
     return parity;

@@ -1,5 +1,6 @@
 #include "division.hpp"
 #include "words.hpp"
+#include "core/numeric/wide.hpp"
 #include <radix/core/error.hpp>
 #include <bit>
 
@@ -37,7 +38,9 @@ void divide_pairs(Digit* u, std::size_t m, const Digit* v, std::size_t n, Digit*
             r = lo + top;
             overflow = r < lo;
         } else {
-            q = divide_high(hi, lo, top, r);
+            const auto qr = numeric::wide::divide(hi, lo, top);
+            q = qr.first;
+            r = qr.second;
         }
         const auto next = read_pair(u + j + n - 4);
         while (!overflow) {

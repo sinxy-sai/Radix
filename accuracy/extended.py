@@ -35,7 +35,19 @@ def rounded(fn, args, bits):
         return [float(+v) for v in reference]
 
 
-def complex_cases(dtype, count=0):
+def rounded_complex(values, dtype):
+    # Extract both components in the original MPC context. Accessing
+    # .real or .imag under a narrower exponent range can round early.
+    pairs = [(z.real, z.imag) for z in values]
+    return rounded_components(pairs, dtype)
+
+
+def rounded_components(pairs, dtype):
+    with g.ieee(np.finfo(dtype).bits):
+        return np.array([complex(+x, +y) for x, y in pairs], dtype)
+
+
+def complex_cases(dtype, count=0, *, components=False):
     rng = np.random.default_rng(1919)
     fixed = [.125+.25j, -.3-.75j, .875-.25j, -2.+1.25j, 1.125+.25j]
     random = rng.uniform(-2, 2, count) + 1j*rng.uniform(-2, 2, count)
@@ -59,7 +71,8 @@ def complex_cases(dtype, count=0):
             return getattr(g, name)(z)
 
         with g.context(precision=256):
-            expected = [complex(reference(g.mpc(complex(z)))) for z in x]
+            values = (reference(g.mpc(complex(z))) for z in x)
+            expected = rounded_complex(values, dtype) if components else list(map(complex, values))
         yield name, getattr(cx, name), (x, x) if name == "pow" else (x,), expected
 
 

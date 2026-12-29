@@ -22,7 +22,6 @@ struct Dialect {
     const char* group = "";
     const char* index_type = "unsigned long long";
     const char* counter = "unsigned";
-    const char* math = "";
     const char* arithmetic = "";
     const char* product_guard = nullptr;
     bool buffer_attributes = false;

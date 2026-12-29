@@ -24,6 +24,8 @@ using CorrectionFn = void (*)(const Correction&, std::size_t);
 void correct256(const Correction&, std::size_t);
 #endif
 #ifdef RADIX_HAS_AVX512
+inline constexpr std::size_t wide_residual = 32;
+void correct_wide512(const Correction&, std::size_t);
 void correct512(const Correction&, std::size_t);
 #endif
 

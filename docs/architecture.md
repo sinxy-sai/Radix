@@ -43,11 +43,11 @@ Core 提供[表达式模板](../include/radix/core/expression.hpp)、[指令与�
 
 [设备层](../src/gpu/device.cpp)负责设备发现、存储和参数提交。[设备能力](../src/gpu/capability.cpp)根据设备、类型和运算选择可用路径。[视图](../src/gpu/view.cpp)校验布局、重叠与复制，[计划绑定](../src/gpu/binding.cpp)安排临时缓冲和主机输出。[执行器](../src/gpu/execute.cpp)借用输入与输出视图，执行预编译或动态生成的内核。[归约和矩阵乘积](../src/gpu/collectives.cpp)将带误差界的部分和或存疑的输出交给[主机复核](../src/gpu/review.cpp)。[驱动接口](../src/gpu/driver.hpp)隔离 OpenCL、CUDA、HIP、Metal 的上下文、缓冲区和命令提交。
 
-[运算表](../include/radix/core/program.hpp)统一指令标识、输入数量、数域、存储规则、CPU 分派组、公开模块和设备函数符号。C++ 的 [`tensor::apply`](../include/radix/tensor/apply.hpp) 和 [Python 表达式](../python/radix/_expression.py)共用 `resolve`。`TypedProgram` 给每个寄存器记录存储类型，指令保留计算精度，多个结果可以引用同一子图。[计划器](../src/core/array/plan.cpp)计算寄存器的最后使用位置并生成执行块。[CPU 执行器](../src/tensor/typed.cpp)依据[寄存器生存期](../src/tensor/host/registers.hpp)复用同类型的临时空间。[逐元素块](../src/tensor/host/elementwise.cpp)借用连续实数与复数输入，直接写入块的结果数组，只对带步长或需要规范化的输入分片收集。GPU 根据精度转换、参数和指令预算切分程序，跨块保留必要的中间结果。[可复用的原生计划](dev22.md)为每个寄存器保留逻辑形状，为逐元素输入记录广播映射。归约和乘积各自形成执行块，允许共享输入和不同形状的输出。GPU 在绑定时确定物理步长、输出暂存和复核工作区，运行时把动态视图参数单独传给内核。
+[运算表](../include/radix/core/program.hpp)统一指令标识、输入数量、数域、存储规则、CPU 分派组和公开模块。[设备函数名](../src/gpu/codegen/symbols.hpp)由 GPU 模块内部维护，[能力查询](../src/gpu/capability.cpp)与[程序生成](../src/gpu/codegen/program.cpp)共用这份映射。C++ 的 [`tensor::apply`](../include/radix/tensor/apply.hpp) 和 [Python 表达式](../python/radix/_expression.py)共用 `resolve`。`TypedProgram` 给每个寄存器记录存储类型，指令保留计算精度，多个结果可以引用同一子图。[计划器](../src/core/array/plan.cpp)计算寄存器的最后使用位置并生成执行块。[CPU 执行器](../src/tensor/typed.cpp)依据[寄存器生存期](../src/tensor/host/registers.hpp)复用同类型的临时空间。[逐元素块](../src/tensor/host/elementwise.cpp)借用连续实数与复数输入，直接写入块的结果数组，只对带步长或需要规范化的输入分片收集。GPU 根据精度转换、参数和指令预算切分程序，跨块保留必要的中间结果。[可复用的原生计划](dev22.md)为每个寄存器保留逻辑形状，为逐元素输入记录广播映射。归约和乘积各自形成执行块，允许共享输入和不同形状的输出。GPU 在绑定时确定物理步长、输出暂存和复核工作区，运行时把动态视图参数单独传给内核。
 
 [线性代数](linalg.md)、Tensor 与设备层共用[补偿累加器](../src/core/numeric/accumulator.hpp)、[移位乘加误差界](../src/core/numeric/shift_bound.hpp)及[误差自由变换](../src/core/numeric/compensated.hpp)。当误差区间触及舍入中点，[精确累加器](../src/core/numeric/exact.cpp)用正负两组固定长度的整数保留全部有效位。相同项可以按次数合并。均值直接舍入精确和与计数的商，二范数将平方和与候选舍入中点的平方比较。接口与存储都在 Core 内部，设备复核无需链接任意精度整数库。
 
-线性代数将 CPU 矩阵乘法的容量、分块与并行预算集中在[打包和调度计划](../src/linalg/gemm/plan.hpp)。[复数矩阵乘积](../src/linalg/complex.cpp)把一列展开为两列实数复用乘积内核。[LU 分解](../src/linalg/factorization/lu.cpp)和 [Cholesky](../src/linalg/factorization/cholesky.cpp)在主元过小时可使用[精确分解](../src/linalg/factorization/exact_factor.cpp)。[三角求解](../src/linalg/factorization/substitution.cpp)按列重算缩放丢失精度或中间值溢出的右端项。[迭代改进](../src/linalg/factorization/refinement.cpp)记录每列残差的计算误差，逐分量检查舍入余量。[求逆](../src/linalg/factorization/inverse.cpp)根据矩阵尺度和结构选择带偏移残差或逐分量误差界。[正交变换](../src/linalg/orthogonal)集中实现 QR、对称特征分解、SVD 和最小二乘，复用分块的 Householder 反射及 Givens 旋转。
+线性代数将 CPU 矩阵乘法的容量、分块与并行预算集中在[打包和调度计划](../src/linalg/gemm/plan.hpp)。[复数矩阵乘积](../src/linalg/complex.cpp)把一列展开为两列实数复用乘积内核。[矩阵输入检查](../src/linalg/matrix_ops.hpp)集中处理有限值、行步长和对称性，Cholesky 与对称特征值分解复用同一套检查。[LU 分解](../src/linalg/factorization/lu.cpp)和 [Cholesky](../src/linalg/factorization/cholesky.cpp)在主元过小时可使用[精确分解](../src/linalg/factorization/exact_factor.cpp)。[三角求解](../src/linalg/factorization/substitution.cpp)按列重算缩放丢失精度或中间值溢出的右端项。[迭代改进](../src/linalg/factorization/refinement.cpp)记录每列残差的计算误差，逐分量检查舍入余量。[求逆](../src/linalg/factorization/inverse.cpp)根据矩阵尺度和结构选择带偏移残差或逐分量误差界。[正交变换](../src/linalg/orthogonal)集中实现 QR、对称特征分解、SVD 和最小二乘，复用分块的 Householder 反射及 Givens 旋转。
 
 [向量归约](../src/linalg/kernels/reduce256.cpp)与[流式矩阵乘法](../src/linalg/gemm/stream256.cpp)共用[AVX2 累加器](../src/linalg/kernels/lanes256.hpp)。[AVX-512 归约](../src/linalg/kernels/reduce512.cpp)在恢复低位的同时验证每次更新后的主和。[矩阵乘法](../src/linalg/gemm/gemm.cpp)按临时空间预算划分输出区域。[打包](../src/linalg/gemm/packing.hpp)从[逻辑矩阵视图](../src/linalg/gemm/operand.hpp)装载数据，按步长选择[连续读取、寄存器转置或逐项读取](../src/linalg/gemm/pack_copy.hpp)，收集各块的范围和有效位数，全部就绪后统一选择[计算方式](../src/linalg/gemm/policy.hpp)。[输出块](../src/linalg/gemm/tile.hpp)负责分段累加、舍入判断及按元素重算。[面板检查](../src/linalg/gemm/panel.hpp)确定能否直接读取左矩阵，是否需要[行列修正](../src/linalg/gemm/pairs.hpp)。[误差界](../src/linalg/gemm/guard.hpp)根据内维和有效位数决定分块方式。[寄存器微内核](../src/linalg/gemm/registers.hpp)在段内或合并时恢复舍入残差。若整个内积可精确累加且整数系数足够小，可将已打包的面板[原地转换](../src/linalg/gemm/fixed.hpp)，用独立编译的[整数点积内核](../src/linalg/gemm/fixed512.cpp)分别累加高、低位。
 
@@ -67,13 +67,25 @@ Core 提供[表达式模板](../include/radix/core/expression.hpp)、[指令与�
 
 ### 复数运算的边界处理
 
-[复数二元内核](../src/arithmetic/kernels/complex_binary.hpp)把标量广播到一组交错的实部和虚部。两个乘积各自舍入，结果出现非有限分量时，AVX2 与 AVX‑512 都先回到标量路径重算当前组，再继续向量化。对有限输入，标量路径用[精确累加器](../src/arithmetic/complex.cpp)复核溢出相消。设备上的[复数运算](../src/gpu/codegen/complex_math.hpp)将两个乘积缩放到共同指数，用 FMA 恢复低位。
+复数加减在等长输入上复用实数内核，广播时由[交错向量内核](../src/arithmetic/kernels/complex_binary.hpp)复制标量。CPU 乘除使用[同一组误差界](../src/core/numeric/complex.hpp)。两个 `float` 的乘积可以用 `double` 精确表示。对 `double` 输入，FMA 恢复乘积的低位，TwoSum 保留加减的余量。AVX2 和 AVX‑512 的[批量运算](../src/arithmetic/kernels/complex_precision.hpp)先检查各分量能否确定舍入方向。当多个分量抵消时，在向量内重新归一化余量，对仍有疑问的元素再做整数复核。纯实或纯虚的右操作数可分别计算两个分量，同时保留零乘积的符号。写回前完成复核，允许任一输入与输出完全重叠。
 
-CPU 上的 `complex128` 指数、正余弦、双曲正余弦共享[分量计算](../src/elementary/kernels/complex_rotation.hpp)。先把相位和尺度各自保留为高低两项，在乘积算完后再舍入。[AVX2 与 FMA 内核](../src/elementary/kernels/complex_rotation256.cpp)按分量检查舍入边界。区间两端结果不一致、相位过大或尺度接近溢出时，由[标量路径](../src/elementary/complex/rotation.cpp)重新计算该元素。原地执行 `sincos` 时，先保存仍要复核的输入，允许任意一份输出覆盖输入。
+复数乘法的每个分量只有两个带符号乘积。单精度输入的乘积能用双精度精确表示。和落在单精度舍入中点时，用和分别减去两项，检查能否还原另一项。两次都成功时，其中一次一定满足 FastTwoSum 的大小顺序，因而可以确认加法没有丢位。
+
+双精度向量的误差区间跨过舍入边界时，若两个乘积的绝对值都不小于 `2⁻⁹⁰⁰`，FMA 可精确给出乘积余量。再用两次 TwoSum 合并两个乘积余量和加法余量。最后两个低位恰好互相抵消时，只需把合并后的高位加回原和并舍入一次。其余仍无法确定的分量交给整数运算。
+
+[整数复核](../src/core/numeric/products.cpp)将它们对齐到 126 位。每个双精度乘积最多占 106 位，发生严重抵消时两个乘积都能完整保留。两项量级相差太大时，将窗口下方仍有非零位的较小项舍入到奇数，保留它落在中点哪一侧的信息。[除法](../src/core/numeric/integer_rounding.hpp)从未舍入的分子和分母取最高 64 位估商，余数接近中点时再比较完整整数。精确抵消得到正零，非零分子发生下溢时保留它的符号。设备使用独立的[代码生成器](../src/gpu/codegen/complex/arithmetic.hpp)。
+
+[平方根](../src/elementary/complex/root.cpp)、[对数](../src/elementary/complex/log.cpp)、[反函数](../src/elementary/complex/inverse.cpp)和[幂](../src/elementary/complex/power.cpp)分别处理各自的分支切线。对复数幂，实轴、虚轴和对角线上的整圈相位可以先约去。一般输入的指数很大或相位出现严重抵消时，[定点区间](../src/elementary/refinement/complex_power.hpp)按指数大小加精，先确定象限，再分别判断两个分量的上溢或下溢。
+
+复数对数和反函数共用[角度与对数内核](../src/elementary/kernels/complex_polar.hpp)。单精度标量先用双精度按象限查反正切表，向量保留八分圆归约。正增量小于 `1/256` 时，直接计算 `log1p(t)` 的六次展开，截断误差至多为 `t⁷/7`，避免 `1+t` 舍掉小量。双精度 FMA 路径把角度多项式的低位保留到换底之后。对平方模和 `1+t`，先把输入低位除以高位作为对数修正，再检查区间两端的舍入结果。
+
+计算 `atan(x+iy)` 时可先取 `x,y` 的绝对值。设 `d = x² + (y−1)²`，虚部用 `log1p(4y/d)/4`，实部用 `atan2(2x, −d−2(y−1))/2`，最后恢复符号。[参数归约](../src/elementary/kernels/complex_inverse.hpp)复用高低位表示的 `d`。即使 `d+2(y−1)` 接近零，`d` 和 `|y−1|` 都不超过角度向量的长度 `√d · hypot(x,y+1)`。这样可以按向量长度控制绝对误差。查表切换点与单位圆附近的输入用 [MPC 复核](../accuracy/test_extended.py)。
+
+CPU 上的单、双精度复数指数、正余弦、双曲正余弦共享[分量计算](../src/elementary/kernels/complex_rotation.hpp)。先把相位和尺度各自保留为高低两项，在乘积算完后再舍入。[AVX2 与 FMA 内核](../src/elementary/kernels/complex_rotation256.cpp)按分量检查舍入边界。区间两端结果不一致、相位过大或尺度接近溢出时，由[标量路径](../src/elementary/complex/rotation.cpp)重新计算该元素。原地执行 `sincos` 时，先保存仍要复核的输入，允许任意一份输出覆盖输入。
 
 对 `expm1(x + iy)`，当 `x` 接近 `-log(cos(y))` 时，实部可能比两个相减的数小很多。小参数用 `expm1(x) + (cos(y) - 1) * exp(x)` 计算，复核时使用 `-sin(y)² / (1 + cos(y))` 表示余弦差。严重相消时先用[多字浮点区间](../src/elementary/refinement/wide.cpp)，仍无法决定舍入则[增加定点位数](../src/elementary/refinement/adaptive.cpp)。`complex64` 的双精度中间结果也会遇到这种相消，因此共用同一条复核路径。
 
-对 `exp2(x + iy)`，先把 `y ln(2)` 舍入到一个浮点数可能改变象限。[CPU 缩放与旋转](../src/elementary/complex/scaling.cpp)和[设备代码生成器](../src/gpu/codegen/complex_exp2.hpp)用同一份 1,280 位的 [2 ln(2) / π 表](../src/core/numeric/ln2_quadrants.hpp)求大相位的象限和余角。常规范围用乘积余量修正正余弦。指数接近上溢时，先计算两个分量的有效数字，再分别恢复指数，以保留仍然有限的分量。
+对 `exp2(x + iy)`，先把 `y ln(2)` 舍入到一个浮点数可能改变象限。[CPU 缩放与旋转](../src/elementary/complex/scaling.cpp)和[设备代码生成器](../src/gpu/codegen/numeric/phase.hpp)用同一份 1,280 位的 [2 ln(2) / π 表](../src/core/numeric/quadrants.hpp)求大相位的象限和余角。常规范围用乘积余量修正正余弦。指数接近上溢时，先计算两个分量的有效数字，再分别恢复指数，以保留仍然有限的分量。
 
 ### CUDA 内核如何编译
 
@@ -81,7 +93,9 @@ CPU 上的 `complex128` 指数、正余弦、双曲正余弦共享[分量计算]
 
 1. 构建时可由 `nvcc --ptx` 编译 [static.cu](../src/gpu/cuda/static.cu)。[嵌入脚本](../cmake/CudaPTX.cmake)将结果写入构建目录下的头文件。连续实数四则、乘后加、显式 FMA 和实数点积可以使用该模块，长度通过内核实参传入。
 2. [通用算法](../src/gpu/codegen/)配合 [CUDA](../src/gpu/cuda/codegen.cpp)、[HIP](../src/gpu/hip/codegen.cpp)、[OpenCL](../src/gpu/opencl/codegen.cpp) 和 [Metal](../src/gpu/metal/codegen.cpp) 的语言适配器生成动态内核。融合图、任意布局、复数和分块乘法等使用此路径。[CUDA 驱动](../src/gpu/cuda/driver.cpp)选择 NVRTC 和设备共同支持的计算能力，使用虚拟文件名 `radix.cu` 编译为 PTX。
-3. CUDA 驱动加载 PTX 后查找内核并提交。静态模块按设备单独持有。[动态启动层](../src/gpu/native.hpp)每个设备按源码缓存至多 64 个模块。已经提交的内核出错会报告失败，避免重复写回。
+3. CUDA 驱动加载 PTX 后查找内核并提交。静态模块按设备单独持有，每个入口只在首次调用时查找一次。[动态启动层](../src/gpu/native.hpp)在栈上准备驱动参数。已经提交的内核出错会报告失败，避免重复写回。
+
+四个驱动共用[内核缓存](../src/gpu/kernel_cache.hpp)。设备队列的互斥锁保护查找、编译和提交。每台设备按最近访问时间保留至多 64 份运行时编译结果。执行计划保存不可变源码的共享引用和上次命中的位置，每次提交都核对该位置是否仍然对应同一份源码。若位置失效或换了计划，就按源码全文查找，命中后共享字符串。编译失败时保留原缓存。CUDA 和 HIP 在卸载被替换的模块前先同步设备，计划从不保存已经卸载的函数地址。见[替换与失效测试](../tests/cpp/test_kernel_cache.cpp)。
 
 运行 CUDA 后端需要 NVIDIA 驱动和 NVRTC。无 `nvcc` 时默认只构建动态路径。Metal 运行时还会编译着色器，因此 Apple CI 要求发现设备、实际执行内核并运行独立精度检查。
 
@@ -154,6 +168,8 @@ FMA 标量和四路 AVX2 的 `exp` 共享 [1,024 格表与还原公式](../src/e
 ### 大整数与定点数
 
 [BigInt](../include/radix/arithmetic/big_int.hpp) 用独立符号位和低位在前的 32 位字数组表示整数。零没有有效字。[十进制转换](../src/arithmetic/integer/conversion.cpp)在支持宽乘法的 x86‑64 构建中按 19 位一组读入，其他构建按 9 位一组。输出按 32 位字从高到低转换到 10⁹ 进制，每个分组只写一次字符串。通用加减和乘法按 32 位字运算，乘加使用 64 位中间值。除数只有一个字时直接长除，多字除数先移位归一化，每步用最高两字估计一个 32 位商字，再校正试商、乘减，必要时加回除数。大规模输入的乘除开销可达二次量级。C++ 的 `to_integer<I>()` 在目标整数类型可表示时返回该值，否则返回 `std::nullopt`。Python 优先直接转换 64 位整数，较大整数通过二进制字节转换，避免浮点精度和十进制转换长度限制。
+
+[左移和右移](../src/arithmetic/integer/shift.cpp)按整字偏移和字内偏移分两步完成。对负数右移时，只要被丢弃的位中有一个非零位，就把剩余的绝对值加一。例如 `-9 >> 2` 得到 `-3`。右移位数超过有效位数时直接返回零或负一。区间运算利用这一取整方向计算下界，对上界先取负、右移再取负。
 
 从 dev12 起，[整数存储](../include/radix/arithmetic/detail/magnitude.hpp)在对象内直接保留 10 个字，其中 8 个字容纳 256 位，另有空间保存进位，高于当前位数的部分始终填零。超过 320 位后扩展到堆，规范化时缩回 10 字以内就回到对象内。复制保留独立所有权，移动后源对象恢复为零。
 
@@ -265,13 +281,13 @@ C++ [标量入口](../include/radix/elementary.hpp)与数组入口共享后端�
 - 对数表把 j 和 −ln(j/256) 的高位放在同一个浮点数里。通过按位掩码取出 j，再相减取出高位。AVX2 每组只需两次 gather，第二次读取对数低位。对数高位是 2⁻³⁶ 的整数倍，和 k·ln 2 的高位能精确相加。标量在 |x−1| < 2⁻⁸ 时直接使用 x−1。`log2` 和 `log10` 用拆分常数换底，保留乘积低位参与中点判定。
 - `log1p` 在 |x| ≤ 2⁻⁸ 时直接计算多项式，其余输入保留 1+x 的加法残差。混合两类输入的向量通过掩码选用结果，直接计算时将其余元素清零，避免把极大数送入多项式。
 - [幂函数](../src/elementary/scalar/log.hpp) 对正底数计算 exp(y·log(x))。乘积保留高低位，按 ln 2/32 归约后复用补偿指数内核。乘积绝对值不超过 2⁻⁷ 时，标量可跳过指数表。标量和 AVX2 对一般幂都补偿对数三次项，减少 y 放大低位误差的风险。接近最小次正规数的一半时，舍入前的乘积决定是否返回零。有限负底数需要整数指数，用奇偶性确定符号。
-- [查找表](../src/elementary/tables/log_tables.hpp) 在构建前已经生成。修改分段时可用 `python accuracy/generate_tables.py` 重新生成，采用 256 位 MPFR。C++ 内核运行时无需 MPFR。
+- [查找表](../src/core/backend/tables/log_tables.hpp) 在构建前已经生成。修改分段时可用 `python accuracy/generate_tables.py` 重新生成，采用 256 位 MPFR。C++ 内核运行时无需 MPFR。
 
 ### 三角和反三角
 
-[标量内核](../src/elementary/scalar/trig.hpp)对极小参数直接返回已知舍入值或使用短级数。启用 FMA 时，[双精度入口](../src/elementary/scalar/native.cpp)在 `2⁻⁷ ≤ |x| < 16` 时优先以 `i/64` 为中心展开正余弦。`tan` 从 `|x| ≥ 2⁻⁷` 开始把 π/1024 网格映射到第一象限，使用 483 格九次多项式和逐格误差界。极点附近、格外或舍入不确定的输入再走 π/512 旋转、补偿除法和加精路径。[半周表](../src/elementary/tables/circular_table.hpp)保存 512 对正余弦的高低位，共 16 KiB。
+[标量内核](../src/elementary/scalar/trig.hpp)对极小参数直接返回已知舍入值或使用短级数。启用 FMA 时，[双精度入口](../src/elementary/scalar/native.cpp)在 `2⁻⁷ ≤ |x| < 16` 时优先以 `i/64` 为中心展开正余弦。`tan` 从 `|x| ≥ 2⁻⁷` 开始把 π/1024 网格映射到第一象限，使用 483 格九次多项式和逐格误差界。极点附近、格外或舍入不确定的输入再走 π/512 旋转、补偿除法和加精路径。[半周表](../src/core/backend/tables/circular_table.hpp)保存 512 对正余弦的高低位，共 16 KiB。
 
-FMA 路径在 `|x| < 2²⁰` 时直接消减表格步长的整数倍。普通路径在 `4096 ≤ |x| < 2²⁰` 时先按 π/2 [确定象限](../src/elementary/refinement/reduction.hpp)。达到 2²⁰ 时，[定点归约](../src/elementary/refinement/angle_window.hpp)按每 8 个指数一组，从 [1280 位 2/π 常量](../src/elementary/refinement/reduction.cpp)中预先截取三个 64 位字。一个乘积同时给出网格索引和余量，π/512 网格保留 104 位小数，正切的半步网格保留 103 位。无法确定舍入时，仍用 12 个 32 位积字重算象限和余量。
+FMA 路径在 `|x| < 2²⁰` 时直接消减表格步长的整数倍。普通路径在 `4096 ≤ |x| < 2²⁰` 时先按 π/2 [确定象限](../src/elementary/refinement/reduction.hpp)。达到 2²⁰ 时，[定点归约](../src/elementary/refinement/angle_window.hpp)按每 8 个指数一组，从 [1280 位 2/π 常量](../src/core/numeric/quadrants.hpp)中预先截取三个 64 位字。一个乘积同时给出网格索引和余量，π/512 网格保留 104 位小数，正切的半步网格保留 103 位。无法确定舍入时，仍用 12 个 32 位积字重算象限和余量。
 
 启用 FMA 时，`origin_interval` 计算 `sin`、`cos`、`tan` 的小角度结果和 `atan` 的第一个表格区间。它同时计算两个向外偏移的多项式，利用最后一次 FMA 判断端点能否舍入到同一个值。具体范围和余项见[标量端点误差界](rounding-bounds.md#fma-标量端点)。
 

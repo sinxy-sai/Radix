@@ -1,6 +1,6 @@
 #include "small.hpp"
 #include "elementary/tables/scalar_tables.hpp"
-#include "elementary/tables/fused_tables.hpp"
+#include "core/backend/tables/fused_tables.hpp"
 
 #include <array>
 

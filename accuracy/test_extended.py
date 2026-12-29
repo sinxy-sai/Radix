@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 
 from accuracy.check import REFERENCES, ulps
-from accuracy.extended import complex_cases, real_cases
+from accuracy.complex_inputs import (
+    ROTATIONS, arithmetic_cases, increment_cases, inverse_cases, log_cases, polar_cases, power_cases,
+    root_cases, rotation_cases, tangent_cases, wide_power_cases,
+)
+from accuracy.extended import complex_cases, real_cases, rounded_complex
+from accuracy.real_inputs import reference as real_reference
 from radix import arithmetic as ar, complex as cx, core, elementary as el, gpu, tensor
 
 
@@ -41,13 +46,80 @@ def test_extended_mpfr(dtype, device):
     failures = []
     for name, op, inputs, expected in real_cases(dtype, 1024):
         got = op(*inputs, device=device)
-        # Device math libraries have a separate error budget.
         worst = max(ulps(float(a), b, bits) for a, b in zip(got, expected))
-        print(bits, name, worst)
-        limit = 0 if device == "cpu" or name == "fma" else (2 if name == "hypot" else 3)
-        if worst > limit:
-            failures.append((name, worst, limit))
+        if worst:
+            failures.append((name, worst))
     assert not failures, failures
+
+
+@pytest.mark.parametrize("dtype,device", REAL_CASES)
+def test_real_midpoint_plans(dtype, device):
+    # Binary32 arguments whose results are close enough to halfway
+    # to exercise a second evaluation. Keep both neighbors as well.
+    words = np.array([
+        0x364d79e0, 0x390d23e4, 0x33b8aa3b, 0x3dc252dd, 0x03b0ffa6, 0x3d8d6b23,
+        0x3a1285ff, 0x3a0f1bbd, 0x3a71e7a2, 0x39e89768, 0x328885a3, 0x3c09d03d,
+        0x41b5b653, 0x39b89ba2, 0x3d609528, 0x3ac37de2, 0x383a3ef1, 0x02974467,
+        0x0197b60d, 0x3710001b,
+    ], dtype="u4")
+    info = np.finfo(dtype)
+    t = np.concatenate([words.view("f4").astype(dtype),
+                        np.array([0., .25, .5, 1., 2., info.eps, info.tiny, 1/3, np.pi/2], dtype)])
+    with np.errstate(under="ignore"):
+        t = np.concatenate([t, np.nextafter(t, dtype(0)), np.nextafter(t, dtype(8))])
+    a = np.concatenate([t, -t])
+    u = tensor.lazy(a if device == "cpu" else gpu.asarray(a, device=device))
+    for group in ("sinpi cospi sin cos tan", "exp exp2 expm1 cbrt", "log log2 log10 log1p",
+                  "sinh cosh tanh", "asin acos atan", "asinh acosh atanh"):
+        names = group.split()
+        plan = tensor.plan(tuple(getattr(el, name)(u) for name in names), device=device)
+        for name, result in zip(names, plan(), strict=True):
+            expected = real_reference(name, dtype, (a,))
+            actual = result if device == "cpu" else result.numpy()
+            np.testing.assert_array_equal(actual, expected, err_msg=name)
+            np.testing.assert_array_equal(np.signbit(actual[expected == 0]),
+                                          np.signbit(expected[expected == 0]), err_msg=name)
+
+    low = np.nextafter(info.eps, dtype(0))
+    high = np.nextafter(info.eps, dtype(1))
+    x = np.array([low, low, high, 1/3, np.nextafter(dtype(1/3), dtype(0)), -low], dtype)
+    y = np.array([-3, 1.5, 1.5, -1, -1, -3], dtype)
+    np.testing.assert_array_equal(el.pow(x, y, device=device), real_reference("pow", dtype, (x, y)))
+
+
+@pytest.mark.parametrize("device", [pytest.param(d, id=f"{d.backend}{d.index}") for d in gpu.devices()])
+def test_device_cosine_divergence(device):
+    # Adjacent lanes take different branches of the final rounding
+    # check. The rare three-word call must preserve the other lanes.
+    centers = np.array([0x4699c280, 0x49615c80, 0x4a599d00, 0x4adfc180], np.uint32)
+    x = (centers[:, None] + np.arange(256, dtype=np.uint32)).ravel().view(np.float32)
+    expected = real_reference("cos", np.float32, (x,))
+    block = np.tile(x, 128)
+    for _ in range(3):
+        actual = el.cos(block, device=device)
+        np.testing.assert_array_equal(actual, np.tile(expected, 128))
+
+
+@pytest.mark.parametrize("dtype,device", REAL_CASES)
+def test_fractional_power_ties(dtype, device):
+    # (j^d)^(n/d) is an odd integer with one more bit than the
+    # significand. Also scale exact powers to half a subnormal step.
+    if dtype is np.float32:
+        rows = [(j, 2, 3, 0) for j in range(257, 321, 2)]
+        rows += [(j, 4, 5, 0) for j in (29, 31)]
+        rows += [(j, 2, 3, -50) for j in (3, 5, 7, 261, 269)]
+    else:
+        rows = [(j, 2, 3, 0) for j in range(208065, 208193, 2)]
+        rows += [(5, 16, 23, 0), (7, 16, 19, 0), (63, 8, 9, 0)]
+        rows += [(j, 4, 5, -215) for j in (3, 5, 7, 9)]
+    x = np.array([math.ldexp(j**d, k*d) for j, d, _, k in rows], dtype)
+    y = np.array([n/d for _, d, n, _ in rows], dtype)
+    x = np.concatenate([x, np.nextafter(x, dtype(0)), np.nextafter(x, dtype(np.inf))])
+    y = np.tile(y, 3)
+    expected = real_reference("pow", dtype, (x, y))
+    np.testing.assert_array_equal(el.pow(x, y, device=device), expected)
+    expr = el.pow(tensor.lazy(x), tensor.lazy(y))
+    np.testing.assert_array_equal(tensor.plan(expr, device=device)(), expected)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -319,77 +391,320 @@ def test_complex_final_rounding(name):
         np.testing.assert_array_equal((left if name == "sin" else right).view("f8"), expected.view("f8"))
 
 
-def rounded_complex(values, dtype):
-    # Extract both components in the original MPC context. Accessing
-    # .real or .imag under a narrower exponent range can round early.
-    pairs = [(z.real, z.imag) for z in values]
-    with g.ieee(np.finfo(dtype).bits):
-        return np.array([complex(+x, +y) for x, y in pairs], dtype)
+def check_complex_components(name, inputs, expected, device):
+    args = inputs if isinstance(inputs, tuple) else (inputs,)
+    op = getattr(cx, name)
+    word = "u4" if expected.dtype == np.complex64 else "u8"
 
+    def check(actual, path):
+        assert actual.shape == expected.shape and actual.dtype == expected.dtype
+        bits = np.ascontiguousarray(actual).view(word)
+        np.testing.assert_array_equal(bits, expected.view(word), err_msg=f"{name} {path}")
 
-def check_complex_components(name, z, expected):
-    fn = getattr(cx, name)
-    word = "u4" if z.dtype == np.complex64 else "u8"
+    if device != "cpu":
+        check(op(*args, device=device), device)
+        resident = [tensor.lazy(gpu.asarray(a, device=device)) for a in args]
+        graph = tensor.plan(op(*resident), device=device)
+        check(graph().numpy(), "resident")
+        return
+
     for simd in ("auto", "scalar"):
         with core.execution(simd=simd):
-            out = z.copy()
-            assert fn(out, out=out) is out
-            graph = tensor.plan(fn(tensor.lazy(z)), device="cpu")
-            for actual in (out, graph(), fn(z[::-1])[::-1]):
-                bits = np.ascontiguousarray(actual).view(word)
-                np.testing.assert_array_equal(bits, expected.view(word), err_msg=f"{name} {simd}")
+            for i in range(len(args)):
+                inputs = list(args)
+                inputs[i] = out = args[i].copy()
+                assert op(*inputs, out=out) is out
+                check(out, simd)
+            graph = tensor.plan(op(*(tensor.lazy(a) for a in args)), device="cpu")
+            check(graph(), simd)
+            check(op(*(a[::-1] for a in args))[::-1], simd)
+            if len(args) == 2:
+                z, w = args
+                for pair in ((z[:1], w), (z, w[:1])):
+                    broadcast = op(*pair)
+                    dense = op(*(np.ascontiguousarray(x) for x in np.broadcast_arrays(*pair)))
+                    np.testing.assert_array_equal(broadcast.view(word), dense.view(word))
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+@pytest.mark.parametrize("name", ROTATIONS)
+def test_complex_rotation_rounding(name, dtype, device):
+    z, expected = rotation_cases(name, dtype, 129)
+    check_complex_components(name, z, expected, device)
+    if device == "cpu" and name in ("sin", "cos"):
+        for simd in ("auto", "scalar"):
+            with core.execution(simd=simd):
+                for alias in (0, 1):
+                    src = z.copy()
+                    out = [np.empty_like(src), np.empty_like(src)]
+                    out[alias] = src
+                    cx.sincos(src, out=tuple(out))
+                    result = out[0 if name == "sin" else 1]
+                    word = "u4" if z.dtype == np.complex64 else "u8"
+                    np.testing.assert_array_equal(result.view(word), expected.view(word))
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_sqrt_rounding(dtype, device):
+    z, ref = root_cases(dtype, 2051)
+    check_complex_components("sqrt", z, ref, device)
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+@pytest.mark.parametrize("cases", [power_cases, wide_power_cases])
+def test_complex_power_rounding(dtype, device, cases):
+    check_complex_components("pow", *cases(dtype, 2051), device)
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_limits(dtype, device):
+    # One component may stay determinate at infinity. Compare both
+    # coordinates separately so a NaN cannot mask the other value.
+    inf, nan = np.inf, np.nan
+    cases = (
+        ("exp", [complex(-inf, -inf), complex(inf, nan)], None,
+         [complex(0., -0.), complex(inf, nan)]),
+        ("sin", [complex(-0., inf), complex(inf, -0.)], None,
+         [complex(-0., inf), complex(nan, -0.)]),
+        ("cosh", [complex(inf, -0.), complex(-inf, -0.)], None,
+         [complex(inf, -0.), complex(inf, 0.)]),
+        ("atan", [complex(inf, nan), complex(-inf, nan)], None,
+         [complex(np.pi/2, 0.), complex(-np.pi/2, 0.)]),
+        ("acos", [complex(inf, nan), complex(0., nan)], None,
+         [complex(nan, -inf), complex(np.pi/2, nan)]),
+        ("multiply", [complex(inf, nan), complex(0., -inf)], [1.+1j, 1.+0j],
+         [complex(inf, inf), complex(nan, -inf)]),
+        ("divide", [complex(inf, nan), 1.-2j, -2.+1j], [1.+1j, complex(-inf, 0.), 0j],
+         [complex(inf, -inf), complex(-0., 0.), complex(-inf, inf)]),
+        ("pow", [0., 0., 0., 0., 2., -1., complex(inf, 0.)],
+         [0., -1., 1j, 1.+2j, inf, complex(0., inf), -1.],
+         [1., complex(inf, nan), complex(nan, nan), 0., complex(inf, nan), 0., 0.]),
+    )
+    for name, left, right, expected in cases:
+        args = [np.asarray(left, dtype)]
+        if right is not None:
+            args.append(np.asarray(right, dtype))
+        result = getattr(cx, name)(*args, device=device)
+        ref = np.asarray(expected, dtype).view(result.real.dtype)
+        actual = result.view(result.real.dtype)
+        np.testing.assert_array_equal(actual, ref, err_msg=name)
+        np.testing.assert_array_equal(np.signbit(actual[ref == 0]), np.signbit(ref[ref == 0]), err_msg=name)
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_polar_rounding(dtype, device):
+    for name, args, ref in polar_cases(dtype, 257):
+        fn = getattr(el if name in ("atan2", "hypot") else cx, name)
+        direct = fn(*args, device=device)
+        plan = tensor.plan(fn(*(tensor.lazy(a) for a in args)), device=device)
+        outputs = [direct, plan()]
+        if device != "cpu":
+            resident = [tensor.lazy(gpu.asarray(a, device=device)) for a in args]
+            outputs.append(tensor.plan(fn(*resident), device=device)().numpy())
+        for actual in outputs:
+            assert actual.shape == ref.shape and actual.dtype == ref.dtype
+            np.testing.assert_array_equal(actual, ref, err_msg=name)
+            np.testing.assert_array_equal(np.signbit(actual[ref == 0]), np.signbit(ref[ref == 0]))
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_argument_and_radius_midpoints(dtype, device):
+    # Neighbors of rounding boundaries from independent angle and
+    # log-radius sweeps, plus the unit-circle cancellation at 1-eps.
+    pairs = np.array([
+        [0x3eae2025, 0x3f8b9da5], [0x3d0b075f, 0x3c6659b8],
+        [0x3f1c5fce, 0x3e818b6e], [0x3e9ebf46, 0x4088aba2],
+        [0x3f2f5406, 0x3f5f38d9], [0x3f6f024b, 0xb6bbf863],
+        [0x3f0b075f, 0x3e6659b8], [0xbf0f9324, 0xbf87905c],
+        [0x9d12230a, 0x2e89ed00], [0xbf476928, 0xbea53283],
+        [0x03b39fa6, 0xb00d5800], [0x90aa5c08, 0x2841c400],
+    ], dtype="u4")
+    info = np.finfo(dtype)
+    delta = info.eps**1.5
+    near = [complex(x, y*delta) for x in (1-info.eps, info.eps-1)
+            for y in (.25, -.5, .8, -.82, 1.)]
+    # For this mantissa x*(1/x) rounds down. The first table
+    # boundary can still round up to cell 1 in the angle reduction.
+    x = float.fromhex("0x1.a4e71a2eae7b0p+0")
+    for j in (1, 3, 127, 255):
+        y = x*j/256
+        near.extend(complex(x, b) for b in (math.nextafter(y, 0.), y, math.nextafter(y, 2.)))
+    z = np.concatenate([pairs.view("c8").ravel().astype(dtype), np.array(near, dtype)])
+    z = np.concatenate([z, z.conj(), 1j*z])
+    y, x = np.ascontiguousarray(z.imag), np.ascontiguousarray(z.real)
+    with g.ieee(info.bits):
+        arg = np.array([float(g.atan2(g.mpfr(float(b)), g.mpfr(float(a))))
+                        for b, a in zip(y, x, strict=True)], dtype=x.dtype)
+    np.testing.assert_array_equal(el.atan2(y, x, device=device), arg)
+    np.testing.assert_array_equal(cx.angle(z, device=device), arg)
+    with g.context(precision=640):
+        for name in ("log", "log1p", "log2", "log10"):
+            scale = g.log(2) if name == "log2" else g.log(10) if name == "log10" else 1
+            values = [g.log(g.mpc(complex(a)) + int(name == "log1p")) / scale for a in z]
+            check_complex_components(name, z, rounded_complex(values, dtype), device)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_complex_polar_cells(dtype):
+    # Cover the shift between log1p and log, several mantissa cells,
+    # and the first and last reduced-angle cells on either side of 1.
+    f = np.finfo(dtype).dtype.type
+    cells = np.array([1, 3, 4, 5, 127, 128, 511, 1023], dtype=f)
+    y = f(.5)
+    x = np.sqrt(4*y/(cells / 1024) - (y-1)**2)
+    ratios = np.array([1, 2, 63, 64, 126, 127, 128, 129], dtype=f) / 128
+    a = np.sqrt((1 + cells / 1024) / (1 + ratios**2))
+
+    def neighbors(v):
+        return np.stack([np.nextafter(v, f(0)), v, np.nextafter(v, f(np.inf))])
+
+    points = np.concatenate([(neighbors(x) + 1j*y).ravel(),
+                             (a + 1j*neighbors(a*ratios)).ravel(),
+                             (neighbors(a) + 1j*a*ratios).ravel()]).astype(dtype)
+    z = np.concatenate([points, -points, points.conj(), 1j*points])
+    with g.context(precision=384):
+        inputs = [g.mpc(complex(a)) for a in z]
+        for name in ("atan", "atanh", "asin", "acos", "log", "log1p", "log2", "log10"):
+            if name.startswith("log"):
+                scale = g.log(2) if name == "log2" else g.log(10) if name == "log10" else 1
+                values = [g.log(a + int(name == "log1p")) / scale for a in inputs]
+            else:
+                values = [getattr(g, name)(a) for a in inputs]
+            expected = rounded_complex(values, dtype)
+            check_complex_components(name, z, expected, "cpu")
+            op = getattr(cx, name)
+            scalar = np.array([op(a) for a in z], dtype=dtype)
+            word = "u4" if f is np.float32 else "u8"
+            np.testing.assert_array_equal(scalar.view(word), expected.view(word), err_msg=name)
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_inverse_midpoints(dtype, device):
+    # With cosh(v)-1 near 2^-25 the low word matters before sqrt.
+    points = np.array([
+        -0.0002722993451359406+0.000400280219284751j,
+        -4.8089170893773744e-45+0.00040062384794379625j,
+        -0.00031002279706769784-0.0007227931627970339j,
+        0.00046744921180375833+4.644972193133816e-10j,
+        -0.00027496063280691845+0.02345040011628452j,
+        -1-7.721059902543459e-11j, 1.790771722793579+1.157302975654602j,
+        -0.9366646409034729-0.3879791796207428j,
+    ], dtype)
+    f = np.finfo(dtype).dtype.type
+    boundary = f(2.**-12)
+    y = np.array([np.nextafter(boundary, f(0)), boundary, np.nextafter(boundary, f(1))])
+    x = np.linspace(-.999, .999, 237).astype(f)
+    z = np.concatenate([points, (x[:, None] + 1j*y).ravel()])
+    z = np.concatenate([z, -z, z.conj(), z*1j])
+    with g.context(precision=384):
+        for name in ("asin", "acos", "asinh", "acosh", "atan", "atanh"):
+            fn = getattr(g, name)
+            ref = rounded_complex([fn(g.mpc(complex(a))) for a in z], dtype)
+            check_complex_components(name, z, ref, device)
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_rotation_midpoints(dtype, device):
+    points = np.array([
+        [0xc18f3829, 0xc09c6b39], [0x4102005a, 0xc10b9315], [0x3f800000, 0x2114e954],
+        [0x98db6787, 0xc2474119], [0xbe421bff, 0x3f1da04a], [0x3e13135c, 0x3f03d12d],
+        [0x2c4eb6ec, 0x42d88ecb], [0x42d88ecb, 0x2c4eb6ec],
+    ], dtype="u4").view("c8").ravel().astype(dtype)
+    periods = np.array([
+        [0x33da9596, 0xc34f5876], [0x34f45f61, 0x41fb5354], [0xa1dfc261, 0xc38a3aee],
+        [0x3438ea25, 0xcea5e1b6], [0x87568174, 0x43cf5845], [0x8003d88c, 0xf4aa842a],
+    ], dtype="u4").view("c8").ravel().astype(dtype)
+    with g.context(precision=640):
+        for name in ("exp", "exp2", "expm1", "sin", "cos", "sinh", "cosh", "tan", "tanh"):
+            z = np.concatenate([points, periods]) if name.startswith("exp") else points
+            z = np.concatenate([z, -z, z.conj()])
+            args = [g.mpc(complex(t)) for t in z]
+            if name == "exp2":
+                values = [g.exp(a*g.log(2)) for a in args]
+            elif name == "expm1":
+                values = [g.exp(a)-1 for a in args]
+            else:
+                values = [getattr(g, name)(a) for a in args]
+            check_complex_components(name, z, rounded_complex(values, dtype), device)
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_tangent_saturation(dtype, device):
+    # At these magnitudes the correction to one and the small component
+    # both underflow. The latter retains the sign of sin(2*angle).
+    cases = [(a, b) for a in (1e20, np.finfo(dtype).max)
+             for b in (0.25, 2., -0.25, -2.)]
+    for name in ("tan", "tanh"):
+        args, expected = [], []
+        for magnitude, angle in cases:
+            zero = math.copysign(0., math.sin(2*angle))
+            for sign in (1, -1):
+                x = sign * float(magnitude)
+                if name == "tan":
+                    args.append(complex(angle, x))
+                    expected.append(complex(zero, sign))
+                else:
+                    args.append(complex(x, angle))
+                    expected.append(complex(sign, zero))
+        check_complex_components(name, np.array(args, dtype), np.array(expected, dtype), device)
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_product_residuals(dtype, device):
+    # Dyadic multipliers create exact midpoints. In each following
+    # block the rounded products straddle a binade or nearly cancel.
+    real = np.finfo(dtype).dtype.type
+    rng = np.random.default_rng(49103)
+    x = rng.uniform(1., 2., (263, 2)).astype(real).view(dtype).ravel()
+    y = np.full_like(x, -1.125+.3125j)
+    a, b = x.real, x.imag
+    z = np.empty_like(x)
+    z.real = 1/a
+    z.imag = np.nextafter(1/b, real(0))
+    scales = (-901, -900, -899, 0, 512) if dtype == np.complex128 else (-127, -126, -125, 0, 64)
+    powers = np.ldexp(np.ones(len(x), dtype=real), np.resize(scales, len(x)))
+    weights = np.empty_like(x)
+    weights.real, weights.imag = b, np.nextafter(a, real(2))
+    left = np.r_[x, x, x, x]
+    right = np.r_[y, z*powers, weights*powers, np.conj(x)]
+    with g.context(precision=320):
+        expected = rounded_complex((g.mpc(complex(u))*g.mpc(complex(v))
+                                    for u, v in zip(left, right, strict=True)), dtype)
+    check_complex_components("multiply", (left, right), expected, device)
+    word = "u8" if dtype == np.complex128 else "u4"
+    for args in ((x, y[:1]), (y[:1], x)):
+        actual = cx.multiply(*args, device=device)
+        np.testing.assert_array_equal(actual.view(word), expected[:len(x)].view(word))
+
+
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_arithmetic_rounding(dtype, device):
+    for name, args, ref in arithmetic_cases(dtype, 2051):
+        check_complex_components(name, args, ref, device)
+
+
+@pytest.mark.parametrize("name", ["asin", "acos", "atan", "asinh", "acosh", "atanh"])
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_inverse_rounding(name, dtype, device):
+    z, ref = inverse_cases(name, dtype, 1027)
+    check_complex_components(name, z, ref, device)
 
 
 @pytest.mark.parametrize("name", ["tan", "tanh"])
-@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-def test_complex_tangent_rounding(name, dtype):
-    rng = np.random.default_rng(1919)
-    random = rng.uniform(-8., 8., (2049, 2)).view(np.complex128).ravel()
-    info = np.finfo(dtype)
-    poles = np.pi * (np.arange(-16, 16) + .5)
-    near = [complex(x, y) for x in np.r_[poles, np.nextafter(poles, 0.)]
-            for y in (0., -0., info.smallest_subnormal, -info.tiny, 2.**-50, -.25)]
-    tail = [complex(x, y) for x in (0., -0., info.smallest_subnormal, -.5, 2., 1e20)
-            for y in (-375., -40., 8., 41., 53., 352., 371.)]
-    z = np.asarray([*random, *near, *tail, -1.0533133192522093-.3483595772451191j,
-                    1.1947611029628655+.46241086794370556j], dtype)
-    if name == "tanh":
-        z = np.asarray([complex(v.imag, v.real) for v in z], dtype)
-    rng.shuffle(z)
-    with g.context(precision=384):
-        ref = rounded_complex((getattr(g, name)(g.mpc(complex(v))) for v in z), dtype)
-    check_complex_components(name, z, ref)
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_tangent_rounding(name, dtype, device):
+    check_complex_components(name, *tangent_cases(name, dtype, 2049), device)
 
 
 @pytest.mark.parametrize("name", ["log", "log1p", "log2", "log10"])
-@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-def test_complex_log_rounding(name, dtype):
-    rng = np.random.default_rng(2842)
-    info = np.finfo(dtype)
-    edge = [0., -0., info.smallest_subnormal, -info.tiny, 2.**-53, 2.**-24, .125, -.25, .5,
-            np.nextafter(1., 0.), 1., -1., -2., 8., info.max]
-    data = [complex(x, y) for x in edge for y in edge]
-    data.extend([.125+.25j, 1.828492775214234-.8720612895625748j,
-                 complex(2.**-53, info.tiny), complex(info.tiny, math.sqrt(info.smallest_subnormal))])
-    theta = rng.uniform(-np.pi, np.pi, 257)
-    data.extend(np.cos(theta) + 1j*np.sin(theta) - (name == "log1p"))
-    small = np.exp2(-np.arange(4, 1-info.minexp//2, 5))
-    data.extend(-.5*small*small + 1j*small if name == "log1p" else 1 + 1j*small)
-    data.extend(rng.uniform(-2., 2., (1027, 2)).view(np.complex128).ravel())
-    z = np.asarray(data, dtype)
-    rng.shuffle(z)
-    with g.context(precision=2*info.maxexp + 320):
-        divisor = g.log(int(name[3:])) if name in ("log2", "log10") else 1
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_log_rounding(name, dtype, device):
+    check_complex_components(name, *log_cases(name, dtype, 1027), device)
 
-        def reference(v):
-            a = g.mpc(complex(v))
-            if name == "log1p":
-                a = g.mpc(1+a.real, a.imag)
-            t = g.log(a)
-            return g.mpc(t.real/divisor, t.imag/divisor)
 
-        ref = rounded_complex(map(reference, z), dtype)
-    check_complex_components(name, z, ref)
+@pytest.mark.parametrize("dtype,device", COMPLEX_CASES)
+def test_complex_increment_rounding(dtype, device):
+    check_complex_components("expm1", *increment_cases(dtype, 127), device)
 
 
 def test_complex_expm1_cancellation():
@@ -422,6 +737,35 @@ def test_complex_single_expm1_cancellation():
             out = z.copy()
             cx.expm1(out, out=out)
             np.testing.assert_array_equal(out.view("u4"), ref.view("u4"))
+
+
+def test_complex_pairs_at_grid_and_pole_switches():
+    # Probe both sides of the circular and hyperbolic half steps as well
+    # as the denominator at which the double-angle quotient is retired.
+    i = np.arange(1024)
+    y = (i + .5) * (np.pi / 512)
+    x = (i % 256 + .5) / 32
+    h = np.linspace(2.**-179, .17, 256)
+    pole = np.arccos(1/16 - np.cosh(2*h)) / 2
+    phase = np.r_[y, y/2, pole, .25, 1., 2048., 4096., 2.**-180]
+    scale = np.r_[x, x/2, h, 4., 8., 2.**-180, 4., 8.]
+    phase[1::2] *= -1
+    scale[2::4] *= -1
+    z = np.concatenate([np.nextafter(phase, toward) + 1j*np.nextafter(scale, toward)
+                        for toward in (-np.inf, np.inf)])
+    expected = {}
+    with g.ieee(64):
+        for name in ("sin", "cos", "sinh", "cosh", "tan", "tanh"):
+            args = z if not name.endswith("h") else z.imag + 1j*z.real
+            reference = getattr(g, name)
+            expected[name] = np.array([complex(reference(g.mpc(complex(v)))) for v in args])
+            fn = getattr(cx, name)
+            scalar = np.array([fn(complex(v)) for v in args])
+            np.testing.assert_array_equal(scalar.view("u8"), expected[name].view("u8"))
+            np.testing.assert_array_equal(fn(args).view("u8"), expected[name].view("u8"))
+    paired = np.array([cx.sincos(complex(v)) for v in z])
+    np.testing.assert_array_equal(paired.view("u8"),
+                                  np.column_stack((expected["sin"], expected["cos"])).view("u8"))
 
 
 def test_complex_axis_and_paired_output():

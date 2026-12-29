@@ -6,12 +6,16 @@
 namespace radix::arithmetic::detail {
 
 #ifdef RADIX_HAS_FMA
-template <ComplexScalar T>
-std::size_t divide256(VectorView<T> a, VectorView<T> b, std::span<T> out, std::size_t first,
-                      std::size_t count) noexcept;
+template <backend::Op Op, ComplexScalar T>
+std::size_t precise256(VectorView<T> a, VectorView<T> b, std::span<T> out, std::size_t first,
+                       std::size_t count) noexcept;
 #endif
 
 #ifdef RADIX_HAS_AVX512
+template <backend::Op Op, ComplexScalar T>
+std::size_t precise512(VectorView<T> a, VectorView<T> b, std::span<T> out, std::size_t first,
+                       std::size_t count) noexcept;
+
 template <backend::Op Op, ComplexScalar T>
 std::size_t binary512(VectorView<T> x, VectorView<T> y, std::span<T> out) noexcept;
 #endif

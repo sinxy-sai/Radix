@@ -61,9 +61,9 @@ void copy_into(const View& src, const View& dst) {
     }
     auto& d = driver(src.device());
     void* args[]{Access::get(src.storage()), Access::get(dst.storage())};
-    const auto code =
+    auto code =
         source::copy(d.api_kind, src.dtype(), src.layout(), src.origin(), dst.layout(), dst.origin());
-    submit(d, code, args, n);
+    submit(d, std::move(code), args, n);
     std::lock_guard lock(d.mutex);
     ++d.stats.copies;
 }

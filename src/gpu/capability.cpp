@@ -1,4 +1,5 @@
 #include "dialect.hpp"
+#include "codegen/symbols.hpp"
 
 namespace radix::gpu {
 
@@ -40,10 +41,9 @@ Capability capability(int device, tensor::Operation op, DType type) {
         const bool finalize = op == Operation::sum || op == Operation::mean;
         return {true, {}, "reduction", "host", finalize ? "finalize" : "none"};
     }
-    const auto symbol = tensor::info(op).real_symbol;
-    const bool custom =
-        complex_type(type) || symbol.starts_with("rdx_") || source::dialect(d.api_kind).replacement(op);
-    return {true, {}, custom ? "library" : symbol.empty() ? "operator" : "builtin"};
+    const auto call = source::real_call(op);
+    const bool custom = complex_type(type) || call.library || source::dialect(d.api_kind).replacement(op);
+    return {true, {}, custom ? "library" : call.name.empty() ? "operator" : "builtin"};
 }
 
 Capability capability(int device, std::string_view name, DType type) {

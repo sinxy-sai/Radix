@@ -89,7 +89,9 @@ struct BinaryNode {
         if constexpr (Real<T> && std::same_as<Op, std::multiplies<>>) {
             volatile T product = left * right;
             return product;
-        } else if constexpr (!Real<T> && std::same_as<Op, std::divides<>>) {
+        } else if constexpr (ComplexScalar<T> && std::same_as<Op, std::multiplies<>>) {
+            return radix::detail::complex_multiply(left, right);
+        } else if constexpr (ComplexScalar<T> && std::same_as<Op, std::divides<>>) {
             return radix::detail::complex_divide(left, right);
         } else return op(left, right);
     }

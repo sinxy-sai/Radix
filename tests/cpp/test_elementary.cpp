@@ -184,6 +184,58 @@ void test_complex_functions() {
             el::acosh<C>(z.span()));
     compare([](C x) { return el::atanh(x); }, [](C x) { return el::atanh<C>(x); },
             el::atanh<C>(z.span()));
+    check(el::pow(C{}, C{}) == C(1), "complex zero exponent");
+    check(el::pow(C{}, C(1, -1)) == C{}, "zero base with positive real exponent");
+    const auto pole = el::pow(C{}, C(-1));
+    check(pole.real() == std::numeric_limits<R>::infinity() && std::isnan(pole.imag()),
+          "zero base with negative real exponent");
+    const auto oscillating = el::pow(C{}, C(0, 1));
+    check(std::isnan(oscillating.real()) && std::isnan(oscillating.imag()),
+          "zero base with imaginary exponent");
+    check(el::pow(C(1, 1), C(1, 1)) == C(R(0x1.18884016cf327p-2), R(0x1.2adad36b098a9p-1)),
+          "complex power keeps both logarithm residuals");
+    if constexpr (std::same_as<R, float>) {
+        check(el::pow(C(1.25f, -1), C(9)) == C(0x1.0dfe24p6f, 0x1.cd8aep3f), "complex integer power tie");
+    } else {
+        check(el::pow(C(1, 0x1p-65), C(0x1p-65, -2)) == C(1, 0x1.5555555555555p-263),
+              "complex power phase cancellation");
+        check(el::pow(C(-.625, -1.5), C(15)) == C(-0x1.0123d6a44368fp9, 0x1.5436d8c3588eep10),
+              "complex integer power tie");
+    }
+    const auto above = el::acos(C(1, R{})), below_cut = el::acos(C(1, -R{}));
+    check(above == C{} && below_cut == C{} && std::signbit(above.imag()) && !std::signbit(below_cut.imag()),
+          "complex acos distinguishes the two lips of the cut");
+    const R least = std::numeric_limits<R>::denorm_min();
+    const R eps = std::numeric_limits<R>::epsilon(), largest = std::numeric_limits<R>::max();
+    check(el::exp(C(eps/2, least)) == C(1+eps, least), "complex exp above a rounding boundary");
+    const C wide = el::pow(C(2), C(0, largest));
+    if constexpr (std::same_as<R, float>) {
+        check(wide == C(0x1.8a07e4p-1f, -0x1.46ee44p-1f), "float complex power phase reduction");
+        check(el::cosh(C(0x1p-74f, 0x1p-76f)).imag() == least, "float cosh subnormal midpoint");
+    } else {
+        check(wide == C(0x1.cedaf85d0796ep-1, -0x1.b5c31ba408c70p-2), "complex power phase reduction");
+        check(el::cosh(C(0x1p-537, 0x1p-538)).imag() == least, "cosh subnormal midpoint");
+    }
+    check(el::pow(C(-1), C(largest, R(-.5))) == C(R(0x1.33dedc855935fp+2)),
+          "complex power keeps exact quadrants for huge exponents");
+    check(el::atan(C(1, 3*least)).imag() == least && el::atanh(C(-3*least, 1)).real() == -least,
+          "inverse tangent subnormal midpoint");
+    check(el::sqrt(C(1, 3*least)) == C(1, least) &&
+          el::sqrt(C(-1, -3*least)) == C(least, -1),
+          "complex square root resolves the subnormal midpoint on both sides");
+    const auto axis_root = el::sqrt(C(0, -least));
+    check(axis_root.real() > 0 && axis_root.real() == -axis_root.imag(),
+          "complex square root of the least imaginary subnormal");
+    check(el::log(C(2, 3*least)).imag() == least &&
+          el::log1p(C(1, -3*least)).imag() == -least,
+          "complex log resolves an angle just below a subnormal midpoint");
+    check(el::asinh(C(least, 1)).real() == std::sqrt(least), "asinh at a branch point");
+    if constexpr (std::same_as<R, double>) {
+        const auto next = std::nextafter(1., 0.);
+        check(el::atan(C(next, 0x1p-80)).imag() == 0x1.0000000000001p-81 &&
+              el::atanh(C(-0x1p-1000, next)).real() == -0x1.0000000000001p-1001,
+              "inverse tangent resolves a midpoint beyond two words");
+    }
     // The phase of 2^(i*2^80) is already lost by a binary64 product
     // with ln(2). These two components are independently rounded by MPC.
     const C value = el::exp2(C(0, R(0x1p80)));

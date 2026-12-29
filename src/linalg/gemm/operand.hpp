@@ -40,6 +40,9 @@ template <Real T> struct Operand {
 
 template <Real T> bool narrow(const Operand<T>& a, const Operand<T>& b, std::span<T> out);
 namespace simd {
+#ifdef RADIX_HAS_AVX512
+template <Real T> bool direct512(const Operand<T>& a, const Operand<T>& b, T* out, bool symmetric);
+#endif
 template <Real T> bool gemm(const Operand<T>& a, const Operand<T>& b, std::span<T> out);
 } // namespace simd
 

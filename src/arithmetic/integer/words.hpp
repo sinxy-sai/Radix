@@ -83,16 +83,6 @@ inline Pair multiply_add_pair(Pair x, Pair y, Pair prior, Pair& carry) noexcept 
 #endif
 }
 
-inline Pair divide_high(Pair hi, Pair lo, Pair d, Pair& r) noexcept {
-#ifdef _MSC_VER
-    return _udiv128(hi, lo, d, &r);
-#else
-    const auto v = (static_cast<__uint128_t>(hi) << 64) | lo;
-    r = static_cast<Pair>(v % d);
-    return static_cast<Pair>(v / d);
-#endif
-}
-
 #endif
 
 } // namespace radix::arithmetic::detail::words

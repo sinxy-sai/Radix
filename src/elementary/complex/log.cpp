@@ -2,9 +2,8 @@
 #include <radix/core/traits.hpp>
 
 #include "core/backend/complex.hpp"
-#include "elementary/kernels/complex_log.hpp"
+#include "log.hpp"
 #include "core/numeric/exact.hpp"
-#include "elementary/scalar/trig.hpp"
 #include "scaling.hpp"
 
 #include <numbers>
@@ -12,15 +11,6 @@
 namespace radix::elementary {
 namespace detail {
 using backend::Op;
-
-// Near a rounding boundary the two-word approximation may not
-// distinguish a tie, especially after scaling to the subnormal grid.
-static bool ambiguous_scale(Pair p, int shift) noexcept {
-    if (!within_limit(p, refined_limit)) return true;
-    if (shift > -1021 || std::abs(p.lo) > std::abs(p.hi) * 0x1p-80) return false;
-    const double units = std::ldexp(std::abs(p.hi), shift + 1074);
-    return units - std::floor(units) == .5;
-}
 
 // Convert the angle before rounding it. atan2 alone has already lost the
 // low word needed by log2 and log10. For log1p keep the tail of 1 + x too.
@@ -56,7 +46,7 @@ template <Op K> double log_angle(double x, double y) noexcept {
         const Pair v{std::frexp(d.hi, &ed), std::ldexp(d.lo, -ed)};
         const auto p = math::log_result<base, Ops>(math::quotient<Ops>(u, v));
         if constexpr (K == Op::log1p)
-            if (ambiguous_scale(p, en - ed)) return exact_log1p_small_angle(x, y);
+            if (ambiguous_scale(p, en - ed)) return exact_log_component(K, x, y, true, false);
         return std::copysign(rescale(p, en - ed), y);
     }
     if (d.hi > 0x1p500 || d.hi < 0x1p-500) {
@@ -64,19 +54,7 @@ template <Op K> double log_angle(double x, double y) noexcept {
         n = {n.hi * f, n.lo * f};
         d = {d.hi * f, d.lo * f};
     }
-    const auto r = math::quotient<Ops>(n, d);
-    const auto t = inverse_cell<false, Ops>(r, 2 * unsigned(negative) + swap);
-    const auto p = math::log_result<base, Ops>(t);
-    if (within_limit(p, math::log_limit)) return std::copysign(p.hi, y);
-
-    const bool shift = n.hi > .5 * d.hi;
-    double units = shift ? .5 : 0.;
-    if (swap) units = 1. - units;
-    if (negative) units = 2. - units;
-    const auto v = shift ? math::quotient<Ops>(refinement::add(n, {-d.hi, -d.lo}), refinement::add(n, d)) : r;
-    const auto w = refine<Ops>(Series::arctangent, v);
-    const auto angle = math::offset(units, swap != negative ? Pair{-w.hi, -w.lo} : w);
-    return std::copysign(math::log_result<base, Ops>(angle).hi, y);
+    return std::copysign(positive_angle<base, Ops>(n, d, swap, negative), y);
 }
 
 template <Op K> void phases(const double* x, const double* y, double* out, std::size_t n) noexcept {
@@ -122,7 +100,7 @@ template <Op K> RADIX_COLD double unusual_radius(double x, double y, double norm
             m = math::multiply<Ops>(m, refinement::evaluate<Ops, 6>(d, backend::tables::log_extended));
         }
         const auto v = math::log_result<base, Ops>(m);
-        if (ambiguous_scale(v, e - 1)) return exact_log_near_unit(K, x, y);
+        if (ambiguous_scale(v, e - 1)) return exact_log_component(K, x, y, false, false);
         return rescale(v, e - 1);
     }
     const auto offset = math::multiply<Ops>(Pair{double(e), 0.}, Pair{std::numbers::ln2, ln2_tail});
@@ -139,10 +117,10 @@ template <Op K> void radii(const double* x, const double* y, double* r, std::siz
 }
 
 template <Op K, ComplexScalar T> T log_scalar(T z) noexcept {
-    using R = typename T::value_type;
-    double x = z.real(), y = z.imag(), r;
-    radii<K>(&x, &y, &r, 1);
-    return {R(r), R(log_angle<K>(x, y))};
+#ifdef RADIX_HAS_FMA
+    if (backend::use_fma()) return fused_log<K>(z);
+#endif
+    return log_value<K, math::Portable>(z);
 }
 
 template <Op K, ComplexScalar T> void log_vector(VectorView<T> x, std::span<T> out) {
@@ -150,6 +128,13 @@ template <Op K, ComplexScalar T> void log_vector(VectorView<T> x, std::span<T> o
     backend::check_complex(x, out);
     constexpr std::size_t tile = 256;
     backend::complex_blocks(x.size(), 4096, [&](std::size_t first, std::size_t count) {
+        if constexpr (std::same_as<R, float>) {
+#ifdef RADIX_HAS_FMA
+            if (backend::use_fma()) return float_logs<K>(x.data() + first, out.data() + first, count);
+#endif
+            for (std::size_t i = first; i < first + count; ++i) out[i] = log_value<K, math::Portable>(x[i]);
+            return;
+        }
         for (std::size_t j = 0; j < count; j += tile) {
             const auto n = std::min(tile, count - j);
             const auto src = x.subspan(first + j, n);

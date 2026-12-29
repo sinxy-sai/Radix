@@ -1,17 +1,17 @@
 #pragma once
 
-#include "update.hpp"
+#include <cstddef>
 
 namespace radix::linalg::detail {
 
 // Matrix coordinates are global. The temporary panel contains only
 // rows [first,n) and columns [first,end), in column-major order.
+// The column pitch must include eight additional entries.
 struct LUPanel {
     double* matrix;
     double* panel;
     std::size_t* permutation;
     std::size_t n, first, end, pitch;
-    UpdateFn update;
 };
 using PanelFn = int (*)(const LUPanel&);
 #ifdef RADIX_HAS_FMA

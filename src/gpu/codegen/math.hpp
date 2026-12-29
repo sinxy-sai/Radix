@@ -110,21 +110,6 @@ FN real rdx_maximum(real x,real y){return -rdx_minimum(-x,-y);}
 FN real rdx_fmin(real x,real y){return isnan(x)?y:(isnan(y)?x:rdx_minimum(x,y));}
 FN real rdx_fmax(real x,real y){return -rdx_fmin(-x,-y);}
 FN real rdx_clip(real x,real lo,real hi){return rdx_minimum(rdx_maximum(x,lo),hi);}
-FN real rdx_sinpi(real x){
-    real r=fmod(x,(real)2), a=fabs(r);
-    if(a==0 || a==1)return copysign((real)0,x);
-    if(a>1){a=2-a;r=-r;}
-    real t=a>(real)0.5f?1-a:a;
-    return copysign(t>(real)0.25f?cos(RDX_PI*((real)0.5f-t)):sin(RDX_PI*t),r);
-}
-FN real rdx_cospi(real x){
-    real a=fabs(fmod(x,(real)2));
-    if(a>1)a=2-a;
-    if(a==(real)0.5f)return (real)0;
-    real t=a>(real)0.5f?1-a:a;
-    real v=t>(real)0.25f?sin(RDX_PI*((real)0.5f-t)):cos(RDX_PI*t);
-    return a>(real)0.5f?-v:v;
-}
 )";
 
 } // namespace radix::gpu::source

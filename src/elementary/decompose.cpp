@@ -40,7 +40,7 @@ template <Real T>
 static void frexp_block(VectorView<T> x, std::span<T> fraction, std::span<std::int32_t> exponent) {
     std::size_t i = 0;
 #ifdef RADIX_HAS_AVX2
-    if (execution::current_context().simd != execution::Simd::scalar && backend::avx2_enabled())
+    if (backend::use_avx2())
         i = backend::avx2::frexp_prefix(x, fraction, exponent);
 #endif
     for (; i < x.size(); ++i) {
@@ -63,7 +63,7 @@ template <Real T> void frexp_into(VectorView<T> x, std::span<T> fraction, std::s
 template <Real T> static void modf_block(VectorView<T> x, std::span<T> fraction, std::span<T> integral) {
     std::size_t i = 0;
 #ifdef RADIX_HAS_AVX2
-    if (execution::current_context().simd != execution::Simd::scalar && backend::avx2_enabled())
+    if (backend::use_avx2())
         i = backend::avx2::modf_prefix(x, fraction, integral);
 #endif
     for (; i < x.size(); ++i) {

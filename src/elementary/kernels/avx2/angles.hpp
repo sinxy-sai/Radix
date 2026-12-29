@@ -4,7 +4,7 @@
 #include "../log_kernel.hpp"
 #include "../rounding.hpp"
 #include "../trig_kernel.hpp"
-#include "elementary/tables/atan_grid.hpp"
+#include "core/backend/tables/atan_grid.hpp"
 
 namespace radix::backend::avx2 {
 
@@ -214,8 +214,8 @@ RADIX_KERNEL_INLINE unsigned grid_atan(D4 x, D4& result) noexcept {
     return uncertain(bounds) | _mm256_movemask_pd(_mm256_cmp_pd(x.v, x.v, _CMP_UNORD_Q));
 }
 
-template<Op Kernel, class Ops, Op Base = Op::log>
-RADIX_KERNEL_INLINE unsigned angle(const D4& y, const D4& x, D4& result, D4 low = 0.) noexcept {
+template<Op Kernel, class Ops, Op Base = Op::log, bool Reduced = false>
+RADIX_KERNEL_INLINE unsigned angle(const D4& y, const D4& x, D4& result, D4 low = 0., D4 ylow = 0.) noexcept {
     const D4 ax = magnitude(x), ay = magnitude(y);
     const auto swap = _mm256_cmp_pd(ay.v, ax.v, _CMP_GT_OQ);
     const D4 n = select(swap, ax, ay), d = select(swap, ay, ax);
@@ -224,7 +224,7 @@ RADIX_KERNEL_INLINE unsigned angle(const D4& y, const D4& x, D4& result, D4 low 
     if constexpr (Kernel == Op::atan) {
         if (!all(_mm256_and_pd(_mm256_cmp_pd(ay.v, _mm256_set1_pd(0x1p-54), _CMP_GE_OQ),
                                _mm256_cmp_pd(ay.v, _mm256_set1_pd(0x1p54), _CMP_LE_OQ)))) return 15;
-    } else {
+    } else if constexpr (!Reduced) {
         if (!all(_mm256_and_pd(_mm256_cmp_pd(d.v, _mm256_set1_pd(0x1p970), _CMP_LE_OQ),
                                _mm256_cmp_pd(d.v, _mm256_set1_pd(0x1p-900), _CMP_GE_OQ))) ||
             !all(_mm256_cmp_pd(n.v, (0x1p-54 * d).v, _CMP_GE_OQ))) return 15;
@@ -232,7 +232,14 @@ RADIX_KERNEL_INLINE unsigned angle(const D4& y, const D4& x, D4& result, D4 low 
     const auto shift = _mm256_cmp_pd(n.v, ((constants::sqrt2<double> - 1) * d).v, _CMP_GT_OQ);
     auto a = choose(shift, math::fast_sum(0. - d, n), {n, 0.});
     auto b = choose(shift, math::fast_sum(d, n), {d, 0.});
-    if constexpr (Base == Op::log1p) {
+    if constexpr (Reduced) {
+        // The complex inverse kernels already bound the input exponents.
+        // Both coordinates carry a residual through angle reduction.
+        const D4 xlow = _mm256_xor_pd(low.v, _mm256_and_pd(x.v, _mm256_set1_pd(-0.)));
+        const D4 u = select(swap, xlow, ylow), v = select(swap, ylow, xlow);
+        a.lo = a.lo + select(shift, u - v, u);
+        b.lo = b.lo + select(shift, v + u, v);
+    } else if constexpr (Base == Op::log1p) {
         // ax is the high word of abs(1+x). Carry the matching low word
         // through (n-d)/(n+d) or n/d before the arctangent series.
         const D4 t = _mm256_xor_pd(low.v, _mm256_and_pd(x.v, _mm256_set1_pd(-0.)));

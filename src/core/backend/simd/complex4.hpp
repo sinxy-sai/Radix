@@ -1,6 +1,7 @@
 #pragma once
 
 #include "double4.hpp"
+#include <bit>
 
 namespace radix::backend::avx2 {
 
@@ -8,6 +9,14 @@ namespace radix::backend::avx2 {
 // interleave restores the order, saving two cross-lane shuffles per input.
 struct Complex4 {
     D4 real, imag;
+
+    // Convert a mask bit to an array index before retrying a lane.
+    template <ComplexScalar T> static unsigned first(unsigned mask) noexcept {
+        const unsigned bit = std::countr_zero(mask);
+        if constexpr (std::same_as<T, Complex<float>>) return bit;
+        constexpr unsigned order[]{0, 2, 1, 3};
+        return order[bit];
+    }
 
     template <ComplexScalar T> static Complex4 load(const T* x) noexcept {
         const auto* p = reinterpret_cast<const typename T::value_type*>(x);

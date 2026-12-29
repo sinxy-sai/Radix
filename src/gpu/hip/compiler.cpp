@@ -1,6 +1,7 @@
 #include "compiler.hpp"
 #include <cstdint>
 #include <mutex>
+#include <span>
 
 namespace radix::gpu {
 namespace {
@@ -70,10 +71,16 @@ std::vector<char> HipCompiler::compile(const std::string& arch, const std::strin
     check(create(&in.handle),"input");
     check(COMGR(data_set_add,Handle,Handle)(in.handle,*src),"add source");
     const char* flags[]{"-nogpuinc","-std=c++17","-O3","-ffp-contract=off","-Xclang","-fdenormal-fp-math-f32=ieee"};
+    // COMGR takes a fresh option list per stage. Ask for optimized
+    // code after linking the device bitcode as well as in the frontend.
+    const char* backend_flags[]{"-O3"};
     for (auto action : {compile_with_libraries,codegen,link_executable}) {
         check(create(&out.handle),"output");
-        const auto n = action==compile_with_libraries ? std::size(flags) : 0;
-        check(COMGR(action_info_set_option_list,Handle,const char* const*,std::size_t)(ai,n?flags:nullptr,n),"flags");
+        std::span<const char* const> options;
+        if (action == compile_with_libraries) options = flags;
+        if (action == codegen) options = backend_flags;
+        check(COMGR(action_info_set_option_list,Handle,const char* const*,std::size_t)(
+                  ai,options.data(),options.size()),"flags");
         if (auto rc = COMGR(do_action,int,Handle,Handle,Handle)(action,ai,in.handle,out.handle)) {
             auto log = extract(out.handle,log_data);
             throw std::runtime_error("HIP COMGR stage "+std::to_string(action)+" failed ("+

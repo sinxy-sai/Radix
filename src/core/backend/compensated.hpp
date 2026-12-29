@@ -63,14 +63,20 @@ RADIX_KERNEL_INLINE Split<V> add_product(const V& c, const V& a, const V& b) noe
 // Correct the quotient using both low words. The divisor must have
 // a normal reciprocal, and the leading quotient must be normal.
 template<class Ops, class V>
-RADIX_KERNEL_INLINE Split<V> quotient(const Split<V>& a, const Split<V>& b) noexcept {
+RADIX_KERNEL_INLINE Split<V> raw_quotient(const Split<V>& a, const Split<V>& b) noexcept {
     // Reduced denominators have a normal reciprocal. The correction
     // removes the first-order error of the reciprocal as well as that
     // of the product. Reuse it instead of issuing a second division.
     const V inverse = V{1.} / b.hi;
     const V q = a.hi * inverse;
     const V error = Ops::difference(a.hi, q, b.hi) + (a.lo - q * b.lo);
-    return fast_sum(q, error * inverse);
+    return {q, error * inverse};
+}
+
+template<class Ops, class V>
+RADIX_KERNEL_INLINE Split<V> quotient(const Split<V>& a, const Split<V>& b) noexcept {
+    const auto p = raw_quotient<Ops>(a, b);
+    return fast_sum(p.hi, p.lo);
 }
 
 }  // namespace radix::backend::math

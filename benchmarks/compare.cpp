@@ -285,7 +285,7 @@ T uniform_fraction(std::mt19937& rng) {
 // C++20 has no complex exp2, expm1, log2 or log1p. Report the corresponding
 // formulas separately from functions with direct standard overloads.
 template<class R>
-void run_complex() {
+bool run_complex(std::span<const std::string_view> subset) {
     using namespace radix;
     using C = std::complex<R>;
     using ScalarFn = C (*)(C, C);
@@ -330,6 +330,13 @@ void run_complex() {
 #undef STANDARD_COMPLEX
 #undef COMPLEX_BINARY
 #undef COMPLEX_UNARY
+    for (const auto name : subset) {
+        if (std::none_of(std::begin(cases), std::end(cases),
+                         [&](const Case& entry) { return entry.op == name; })) {
+            std::cerr << "Unknown complex operation " << name << '\n';
+            return false;
+        }
+    }
     constexpr int n = 4096, bits = sizeof(R)*8;
     Buffer<C> a(n), b(n), out(n);
     std::mt19937 rng(2026);
@@ -340,6 +347,7 @@ void run_complex() {
     }
     const auto read = [&](int i) { return out[i % n].real() + out[i % n].imag(); };
     for (const auto& test : cases) {
+        if (!subset.empty() && std::find(subset.begin(), subset.end(), test.op) == subset.end()) continue;
         pair([&](int i) { apply<C>(test.scalar, a, b, out.data()); return read(i); },
              [&](int i) { apply<C>(test.standard, a, b, out.data()); return read(i); },
              bits, test.op, test.derived ? "formula_scalar" : "scalar", n, false);
@@ -347,6 +355,7 @@ void run_complex() {
              [&](int i) { test.reference(a, b, out.span()); return read(i); },
              bits, test.op, test.derived ? "formula_reuse" : "reuse", n, false);
     }
+    return true;
 }
 #endif
 
@@ -506,11 +515,13 @@ int main(int argc, char** argv) {
     std::vector<std::string_view> subset;
     if (options < argc) {
         if (token(options) != "--ops" || options + 1 == argc ||
-            (!mode.empty() && mode != "--random" && mode != "--extended" && mode != "--quick")) return 2;
+            (!mode.empty() && mode != "--random" && mode != "--extended" && mode != "--quick" &&
+             mode != "--complex")) return 2;
         for (int i = options + 1; i < argc; ++i) {
             auto op = operations<float>(mode == "--extended");
             while (!op->name.empty() && op->name != token(i)) ++op;
-            if (op->name.empty() || std::find(subset.begin(), subset.end(), token(i)) != subset.end()) {
+            if ((mode != "--complex" && op->name.empty()) ||
+                std::find(subset.begin(), subset.end(), token(i)) != subset.end()) {
                 std::cerr << "Unknown or repeated operation " << token(i) << '\n';
                 return 2;
             }
@@ -549,9 +560,7 @@ int main(int argc, char** argv) {
               << "version,compiler,backend,fma,bits,op,mode,n,repeats,radix_ns,std_ns,radix_min,std_min\n";
     if (mode == "--complex") {
 #if __has_include(<radix/elementary/complex.hpp>)
-        run_complex<float>();
-        run_complex<double>();
-        return 0;
+        return run_complex<float>(subset) && run_complex<double>(subset) ? 0 : 2;
 #else
         std::cerr << "complex requires the public complex array overloads\n";
         return 2;

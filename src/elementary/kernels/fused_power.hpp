@@ -1,6 +1,6 @@
 #pragma once
 
-#include "elementary/tables/fused_tables.hpp"
+#include "core/backend/tables/fused_tables.hpp"
 #include "log_kernel.hpp"
 #include <array>
 #include <cstdint>

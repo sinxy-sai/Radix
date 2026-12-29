@@ -14,6 +14,59 @@ namespace radix::elementary::detail {
 // result to two words first can discard the side of the midpoint.
 namespace origin {
 
+// On the open interval |x| < direct_limit<K> the correction crosses
+// at most one rounding midpoint. For odd functions its magnitude is
+// monotone within each binade; the preceding binade stays below half
+// a step, including the smaller downward gap at powers of two.
+// The thresholds are the first binary64 magnitudes across each cut.
+// See accuracy/bounds.py for the directed interval checks.
+struct Transition {
+    double limit, first;
+};
+
+// Sine and arcsine differ by one input step, as do tangent and
+// arctangent. The two thresholds of acos are not symmetric about zero.
+inline constexpr Transition sine{0x1p-25, 0x1.7137449123ef7p-26};
+inline constexpr Transition arcsine{0x1p-25, 0x1.7137449123ef6p-26};
+inline constexpr Transition tangent{0x1p-26, 0x1.d12ed0af1a27fp-27};
+inline constexpr Transition arctangent{0x1p-26, 0x1.d12ed0af1a280p-27};
+inline constexpr Transition cosine{0x1p-26, 0x1.6a09e667f3bcdp-27};
+inline constexpr Transition arccosine{0x1p-52, 0x1.8d313198a2e04p-53};
+inline constexpr double arccosine_negative = -0x1.cb3b399d747f3p-55;
+
+template <backend::Op K> inline constexpr Transition transition = [] {
+    using backend::Op;
+    if constexpr (K == Op::sin)
+        return sine;
+    else if constexpr (K == Op::asin)
+        return arcsine;
+    else if constexpr (K == Op::tan)
+        return tangent;
+    else if constexpr (K == Op::atan)
+        return arctangent;
+    else if constexpr (K == Op::cos)
+        return cosine;
+    else {
+        static_assert(K == Op::acos);
+        return arccosine;
+    }
+}();
+
+template <backend::Op K> inline constexpr double direct_limit = transition<K>.limit;
+
+template <backend::Op K> RADIX_KERNEL_INLINE double direct(double x) noexcept {
+    using backend::Op;
+    constexpr auto threshold = transition<K>.first;
+    if constexpr (K == Op::acos) {
+        constexpr auto middle = std::bit_cast<std::uint64_t>(backend::math::half_pi);
+        return std::bit_cast<double>(middle + (x <= arccosine_negative) - (x >= threshold));
+    } else {
+        const auto word = std::bit_cast<std::uint64_t>(K == Op::cos ? 1. : x);
+        const auto step = std::uint64_t(std::abs(x) >= threshold);
+        return std::bit_cast<double>(K == Op::asin || K == Op::tan ? word + step : word - step);
+    }
+}
+
 inline constexpr double radius = 0x1p-21;
 inline constexpr double acos_radius = 0x1p-42;
 inline constexpr double guard = 0x1p-118;

@@ -4,7 +4,7 @@ MPFR encloses the transcendental constants. All subsequent inequalities use
 exact rationals. No point sampling or native execution enters these bounds.
 """
 
-from math import comb, factorial
+from math import comb, factorial, nextafter
 from pathlib import Path
 import re
 
@@ -93,7 +93,7 @@ def log_cells(header):
 
 def log_bounds(src=SRC, far=False):
     backend = src / "elementary/kernels"
-    r = log_cells((backend.parent / "tables/log_tables.hpp").read_text(encoding="utf-8"))
+    r = log_cells((src / "core/backend/tables/log_tables.hpp").read_text(encoding="utf-8"))
     coeffs = array((backend.parent / "tables/minimax.hpp").read_text(encoding="utf-8"), "log_tail")
     require(len(coeffs) == 8, "log degree")
     # Bound the quantized polynomial against the convergent Taylor series.
@@ -208,7 +208,7 @@ def rotation_table(header, radius):
 
 def inverse_bounds(header):
     """Enclose the actual table with directed constants and rational derivatives."""
-    short = dict.fromkeys(("acos", "atan2", "single"), Q(0))
+    short = dict.fromkeys(("acos", "atan2", "single", "polar"), Q(0))
     worst = Q(0)
     pi = enclose(g.const_pi)
     shifted = words(header.split("acos_values[] {", 1)[1].split("};", 1)[0])
@@ -307,6 +307,13 @@ def inverse_bounds(header):
                 # A shifted atan2 base has magnitude > 3/4, t <= 1/128
                 # and its slope is at most 1. Include the low quotient.
                 short["atan2"] = max(short["atan2"], radius*max(Q(3, 2), factor) + 10000*U**2)
+                # The widened polar angle uses terms through degree five.
+                # In the first cell the odd tail scales with the input q.
+                # Elsewhere ratio bounds |t|/q. Every phase has magnitude
+                # >= atan(q) >= q/2. The factor on gamma allows for the
+                # base and signed linear term even when they partially cancel.
+                tail_ratio = max(d)*tail5*ratio/t
+                short["polar"] = max(short["polar"], 2*tail_ratio + 8*gamma(32))
     return worst, short
 
 
@@ -343,8 +350,8 @@ def refinement_bound(src):
     reduction = (n*split + U*n*c + U*(2*U + n*c*(1+U))) * 2**12
     require(reduction < Q(1, 2**87), "quadrant subtraction")
     require(reduction/2**12 < Q(1, 2**94), "large angle absolute error")
-    fixed = (src / "elementary/refinement/reduction.cpp").read_text(encoding="utf-8")
-    table = fixed.split("two_over_pi{", 1)[1].split("}", 1)[0]
+    constants = (src / "core/numeric/quadrants.hpp").read_text(encoding="utf-8")
+    table = constants.split("two_over_pi{", 1)[1].split("}", 1)[0]
     limbs = [int(word, 16) for word in re.findall(r"0x[0-9a-f]+", table)]
     integer = sum(word << (32*i) for i, word in enumerate(limbs))
     with g.context(precision=1536, round=g.RoundDown):
@@ -356,7 +363,8 @@ def refinement_bound(src):
     # Check the variable window for every possible exponent. Retaining 12
     # words keeps bits point and point+1. The 53-bit multiplier may amplify
     # the discarded tail. For skip=0 there is no truncation.
-    kept = int(fixed.split("int retained = ", 1)[1].split(";", 1)[0])
+    reducer = (src / "elementary/refinement/reduction.cpp").read_text(encoding="utf-8")
+    kept = int(reducer.split("int retained = ", 1)[1].split(";", 1)[0])
     for exponent in range(1, 1025):
         original = 1280 + 53 - exponent
         skip = max(0, original-kept)//32
@@ -426,7 +434,7 @@ def trig_bounds(src=SRC):
     radius = angle_reduction((src / "elementary/kernels/trig_kernel.hpp").read_text(encoding="utf-8"))
     radius += Q(1, 2**30)
     fused_reduction(source, radius)
-    rotation_table((src / "elementary/tables/circular_table.hpp").read_text(encoding="utf-8"), radius)
+    rotation_table((src / "core/backend/tables/circular_table.hpp").read_text(encoding="utf-8"), radius)
     t = Q(1, 320)
     require(radius < t, "Taylor radius")
     # ds is measured relative to |t|, dc in absolute units.
@@ -451,6 +459,11 @@ def trig_bounds(src=SRC):
         require(short[fn] < guard*(1-gamma(4)), f"short {fn} endpoints")
     single = (src / "elementary/scalar/single/angles.cpp").read_text(encoding="utf-8")
     require(short["single"] < constant(single, "float_inverse_guard"), "float inverse endpoints")
+    angles = (src / "elementary/kernels/single/angles.hpp").read_text(encoding="utf-8")
+    polar = (src / "elementary/kernels/complex_polar.hpp").read_text(encoding="utf-8")
+    require("float_arc<S>" in body_of(polar, "widened_angle") and "float_arc<Ops>" in single,
+            "shared scalar atan cell")
+    require(short["polar"] < constant(angles, "float_angle_guard") / 2, "widened polar angle")
     short_acos_edges(native)
     bounds["refined"] = refinement_bound(src)
     limits = (src / "elementary/kernels/rounding.hpp").read_text(encoding="utf-8")
@@ -460,7 +473,7 @@ def trig_bounds(src=SRC):
 def power_bounds(src=SRC):
     """Unscaled exp reconstruction and error amplification in y*ln(x)."""
     backend = src / "elementary/kernels"
-    tables = (backend.parent / "tables/log_tables.hpp").read_text(encoding="utf-8")
+    tables = (src / "core/backend/tables/log_tables.hpp").read_text(encoding="utf-8")
     extra = (backend.parent / "tables/power_refinement.hpp").read_text(encoding="utf-8")
     limits = (backend / "rounding.hpp").read_text(encoding="utf-8")
     r = log_cells(tables)
@@ -513,10 +526,10 @@ def power_bounds(src=SRC):
     return check_margins(limits, bounds)
 
 
-def atan_grid_bound(backend):
+def atan_grid_bound(src):
     """FMA atan, in units of the high word before the endpoint test."""
-    table = array((backend.parent / "tables/atan_grid.hpp").read_text(encoding="utf-8"), "atan_grid")
-    kernel = (backend / "avx2/angles.hpp").read_text(encoding="utf-8")
+    table = array((src / "core/backend/tables/atan_grid.hpp").read_text(encoding="utf-8"), "atan_grid")
+    kernel = (src / "elementary/kernels/avx2/angles.hpp").read_text(encoding="utf-8")
     body = kernel.split("unsigned grid_atan(", 1)[1].split("\n}", 1)[0]
     coeffs = [Q(int(a), int(b)) for a, b in re.findall(r"(-?\d+)\./(\d+)", body)]
     require(coeffs == [Q(1, 5), Q(-1, 3), Q(1, 9), Q(-1, 7)], "atan polynomial")
@@ -605,7 +618,10 @@ def acos_grid_bounds(backend):
     radius = Q(43, 250)
     tangent = Q(float(2**.5)-1)
     require((tangent + gamma(16))**2 < radius and len(atan) == 12, "vector atan radius")
-    path = re.sub(r"\s+", "", body_of(short, "float_angle"))
+    caller = re.sub(r"\s+", "", body_of(short, "float_angle"))
+    require("float_argument<binary,Ops>(n,d,Ops::less(b,a),x)" in caller
+            and "Ops::with_sign(v,y),float_angle_guard" in caller, "vector atan dispatch")
+    path = re.sub(r"\s+", "", body_of(short, "float_argument"))
     require("tables::atan_tail" in path and "V{1./5},V{-1./3}" in path
             and "constants::sqrt2<double>-1." in path, "vector atan polynomial")
     diff = [(Q((-1)**(k+3), 2*k+7)-(atan[k] if k < len(atan) else 0))*radius**k
@@ -626,7 +642,12 @@ def acos_grid_bounds(backend):
 def float_log_bounds(backend, radius, direct):
     """The reduction is exact for normalized binary32 significands. See fused_bounds."""
     kernel = (backend / "single/log256.hpp").read_text(encoding="utf-8")
-    body = kernel.split("V float_log_value(", 1)[1].split("\n}", 1)[0]
+    shared = (backend / "single/power.hpp").read_text(encoding="utf-8")
+    polar = (backend / "complex_polar.hpp").read_text(encoding="utf-8")
+    require("using math::float_log_value;" in kernel and
+            "float_log_value<S>(r, base, extra)" in body_of(polar, "widened_log"),
+            "shared widened log series")
+    body = shared.split("V float_log_value(", 1)[1].split("\n}", 1)[0]
     coeffs = [Q(int(a), int(b)) for a, b in re.findall(r"(-?\d+)\./(\d+)", body)]
     require(coeffs == [Q(1, 3), -HALF, Q(1, 5), Q(-1, 4)], "float log polynomial")
     tail = (backend / "avx2/fma.cpp").read_text(encoding="utf-8")
@@ -832,7 +853,7 @@ def vector_log_bounds(backend):
 def fused_bounds(src=SRC):
     """Bounds for the FMA endpoint test. See docs/fused-rounding.md."""
     backend = src / "elementary/kernels"
-    table = (backend.parent / "tables/fused_tables.hpp").read_text(encoding="utf-8")
+    table = (src / "core/backend/tables/fused_tables.hpp").read_text(encoding="utf-8")
     kernel = (backend / "fused_power.hpp").read_text(encoding="utf-8")
     packed, tails = array(table, "packed"), array(table, "tails")
     require(len(packed) == len(tails) == 1024 and int(packed[-1]) == 512, "FMA log table")
@@ -913,7 +934,7 @@ def fused_bounds(src=SRC):
     pow_guard = constant(kernel, "pow_guard")
     checks = {**acos_grid_bounds(backend), **vector_circle_bounds(backend),
               **float_log_bounds(backend, radius, direct), **vector_exp_bounds(backend), **vector_log_bounds(backend),
-              "grid_atan": atan_grid_bound(backend),
+              "grid_atan": atan_grid_bound(src),
               "grid_log": (log_error, constant(kernel, "log_guard")),
               "grid_direct": (direct_error, constant(kernel, "direct_guard")),
               "grid_exp": (fixed, constant(kernel, "exp_guard")),
@@ -1150,9 +1171,48 @@ def float_rotation_bounds(src):
             "float_tangent_cell_ratio": (ratio, Q(1))}
 
 
+def verify_origin_steps(text):
+    """Certify the first change from x, 1 or the nearest binary64 pi/2."""
+    def check(name, operation, sign, step, base=None, negative=False):
+        limit, cut = words(text.split(f"Transition {name}", 1)[1].split(";", 1)[0])
+        if negative:
+            cut = -constant(text, "arccosine_negative")
+
+        def change(a):
+            value = -a if negative else a
+            target = a if base is None else base
+            bounds = enclose(lambda: getattr(g, operation)(g.mpfr(value)))
+            return sorted(sign*(v-target) for v in bounds)
+
+        # The signed displacement of each odd function is convex and
+        # increasing on [0,limit]. Hence change(a)/a is nondecreasing.
+        # Below limit/2 the relative downward half-gap is at least U/2,
+        # even at a power of two or in the subnormal range.
+        if base is None:
+            require(limit/2 < cut < limit and step == limit*U, f"{name} last binade")
+            require(change(limit/2)[1] < limit*U/4, f"{name} identity interval")
+        else:
+            require(0 < cut < limit and change(Q(0))[0] > -step/2, f"{name} starting cell")
+        # From here on the gap is constant. Monotonicity reduces the
+        # whole interval to the values on either side of the transition
+        # and the far endpoint. All inequalities are strict.
+        before = Q(nextafter(float(cut), 0.))
+        require(change(before)[1] < step/2 < change(cut)[0], f"{name} transition")
+        require(change(limit)[1] < 3*step/2, f"{name} single step")
+
+    for name, operation, sign, exponent in (("sine", "sin", -1, 25), ("arcsine", "asin", 1, 25),
+                                            ("tangent", "tan", 1, 26), ("arctangent", "atan", -1, 26)):
+        check(name, operation, sign, U/2**exponent)
+    check("cosine", "cos", -1, U, Q(1))
+    for negative in (False, True):
+        check("arccosine", "acos", 1 if negative else -1, 2*U, Q(float.fromhex("0x1.921fb54442d18p+0")),
+              negative)
+
+
 def origin_bound(src):
     """Small corrections whose midpoint must be tested before renormalizing."""
     text = (src / "elementary/refinement/origin.hpp").read_text(encoding="utf-8")
+    verify_origin_steps(text)
     radius, cutoff, margin = (constant(text, name) for name in ("radius", "acos_radius", "guard"))
     require(0 < radius <= Q(1, 2**21) and 0 < cutoff <= Q(1, 2**42), "origin intervals")
     z = radius**2
@@ -1413,7 +1473,7 @@ def scalar_bounds(src=SRC):
     backend = src / "elementary/kernels"
     table = (backend.parent / "tables/scalar_tables.hpp").read_text(encoding="utf-8")
     kernel = (src / "elementary/scalar/fma.hpp").read_text(encoding="utf-8")
-    shared = (backend.parent / "tables/fused_tables.hpp").read_text(encoding="utf-8")
+    shared = (src / "core/backend/tables/fused_tables.hpp").read_text(encoding="utf-8")
     checks = {"origin": origin_bound(src),
               "scaled_exp": scaled_exp_bound(table, backend),
               "scalar_expm1": minus_one_bound(table, kernel),
@@ -1623,6 +1683,52 @@ def inverse_hyperbolic_bound(src=SRC):
     return largest
 
 
+def complex_pair_bounds(src=SRC):
+    """Four binary64 directions used in scalar complex rotations."""
+    kernel = src / "elementary/kernels"
+    pair = (kernel / "avx2/complex_pair.hpp").read_text(encoding="utf-8")
+    # trig_bounds and hyperbolic_bounds verify all the table pairs.
+    # Relative to the final value, control |f| and |r*g| separately.
+    # For non-axis circular cells the nearest nonzero centre is pi/512.
+    t = angle_reduction((kernel / "trig_kernel.hpp").read_text(encoding="utf-8"))
+    r = Q(1, 64)
+    pi = enclose(g.const_pi)
+    first = enclose(lambda: g.sin(g.mpfr(pi[0])/512))[0]
+    require(t < Q(1, 320) and first - t > Q(1, 350), "circular cell minimum")
+    # On nonzero sinh cells |r*g|/|sinh(x)| is largest at x=1/64.
+    # On the first cell f=0, and at all other centres |f|<=2.01|value|.
+    ratio = r*enclose(lambda: g.cosh(2*g.mpfr(r)))[1]/enclose(lambda: g.sinh(g.mpfr(r)))[0]
+    require(ratio < Q(1001, 1000) and 2*enclose(lambda: g.cosh(g.mpfr(r)))[1] < Q(201, 100),
+            "hyperbolic rotation weights")
+
+    def tail(x, f, rg):
+        # The first and second powers have explicit product residuals.
+        # The first uncorrected terms are g*r^3/6 and f*r^4/24.
+        # At most 32 roundings through the powers, Taylor FMAs, table
+        # factors, low-word accumulation and renormalization.
+        mass = (rg*x*x/6 + f*x**4/24)/(1-x*x)
+        truncation = (rg/factorial(11) + f/factorial(10))*x**10/(1-x*x)
+        return gamma(32)*mass + truncation + 512*U**2
+
+    # For a non-axis cell include the small first subtraction even
+    # if its result does not dominate the middle pi/2 limb. For a
+    # retained axis component |sin(t)|>=2^-14 the usual reduction bound
+    # applies. A tiny cosine in the tangent denominator only needs an
+    # absolute bound. At centre zero the reduction is exact.
+    small = gamma(3)*Q(667544, 256)*Q(1, 2**33)
+    reduction = max(350*small, Q(2**15, 2**106))
+    circle = tail(t, Q(21, 10), Q(11, 10)) + 8*U*t*t + reduction
+    sh = tail(r, Q(201, 100), Q(1001, 1000))
+    ch = tail(r, 1/(1-r), r/(1-r))
+    # d=cosh+cos >= 1/16. Divide the error budget by 1+1/d, since
+    # cosh/d <= 1+1/d and the absolute cosine error is at most circle.
+    # This also bounds the two-word quotient correction near a pole.
+    quotient = (max(sh, circle) + ch + circle)*(1+gamma(128)) + 8192*U**2
+    product = (circle + max(sh, ch))*(1+gamma(64)) + 512*U**2
+    return {"complex_rotation": (product, constant(pair, "rotation_guard")),
+            "complex_tangent": (quotient, constant(pair, "tangent_guard"))}
+
+
 def hyperbolic_bounds(src=SRC):
     """Relative errors. The log argument may be as close to one as 2^-28."""
     kernel = src / "elementary/kernels"
@@ -1756,7 +1862,7 @@ def hyperbolic_bounds(src=SRC):
                "native_hyperbolic": (packed, constant(native, "native_hyperbolic_guard")),
                "hyperbolic_grid": (grid_bound, constant(grid, "hyperbolic_grid_guard")),
                "hyperbolic": (first, direct), "hyperbolic_refined": (second, refined),
-               "hyperbolic_floor": (floor, absolute)}
+               "hyperbolic_floor": (floor, absolute), **complex_pair_bounds(src)}
     for name, (error, margin) in results.items():
         require(error < margin, f"{name} endpoint guard")
     return results

@@ -77,6 +77,10 @@ public:
     friend BigInt operator+(const BigInt& a, const BigInt& b) { return BigInt(a, b, false); }
     friend BigInt operator-(const BigInt& a, const BigInt& b) { return BigInt(a, b, true); }
     friend BigInt operator*(const BigInt&, const BigInt&);
+    // Counts must be nonnegative. Right shift rounds toward negative
+    // infinity, including when all magnitude bits have been discarded.
+    friend BigInt operator<<(const BigInt&, std::int64_t count);
+    friend BigInt operator>>(BigInt, std::int64_t count);
     // The C++ quotient truncates toward zero. The remainder has the dividend's sign.
     [[nodiscard]] std::pair<BigInt, BigInt> divmod(const BigInt& divisor) const;
     friend BigInt operator/(const BigInt& a, const BigInt& b) { return a.divmod(b).first; }

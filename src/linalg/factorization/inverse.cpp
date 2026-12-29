@@ -1,4 +1,5 @@
 #include "refinement.hpp"
+#include "linalg/structure.hpp"
 #include "core/numeric/compensated.hpp"
 #include "columns.hpp"
 #include "kernels/update.hpp"
@@ -21,9 +22,40 @@ inline double corrected(double value, double minus_step, double radius) noexcept
     return radius < midpoint_gap(result.hi, result.lo) ? result.hi : std::numeric_limits<double>::quiet_NaN();
 }
 
+// Only reflect certified values, and only for exactly symmetric matrices.
+bool symmetric(MatrixView<double> a) {
+    for (std::size_t i = 0; i < a.rows(); ++i)
+        for (std::size_t j = 0; j < i; ++j)
+            if (a(i, j) != a(j, i)) return false;
+    return true;
+}
+
+// Each job owns the upper entries in its columns and their transposes.
+// The corresponding lower off-diagonal blocks are skipped by the update.
+void reflect_columns(const Matrix<double>& x, const Matrix<double>& r, VectorView<double> radius,
+                     Matrix<double>& change, UpdateFn update, std::size_t offset, std::size_t cols,
+                     std::vector<unsigned char>& pending) {
+    const auto n = x.rows();
+    for (std::size_t j = offset; j < offset + cols; ++j) {
+        for (std::size_t i = 0; i <= j; ++i) {
+            auto value = corrected(x(i, j), change(i, j), radius[j]);
+            if (!radix::detail::is_finite(value) && i < j) {
+                // The transposed entry has an independent radius. Try
+                // its full dot product before requesting another solve.
+                double minus_step = 0;
+                update({1, 1, n, &minus_step, x.data() + j * n, r.data() + i, 1, n, n});
+                value = corrected(x(j, i), minus_step, radius[i]);
+            }
+            if (!radix::detail::is_finite(value)) pending[j] = 1;
+            change(i, j) = value;
+            if (i != j) change(j, i) = value;
+        }
+    }
+}
+
 // Use one absolute error bound per right-hand side.
 std::vector<unsigned char> inverse_step(const Matrix<double>& x, const Matrix<double>& r,
-                                        VectorView<double> radius, Matrix<double>& change) {
+                                        VectorView<double> radius, Matrix<double>& change, bool mirror) {
     const auto n = x.rows();
     std::vector<unsigned char> pending(n);
     const auto update = update_kernel();
@@ -32,15 +64,17 @@ std::vector<unsigned char> inverse_step(const Matrix<double>& x, const Matrix<do
             update({n, cols, n, change.data() + offset, x.data(), r.data() + offset, n, n, n});
         } else {
             memory::Workspace scratch;
-            constexpr auto panel_width = std::size_t{32};
+            const auto panel_width = mirror ? std::size_t{16} : std::size_t{32};
             auto* packed = scratch.get<double>(n * panel_width).data();
             for (auto first = offset; first < offset + cols; first += panel_width) {
                 const auto count = std::min(panel_width, offset + cols - first);
                 for (std::size_t i = 0; i < n; ++i)
                     std::copy_n(r.data() + i * n + first, count, packed + i * panel_width);
-                update({n, count, n, change.data() + first, x.data(), packed, n, n, panel_width});
+                update({mirror ? first + count : n, count, n, change.data() + first, x.data(), packed, n, n,
+                        panel_width});
             }
         }
+        if (mirror) return reflect_columns(x, r, radius, change, update, offset, cols, pending);
         for (std::size_t i = 0; i < n; ++i) {
             const auto* start = x.data() + i * n;
             auto* row = change.data() + i * n;
@@ -50,54 +84,42 @@ std::vector<unsigned char> inverse_step(const Matrix<double>& x, const Matrix<do
             }
         }
     });
+    // Propagate failures only once all column owners have finished.
+    if (mirror) {
+        for (std::size_t j = 0; j < n; ++j) {
+            if (!pending[j]) continue;
+            for (std::size_t i = 0; i < j; ++i)
+                if (!radix::detail::is_finite(change(j, i))) pending[i] = 1;
+        }
+    }
     return pending;
 }
 
-// For poorly scaled systems avoid coupling a small entry to the
-// largest component of the entire inverse. Here each residual has a
-// componentwise relative error below 2^-32 plus the underflow floor.
-std::vector<unsigned char> weighted_step(const Matrix<double>& x, const Matrix<double>& r,
-                                         VectorView<double> norms, double inverse, Matrix<double>& change) {
-    const auto n = x.rows();
-    const auto update = update_kernel();
-    auto magnitudes = MatrixAccess::output<double>(n, n);
-    for (std::size_t k = 0; k < n * n; ++k) magnitudes.data()[k] = -std::abs(r.data()[k]);
-    const double tiny = inverse * 0x1p-960 + 0x1p-970;
-    column_blocks(n, n, [&](std::size_t offset, std::size_t rows) {
-        constexpr std::size_t panel = 16;
-        memory::Workspace scratch;
-        auto* input = scratch.get<double>(2 * panel * n).data();
-        auto* bound = input + panel * n;
-        for (auto first = offset; first < offset + rows; first += panel) {
-            const auto count = std::min(panel, offset + rows - first);
-            const auto* from = x.data() + first * n;
-            auto* target = change.data() + first * n;
-            for (std::size_t k = 0; k < count * n; ++k) input[k] = std::abs(from[k]);
-            std::fill_n(bound, count * n, 0.);
-            update({count, n, n, target, from, r.data(), n, n, n});
-            update({count, n, n, bound, input, magnitudes.data(), n, n, n});
-            std::fill_n(input, count * n, 0.);
-            update({count, n, n, input, bound, magnitudes.data(), n, n, n});
-            for (std::size_t row = 0; row < count; ++row) {
-                const auto* scale = bound + row * n;
-                double sum = 0;
-                for (std::size_t j = 0; j < n; ++j) sum += input[row * n + j];
-                // A^-1 = X + XD + XD^2 + XD^2 (I-D)^-1 D.
-                // Bound the first two orders with |X||R| and |X||R|^2,
-                // and the rest with the latter's row sum and ||D_j||.
-                for (std::size_t j = 0; j < n; ++j) {
-                    const auto index = row * n + j;
-                    const auto radius = 0x1p-30 * scale[j] + 2 * input[index] + 4 * sum * norms[j] + tiny;
-                    target[index] = corrected(from[index], target[index], radius);
-                }
-            }
-        }
-    });
+std::vector<unsigned char> pending_columns(const Matrix<double>& change) {
+    const auto n = change.rows();
     std::vector<unsigned char> pending(n);
     for (std::size_t i = 0; i < n; ++i)
         for (std::size_t j = 0; j < n; ++j)
             if (!radix::detail::is_finite(change(i, j))) pending[j] = 1;
     return pending;
+}
+
+// A simultaneous permutation to block diagonal form preserves inverse
+// zeros between distinct blocks. Check exact zeros in A even when the
+// heuristic selecting the weighted path also counted small entries.
+void clear_separate_blocks(MatrixView<double> a, Matrix<double>& change,
+                           std::vector<unsigned char>& pending) {
+    if (std::find(pending.begin(), pending.end(), 1) == pending.end()) return;
+    const auto n = a.rows();
+    const auto groups = small_components(a, n - 1);
+    if (groups.size() < 2) return;
+    std::vector<std::size_t> block(n);
+    for (std::size_t k = 0; k < groups.size(); ++k)
+        for (auto i : groups[k]) block[i] = k;
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            if (block[i] != block[j]) change(i, j) = 0;
+    pending = pending_columns(change);
 }
 
 // Distinct first nonzeros form an upper triangle after permuting
@@ -148,24 +170,99 @@ std::optional<Triangle> triangular_order(MatrixView<double> a) {
 
 } // namespace
 
+// For poorly scaled systems avoid coupling a small entry to the
+// largest component of the entire inverse. Here each residual has a
+// componentwise relative error below 2^-32 plus the underflow floor.
+static void weighted_step(MatrixView<double> a, const Matrix<double>& x, const Matrix<double>& r,
+                          VectorView<double> norms, double inverse, Matrix<double>& change) {
+    const auto n = x.rows();
+    const auto update = update_kernel();
+    auto magnitudes = MatrixAccess::output<double>(n, n);
+    for (std::size_t k = 0; k < n * n; ++k) magnitudes.data()[k] = -std::abs(r.data()[k]);
+    const double tiny = inverse * 0x1p-960 + 0x1p-970;
+    column_blocks(n, n, [&](std::size_t offset, std::size_t rows) {
+        constexpr std::size_t panel = 16;
+        memory::Workspace scratch;
+        auto* input = scratch.get<double>(3 * panel * n).data();
+        auto* bound = input + panel * n;
+        auto* next = bound + panel * n;
+        for (auto first = offset; first < offset + rows; first += panel) {
+            const auto count = std::min(panel, offset + rows - first);
+            const auto* from = x.data() + first * n;
+            auto* target = change.data() + first * n;
+            for (std::size_t k = 0; k < count * n; ++k) input[k] = std::abs(from[k]);
+            std::fill_n(bound, count * n, 0.);
+            update({count, n, n, target, from, r.data(), n, n, n});
+            update({count, n, n, bound, input, magnitudes.data(), n, n, n});
+            std::fill_n(input, count * n, 0.);
+            update({count, n, n, input, bound, magnitudes.data(), n, n, n});
+            // Allow for the correction, then keep the distance still
+            // available before each entry reaches a rounding boundary.
+            for (std::size_t k = 0; k < count * n; ++k) {
+                const auto sum = numeric::sum(from[k], -target[k]);
+                const auto gap = midpoint_gap(sum.hi, sum.lo);
+                const auto mass = bound[k];
+                bound[k] = gap * (1 - 0x1p-40) - (0x1p-30 * mass + 2 * input[k] + tiny);
+                target[k] = sum.hi;
+                if (bound[k] <= 0 && mass > tiny * 0x1p60 && input[k] < mass * 0x1p-16) {
+                    const auto row = k / n, j = k % n;
+                    double total = 0;
+                    for (std::size_t col = 0; col < n; ++col) total += input[row * n + col];
+                    const auto entry = refine_entry(a, x.view(), r.view(), first + row, j, mass, input[k],
+                                                    4 * total * norms[j] + tiny);
+                    if (radix::detail::is_finite(entry)) {
+                        target[k] = entry;
+                        bound[k] = std::numeric_limits<double>::infinity();
+                    }
+                }
+            }
+            // D = I - A X, ||D|| < 1/4. Bound X D^p (I-D)^-1 D by
+            // 4 times the row sum of |X| |R|^p times ||R_j||. Extend
+            // only while the tail can affect a rounding decision.
+            for (unsigned power = 2;; ++power) {
+                bool more = false;
+                for (std::size_t row = 0; row < count; ++row) {
+                    double sum = 0;
+                    const auto base = row * n;
+                    for (std::size_t j = 0; j < n; ++j) sum += input[base + j];
+                    for (std::size_t j = 0; j < n; ++j) {
+                        auto& gap = bound[base + j];
+                        if (gap > 4 * sum * norms[j]) continue;
+                        if (gap > 0 && power < 18)
+                            more = true;
+                        else
+                            target[base + j] = std::numeric_limits<double>::quiet_NaN();
+                    }
+                }
+                if (!more) break;
+                std::fill_n(next, count * n, 0.);
+                update({count, n, n, next, input, magnitudes.data(), n, n, n});
+                for (std::size_t k = 0; k < count * n; ++k) bound[k] -= 2 * next[k];
+                std::swap(next, input);
+            }
+        }
+    });
+}
+
 // Certify components independently. The original refinement remains
 // available for any column containing an unresolved component.
 bool certify_inverse(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x,
                      const Substitution& system) {
     const auto n = a.rows();
-    if (n < 24 || n > 4096) return false;
+    if (n > 4096) return false;
     const auto [width, kernel] = layout(n);
     const double matrix = row_norm(a), inverse = row_norm(x.view());
     if (!(matrix > 0x1p-450 && matrix < 0x1p450 && inverse > 0x1p-450 && inverse < 0x1p450)) return false;
     const auto bias = 4 * matrix * inverse;
     constexpr std::size_t weighted_limit = 1024;
     const auto entries = a.storage();
-    const bool sparse = static_cast<std::size_t>(std::count(entries.begin(), entries.end(), 0.)) >= n * n / 3;
+    const bool sparse = static_cast<std::size_t>(std::count_if(entries.begin(), entries.end(), [&](double v) {
+                            return std::abs(v) < matrix * 0x1p-36;
+                        })) >= n * n / 3;
     const auto triangle = sparse ? triangular_order(a) : std::nullopt;
     // For a banded input, tiny off-band inverse entries would force a
     // second residual on most columns after the absolute error test.
-    const bool shifted =
-        n >= 32 && kernel && bias >= 1 && bias <= 256 && (!sparse || triangle || n > weighted_limit);
+    const bool shifted = kernel && bias >= 1 && bias <= 256 && (!sparse || triangle || n > weighted_limit);
     if (!shifted && n > weighted_limit) return false;
     std::optional<Residual> measured(std::in_place, n, n);
     auto& [r, norms, loss] = *measured;
@@ -179,21 +276,11 @@ bool certify_inverse(MatrixView<double> a, MatrixView<double> rhs, Matrix<double
                 refine_columns(a, rhs, x, system, true, {}, std::move(measured));
                 return true;
             }
-        pending = weighted_step(x, r, norms.span(), inverse, change);
+        weighted_step(a, x, r, norms.span(), inverse, change);
+        pending = pending_columns(change);
     } else {
-        const auto groups = n / width;
         const Correction work{a, x.view(), rhs, r.data(), norms.data(), bias};
-        execution::parallel_for(groups, n * n / (65536 / n), [&](std::size_t j) { kernel(work, j * width); });
-        // Run the last, overlapping group after all other writes finish.
-        if (n % width) kernel(work, n - width);
-
-        // A shifted FMA leaves <= 1.3*u*B. Each recovered low word
-        // is rounded once, then follows at most one panel of additions
-        // and one addition per panel. Include the last additions and
-        // an absolute term for underflow. Here 4*u^2 = 2^-104.
-        constexpr auto block = residual_panel;
-        const auto depth = std::min(n, block) + (n + block - 1) / block + 2;
-        const double absolute = n * depth * 0x1p-104 * bias + 0x1p-1000;
+        const double absolute = shifted_residuals({width, kernel}, work);
         const auto error = [&](double norm) { return absolute + 0x1p-50 * norm; };
         double defect = 0;
         for (auto norm : norms.span()) {
@@ -207,31 +294,14 @@ bool certify_inverse(MatrixView<double> a, MatrixView<double> rhs, Matrix<double
         // terms by column, and charge the rounding of the product XR.
         const double growth = 2 * defect + n * 0x1p-51;
         for (auto& v : norms.span()) v = b.inverse * (error(v) + growth * v) + 0x1p-970;
-        pending = inverse_step(x, r, norms.span(), change);
+        pending = inverse_step(x, r, norms.span(), change, n >= 192 && !sparse && symmetric(a));
     }
-    if (triangle) triangle->identify_zeros(change, pending);
-    if (std::find(pending.begin(), pending.end(), 1) != pending.end()) {
-        // Only an unshifted residual can be reused by the general solve.
-        if (shifted) measured.reset();
-        // Preserve the order of the original scalar tail and SIMD prefix.
-        const auto indices = active_columns(n, [&](std::size_t j) { return pending[j] != 0; });
-        if (indices.size() == n) {
-            refine_columns(a, rhs, x, system, true, b, std::move(measured));
-            for (std::size_t k = 0; k < x.span().size(); ++k)
-                if (radix::detail::is_finite(change.data()[k])) x.data()[k] = change.data()[k];
-            return true;
-        }
-        auto partial = gather(x.view(), indices);
-        const auto sub_rhs = gather(rhs, indices);
-        if (measured) measured->select(indices);
-        refine_columns(a, sub_rhs.view(), partial, system, true, b, std::move(measured));
-        for (std::size_t k = 0; k < indices.size(); ++k) {
-            const auto j = indices[k];
-            for (std::size_t i = 0; i < n; ++i)
-                if (!radix::detail::is_finite(change(i, j))) change(i, j) = partial(i, k);
-        }
-    }
-    x = std::move(change);
+    if (triangle)
+        triangle->identify_zeros(change, pending);
+    else if (sparse)
+        clear_separate_blocks(a, change, pending);
+    if (shifted) measured.reset();
+    finish_columns(a, rhs, x, system, true, b, std::move(change), pending, std::move(measured));
     return true;
 }
 

@@ -134,9 +134,19 @@ bool packed_product(const Operand<T>& a, const Operand<T>& b, std::span<T> resul
 template <Real T> bool gemm(const Operand<T>& a, const Operand<T>& b, std::span<T> result) {
     const auto m = a.rows(), n = b.cols(), k = a.cols();
     const bool regular = a.contiguous_rows() && b.contiguous_rows();
-    if (regular && m <= 8 && n <= panel_cols && k <= 16) return small_product(a, b, result);
     if (k > max_packed_depth) return false;
     const bool symmetric = transposes(a, b);
+#ifdef RADIX_HAS_AVX512
+    // Keep the short path on one worker. The ordinary planner can
+    // distribute larger products and reuse the packed panels.
+    if (a.contiguous_rows() && m <= 128 && n <= 128 && k <= 128 && n % 8 == 0 &&
+        (m * n * k < 65536 || execution::thread_limit() == 1) && backend::use_avx512() &&
+        direct512(a, b, result.data(), symmetric)) {
+        if (symmetric) reflect_upper(result, m);
+        return true;
+    }
+#endif
+    if (regular && m <= 8 && n <= panel_cols && k <= 16) return small_product(a, b, result);
     const auto [stride, rows, cols] = packing_plan(m, n, k);
     auto& cache = workspace_cache();
     Workspace local;

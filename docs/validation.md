@@ -62,10 +62,10 @@ python accuracy/check.py --stress --seed 728 --samples 32000 --json build/report
 - [整数边界检查](../accuracy/roots.py)穷举单精度立方根规格化区间 `[1,8)` 的 25,165,824 个输入。对 `hypot`，固定第一条边遍历 `[1,2)` 的 8,388,608 种尾数，第二条边取最靠近首个舍入中点的值及其两个邻点，合计 25,165,824 对，含 1,200 个精确中点。标量和连续数组逐项对照整数判定，另记标准库偏差。这组测试只覆盖特定边界，完整输入空间还包括其他尾数组合。推导见[平方根与舍入](rounding-bounds.md#cpu-斜边和二范数)，其他指数、次正规数、符号和特殊值另有 [MPFR 对照](../accuracy/test_extended.py)。上面的命令使用 Windows 多配置路径。单配置构建时改用 `build/native/benchmarks/radix_compare`。
 - [单精度扫描](../accuracy/sweep32.py)逐个检查 23 个一元函数实数定义域内的有限 binary32 位模式，包含正负零与有规定结果的边界。`--stride 1` 覆盖 79,121,350,667 个函数与输入组合，`verify full` 取步长 1009。用 `--ops exp2 log1p` 可以缩小范围。每个输入分别执行 Radix 标量、数组和独立的 binary64 标准库初筛。`sinpi` 与 `cospi` 先在半圈单位中归约。三者有分歧或初筛值接近单精度舍入中点时才调用有向 MPFR 复核。报告中的 `screen` 为初筛偏差，任一 `scalar` 或 `array` 偏差会使检查失败。未触发复核的位置仅代表交叉检查一致，不能视为全域正确舍入证明。
   本机 Windows x64 在默认分派、设置 `RADIX_DISABLE_AVX512=1` 和设置 `RADIX_DISABLE_FMA=1` 三种配置下分别完成了步长为 1 的扫描。每种配置触发 MPFR 4.2.2 复核 7,792 次，标量和数组结果均与复核一致，双精度初筛有 37 次偏差。关闭 FMA 的构建仍可用不依赖 FMA 的向量指令。
-- [精确累加器](../tests/cpp/test_exact.cpp)对照任意精度整数，检查次正规数、溢出、商和平方根的舍入中点。[方程组测试](../accuracy/test_systems.py)用精确分数独立求解接近奇异的二进制有理数系统，比较行列式、逆、解、均值和复数除法。
+- [精确累加器](../tests/cpp/test_exact.cpp)对照任意精度整数，检查次正规数、溢出、商和平方根的舍入中点。[方程组测试](../accuracy/test_systems.py)用精确分数独立求解接近奇异的二进制有理数系统，比较行列式、逆、解、均值和复数除法。测试还覆盖行置换与指数跨度较大的右端项、几乎成比例的列、次正规行列式的舍入中点，以及用整数递推式独立求出的三对角矩阵逆。
 - [正交分解](../accuracy/orthogonal.py)按矩阵规模和输入精度检查对称特征方程、QR 和 SVD 重构、左右正交性、奇异值和最小二乘。极端缩放、秩亏、空维度及指定截断值另见[矩形矩阵测试](../tests/python/test_orthogonal.py)与[对称矩阵测试](../tests/python/test_symmetric.py)。
 - [复数初等函数](../accuracy/test_extended.py)对照 MPC 检查 `exp2` 的整段指数范围和相位切换点。计算参考值时，精度比输入格式的最大指数多 512 位。对指数、正余弦和双曲函数的溢出样本，逐个比较实部和虚部，防止一个分量溢出掩盖另一个分量的误差。
-- `python -m pytest -q accuracy/test_extended.py -k complex` 还覆盖七种双精度复函数的最终舍入、用 `sincos` 的任一输出覆盖输入、实轴上的正负零和 `expm1` 实部严重相消。针对相消，取 `x = -log(cos(y))` 的浮点邻值，另对单精度构造 `x = y²/2`。参考计算分别使用 384 和 512 位 MPC，逐分量核对。原生测试也保留了无需 Python 的固定样本。
+- `python -m pytest -q accuracy/test_extended.py -k complex` 覆盖单、双精度复数乘除和初等函数的逐分量舍入、用 `sincos` 的任一输出覆盖输入、实轴上的正负零和 `expm1` 实部严重相消。针对相消，取 `x = -log(cos(y))` 的浮点邻值，另对单精度构造 `x = y²/2`。参考计算分别使用 384 和 512 位 MPC，逐分量核对。原生测试也保留了无需 Python 的固定样本。
 - [设备归约](../tests/python/test_backend_precision.py)覆盖实数范数、广播内积、共轭点积及跨主机复核。[均值测试](../tests/python/test_mean.py)包括先舍入再相除会丢失精度的反例。
 - [自适应舍入测试](../tests/cpp/test_adaptive.cpp) 直接调用多字浮点区间和整数区间，强制覆盖多轮加精，检查 `atan2` 极小比值、幂的精确中点、指数的上下溢和对数的相消。另用 [BigInt 独立核对多字浮点运算](../tests/cpp/test_multiword.cpp)，覆盖 512 组随机有效数、相消、对齐丢位、倒数、次正规中点及溢出判定。
 - [Python 测试](../tests/python) 检查数值、形状、类型提升、广播、非连续输入、跨语言异常和原生数组生命周期。
@@ -88,6 +88,34 @@ NaN 检查分类，无穷大检查符号。目标结果为零时，实际结果�
 | --- | ---: |
 | 五个数学常量、全部 `arithmetic` 运算、`sqrt` | 0 |
 | 指数、对数、幂、三角与反三角函数 | 1 |
+
+## 实数与复数逐分量检查
+
+[逐元素检查程序](../accuracy/elementwise.py)使用 [MPFR 实数参考值](../accuracy/real_inputs.py)和 [MPC 复数参考值](../accuracy/complex_inputs.py)，分别舍入到目标格式。它逐位比较自动分派、强制标量和 CPU 张量计划的结果。加上 `--devices` 后，在每台支持目标精度的设备上再测直接调用和常驻设备的张量计划。检查区分正零和负零，NaN 比较所在分量，忽略符号及载荷。用同一份脚本和相同的 NumPy、gmpy2 版本运行两次，每次分别加载待测的 Radix 安装。第一次保存输入与旧版结果，第二次先核对输入，再与独立计算的 MPC 或 MPFR 参考值比较。
+
+```sh
+python -m accuracy.elementwise --domain real --devices --samples 8192 --save build/real-before.npz --csv build/real-before.csv
+python -m accuracy.elementwise --domain real --devices --samples 8192 --compare build/real-before.npz --csv build/real-after.csv --strict
+python -m accuracy.elementwise --domain complex --samples 32768 --save build/before.npz --csv build/before.csv
+python -m accuracy.elementwise --domain complex --samples 32768 --compare build/before.npz --csv build/after.csv --strict
+python -m accuracy.elementwise --domain complex --devices --samples 4096 --csv build/devices.csv --strict
+python -m accuracy.elementwise --domain complex --only polar --devices --samples 32768 --csv build/polar.csv --strict
+```
+
+用 `--device-index 0 2` 可只比较指定编号的设备。`--only arithmetic` 限定基本运算，`--only elementary` 限定初等函数。实数样本包含正常数、次正规数、无穷、NaN、整数幂、四分之一周期附近的输入和溢出边界。`floor_divide` 使用精确有理数求整商后舍入。`multiply_add` 和 `fma` 分别按两次和一次舍入验证。
+
+[设备全域扫描](../accuracy/device_sweep.py)逐批比较 CPU 与设备的单精度输出，任何差异都会使程序以非零状态退出。默认跨步抽样，`--stride 1` 遍历每个实数定义域内所有有限的 binary32 输入。每个函数、每台设备至多用 MPFR 复核前 4,096 个差异，可用 `--audit` 调整数量。报告中 `mpfr` 是实际复核数。两端位模式一致的部分没有逐点经过 MPFR 认证。
+
+```sh
+python -m accuracy.device_sweep --devices 0 --ops sinpi cospi --stride 1 --json build/turns.json
+python -m accuracy.device_sweep --stride 1 --json build/all-devices.json
+```
+
+在 Windows 11 上以 `--stride 1` 扫描 23 个单精度实函数。GeForce RTX 4050 Laptop GPU 的 OpenCL 和 CUDA、AMD Radeon Graphics（gfx1103）的 OpenCL 和 HIP 各检查 79,121,350,667 个结果。合计 316,485,402,668 次比较，含正负零在内，和 CPU 的逐位差异为 0。由于没有差异，这次扫描调用 MPFR 0 次。各函数的输入数与差异数见[扫描记录](measurements/elementary-f32-devices.csv)。
+
+单独验证当前安装时可省去 `--compare`。跨版本对照要保持设备序号、采样数和所选运算一致。若需比较设备结果，保存和读取快照时都要加上 `--devices`。`inexact` 是与参考值不同的分量数，`max_steps` 是按浮点位模式排序的最大间距。跨版本比较中的 `improved` 与 `worse` 分别统计间距缩小和增大的数量。只要有一个分量或执行路径与预期不符，`--strict` 就会以非零状态退出。
+
+样本包含乘积相消、次正规数中点、分支切线、单位圆附近的点和接近最大有限值的指数。对超大复数幂，参考计算先用高精度计算相位，单独判断各分量的溢出。`--only arithmetic` 只测复数乘除。`--only polar` 用 MPFR 直接舍入到目标精度，分别核对 `complex.abs` 与 `elementary.hypot`、`complex.angle` 与 `elementary.atan2`。两类样本都包含在默认检查中。通过有限样本不能证明整个定义域正确舍入。
 
 ## 解析误差界
 

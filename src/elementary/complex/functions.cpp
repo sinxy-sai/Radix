@@ -1,4 +1,5 @@
-#include "values.hpp"
+#include "operations.hpp"
+#include <radix/elementary.hpp>
 #include <radix/arithmetic.hpp>
 #include "core/backend/complex.hpp"
 #include "core/backend/simd/features.hpp"
@@ -23,38 +24,11 @@ void rotations(VectorView<T> x, std::span<T> out, std::span<T> second = {}) {
     backend::complex_blocks(x.size(), 4096, [&](std::size_t first, std::size_t count) {
         const auto end = first + count;
         std::size_t base = first;
-        if constexpr (std::same_as<T, Complex<double>>) {
 #ifdef RADIX_HAS_FMA
-            if (count >= 4 && backend::use_fma())
-                base += detail::rotation256<Op>(x.data() + first, out.data() + first,
-                                                second.empty() ? nullptr : second.data() + first, count);
+        if (count >= 4 && backend::use_fma())
+            base += detail::rotation256<Op>(x.data() + first, out.data() + first,
+                                            second.empty() ? nullptr : second.data() + first, count);
 #endif
-        } else {
-            constexpr bool swap = detail::imaginary_phase<Op>;
-            for (; end - base >= 16; base += std::min(tile, end - base)) {
-                const auto n = std::min(tile, end - base);
-                alignas(64) double phase[tile], scale[tile], s[tile], c[tile], f[tile], g[tile];
-                for (std::size_t i = 0; i < n; ++i) {
-                    phase[i] = detail::phase_argument<Op>(x[base + i]);
-                    scale[i] = swap ? x[base + i].real() : x[base + i].imag();
-                }
-                sincos_into<double>({phase, n}, {s, n}, {c, n});
-                if constexpr (Op == ComplexOp::exp2)
-                    exp2_into<double>({scale, n}, {f, n});
-                else if constexpr (detail::exponential_rotation<Op>)
-                    exp_into<double>({scale, n}, {f, n});
-                else {
-                    sinh_into<double>({scale, n}, {f, n});
-                    cosh_into<double>({scale, n}, {g, n});
-                }
-                for (std::size_t i = 0; i < n; ++i) {
-                    const auto v = detail::compose<Op>(x[base + i], s[i], c[i], f[i],
-                                                       detail::exponential_rotation<Op> ? 0. : g[i]);
-                    out[base + i] = v.first;
-                    if constexpr (Op == ComplexOp::sincos) second[base + i] = v.second;
-                }
-            }
-        }
         for (auto i = base; i < end; ++i) {
             const auto v = detail::rotate<Op>(x[i]);
             out[i] = v.first;
@@ -140,51 +114,4 @@ RADIX_COMPLEX_PAIR(Complex<float>);
 RADIX_COMPLEX_PAIR(Complex<double>);
 #undef RADIX_COMPLEX_PAIR
 
-template <ComplexScalar T> T pow(T x, T y) noexcept {
-    return y == T{} ? T{1} : static_cast<T>(std::pow(Complex<double>(x), Complex<double>(y)));
-}
-template <ComplexScalar T> void pow_into(VectorView<T> x, VectorView<T> y, std::span<T> out) {
-    backend::check_complex(x, y, out);
-    backend::complex_blocks(out.size(), 2048, [&](std::size_t first, std::size_t count) {
-        for (std::size_t i = first; i < first + count; ++i)
-            out[i] = elementary::pow<T>(x[x.size() == 1 ? 0 : i], y[y.size() == 1 ? 0 : i]);
-    });
-}
-RADIX_COMPLEX_BINARY(pow);
-
-#define RADIX_COMPLEX_FUNCTION(name, expression)                                                             \
-    template <ComplexScalar T> T name(T x) noexcept {                                                        \
-        return expression;                                                                                   \
-    }                                                                                                        \
-    template <ComplexScalar T> void name##_into(VectorView<T> x, std::span<T> out) {                         \
-        backend::check_complex(x, out);                                                                      \
-        backend::complex_blocks(x.size(), 2048, [&](std::size_t first, std::size_t count) {                  \
-            for (std::size_t i = first; i < first + count; ++i) out[i] = elementary::name<T>(x[i]);          \
-        });                                                                                                  \
-    }                                                                                                        \
-    RADIX_COMPLEX_UNARY(name)
-
-template <ComplexScalar T> T sqrt(T x) noexcept {
-    return detail::complex_sqrt(x);
-}
-template <ComplexScalar T> void sqrt_into(VectorView<T> x, std::span<T> out) {
-    backend::check_complex(x, out);
-    backend::complex_blocks(x.size(), 4096, [&](std::size_t first, std::size_t count) {
-        auto i = first;
-#ifdef RADIX_HAS_FMA
-        if (count >= 4 && backend::use_fma())
-            i += detail::complex_sqrt256(x.data() + first, out.data() + first, count);
-#endif
-        for (; i < first + count; ++i) out[i] = detail::complex_sqrt(x[i]);
-    });
-}
-RADIX_COMPLEX_UNARY(sqrt);
-
-RADIX_COMPLEX_FUNCTION(asin, detail::wide_unary(x, [](auto z) { return std::asin(z); }));
-RADIX_COMPLEX_FUNCTION(acos, detail::wide_unary(x, [](auto z) { return std::acos(z); }));
-RADIX_COMPLEX_FUNCTION(atan, detail::wide_unary(x, [](auto z) { return std::atan(z); }));
-RADIX_COMPLEX_FUNCTION(asinh, detail::wide_unary(x, [](auto z) { return std::asinh(z); }));
-RADIX_COMPLEX_FUNCTION(acosh, detail::wide_unary(x, [](auto z) { return std::acosh(z); }));
-RADIX_COMPLEX_FUNCTION(atanh, detail::wide_unary(x, [](auto z) { return std::atanh(z); }));
-#undef RADIX_COMPLEX_FUNCTION
 } // namespace radix::elementary

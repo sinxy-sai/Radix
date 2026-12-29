@@ -127,6 +127,33 @@ def test_matrix_partial_sum_check(simd):
                 np.testing.assert_array_equal(la.vecmat(x, a.T.copy()), ref)
 
 
+@pytest.mark.parametrize("k,n", [(8, 320), (17, 336), (129, 512), (521, 1280)])
+def test_vecmat_wide_panels(k, n):
+    # Include row padding, a partial group of eight rows and the two
+    # halves of the final 16-column packet.
+    f = np.finfo(np.float32)
+    rng = np.random.default_rng(k + n)
+    x = rng.standard_normal(k, dtype=np.float32)
+    a = rng.standard_normal((k, n+3), dtype=np.float32)[:, :n]
+    x[[0, 1, -2, -1]] = [1, 1, -.5, 1]
+    a[:, -16:] = 0
+    a[0, -16:-14] = 1
+    a[1, -16:-14] = f.eps/2
+    a[-1, -16:-14] = [f.smallest_subnormal, -f.smallest_subnormal]
+    a[-2, -8] = f.smallest_subnormal
+    a[0, -7], a[1, -7], a[-1, -7] = f.max, -f.max, f.smallest_subnormal
+    a[-1, -2:] = [-np.inf, np.nan]
+    with core.execution(simd="scalar", threads=1):
+        expected = la.vecmat(x, a)
+    assert expected[-16] == 1 + f.eps and expected[-15] == 1
+    assert expected[-7] == f.smallest_subnormal
+    for threads in (1, 4):
+        with core.execution(threads=threads):
+            actual = la.vecmat(x, a)
+        np.testing.assert_array_equal(actual, expected)
+        assert actual[-8] == 0 and np.signbit(actual[-8])
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_matvec_batches(dtype):
     rng = np.random.default_rng(932)
@@ -473,6 +500,39 @@ def test_gemm_exact_grid_and_rejection(k):
     b.fill(0)
     b[[0, 1, -1], :] = [[1], [-1], [2.**-60]]
     np.testing.assert_array_equal(la.matmul(a, b), 2.**-60)
+
+
+@pytest.mark.parametrize("dtype,k", [(np.float32, 24), (np.float64, 25)])
+@pytest.mark.parametrize("layout", ["padded", "transposed", "reversed"])
+def test_short_gemm_panels(dtype, k, layout):
+    # Include the final eight columns of a 16+8 split. The NaNs in
+    # row padding must not enter a dot product or the grid test.
+    m, n = 16, 24
+    a = np.full((m, k + 3), np.nan, dtype)[:, :k]
+    if layout == "padded":
+        b = np.full((k, n + 5), np.nan, dtype)[:, :n]
+    else:
+        b = np.full((n, k + 5), np.nan, dtype)[:, :k].T
+        if layout == "reversed":
+            b = b[:, ::-1]
+    rng = np.random.default_rng(517)
+    a[:] = rng.integers(-32, 33, size=a.shape)
+    b[:] = rng.integers(-32, 33, size=b.shape)
+    np.testing.assert_array_equal(la.matmul(a, b), a.astype("i8") @ b.astype("i8"))
+    np.testing.assert_array_equal(la.matmul(b.T, b), b.T.astype("i8") @ b.astype("i8"))
+
+    # Break the grid in the last column. Rounding the first two
+    # products as a single double would erase the entire result.
+    a.fill(1)
+    b.fill(0)
+    b[0], b[-1] = 1, -1
+    b[1, -1] = 2.**-65
+    result = la.matmul(a, b)
+    np.testing.assert_array_equal(result[:, -1], 2.**-65)
+    assert not result[:, :-1].any() and not np.signbit(result[:, :-1]).any()
+    b[1, -1] = np.nan
+    result = la.matmul(a, b)
+    assert np.isnan(result[:, -1]).all() and not result[:, :-1].any()
 
 
 @pytest.mark.parametrize("wide", [False, True])

@@ -3,6 +3,7 @@
 #include <limits>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <stdexcept>
 
 namespace radix::gpu {
@@ -80,6 +81,12 @@ public:
 
 namespace {
 
+#ifdef _WIN32
+// Neither importing the extension nor shutting it down should probe a GPU.
+enum class CacheState { unused, active, stopping };
+std::atomic<CacheState> cache_state{CacheState::unused};
+#endif
+
 struct Discovery {
     Drivers drivers;
     std::vector<BackendStatus> status;
@@ -125,6 +132,11 @@ const Discovery& discovery() {
         probe("metal", nullptr);
 #endif
         for (auto& d : result.drivers) d->pool = std::make_shared<Pool>(d->desc.bytes);
+#ifdef _WIN32
+        auto expected = CacheState::unused;
+        if (!cache_state.compare_exchange_strong(expected, CacheState::active))
+            for (auto& d : result.drivers) d->pool->trim(0);
+#endif
         return result;
     }();
     return value;
@@ -135,6 +147,15 @@ const Drivers& drivers() {
 }
 
 } // namespace
+
+#ifdef _WIN32
+void stop_buffer_cache() noexcept {
+    // Releasing a large pool can start driver work. Do it before DLL
+    // detach, and prevent arrays still alive at exit from refilling it.
+    if (cache_state.exchange(CacheState::stopping) == CacheState::active)
+        for (auto& d : drivers()) d->pool->trim(0);
+}
+#endif
 
 Driver& driver(int device) {
     if (device < 0 || static_cast<std::size_t>(device) >= drivers().size())
@@ -224,33 +245,34 @@ Memory upload_parameters(Driver& d, const KernelCode& code) {
     return params;
 }
 
-void launch(Driver& d, const std::string& text, void* params, std::span<void* const> args, std::size_t count,
+void launch(Driver& d, KernelKey& key, void* params, std::span<void* const> args, std::size_t count,
             unsigned block) {
     std::array<void*, max_kernel_buffers> bound;
     if (args.size() >= bound.size()) throw ShapeError("too many GPU kernel arguments");
     bound[0] = params;
     std::copy(args.begin(), args.end(), bound.begin() + 1);
-    d.launch(text, std::span{bound}.first(1 + args.size()), count, block);
+    d.launch(key, std::span{bound}.first(1 + args.size()), count, block);
 }
 } // namespace
 
-void submit(Driver& d, const KernelCode& code, std::span<void* const> args, std::size_t count,
+void submit(Driver& d, KernelCode code, std::span<void* const> args, std::size_t count,
             unsigned block) {
     std::lock_guard lock(d.mutex);
     auto params = upload_parameters(d, code);
-    launch(d, code.text, params.get(), args, count, block);
+    KernelKey key(std::move(code.text));
+    launch(d, key, params.get(), args, count, block);
 }
 
 void detail::PreparedLaunch::initialize(Driver& d, KernelCode code) {
     std::lock_guard lock(d.mutex);
     params_ = upload_parameters(d, code);
-    text_ = std::move(code.text);
+    key_ = KernelKey(std::move(code.text));
 }
 
 void detail::PreparedLaunch::invoke(Driver& d, std::span<void* const> args, std::size_t count,
-                                    unsigned block) const {
+                                    unsigned block) {
     std::lock_guard lock(d.mutex);
-    launch(d, text_, params_.get(), args, count, block);
+    launch(d, key_, params_.get(), args, count, block);
 }
 
 } // namespace radix::gpu

@@ -11,32 +11,27 @@ template <Real T> Matrix<T> cholesky(MatrixView<T> a) {
     const auto n = a.rows();
     const auto simd = backend::use_fma();
     const auto l = result.view();
-    if (detail::diagonal(l)) {
-        for (std::size_t i = 0; i < n; ++i) {
-            if (!(l(i, i) > 0)) throw LinAlgError("matrix is not positive definite");
-            result(i, i) = std::sqrt(l(i, i));
-        }
+    const auto [peak, is_diagonal] = detail::check_symmetry(l, "Cholesky requires a symmetric matrix");
+    for (std::size_t i = 0; i < n; ++i)
+        if (!(l(i, i) > 0)) throw LinAlgError("matrix is not positive definite");
+    if (is_diagonal) {
+        for (std::size_t i = 0; i < n; ++i) result(i, i) = std::sqrt(l(i, i));
         return detail::cast_result<T>(std::move(result));
     }
-    double peak = 0;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (!(a(i, i) > 0)) throw LinAlgError("matrix is not positive definite");
-        peak = std::max(peak, static_cast<double>(a(i, i)));
-        for (auto j = i + 1; j < n; ++j) {
-            if (a(i, j) != a(j, i)) throw LinAlgError("Cholesky requires a symmetric matrix");
-            peak = std::max(peak, std::abs(static_cast<double>(a(i, j))));
-        }
-    }
 
+    std::size_t first = 0;
 #ifdef RADIX_HAS_FMA
-    // Every term in a checked row has magnitude <= 4*peak. Revert to
-    // independent dot products if the bound or its scale ever fails.
-    const double entry_limit = 2 * std::sqrt(peak);
-    const bool scaled = peak >= 0x1p-800 && peak <= 0x1p800 && n <= (1u << 20);
-    double bias = simd && scaled ? 32 * static_cast<double>(n + 1) * peak : 0.;
+    if (simd && n >= 8 && n <= (1u << 20) && peak >= 0x1p-800 && peak <= 0x1p800) {
+#ifdef RADIX_HAS_AVX512
+        if (backend::use_avx512())
+            first = detail::cholesky512(result.data(), n, peak);
+        else
+#endif
+            first = detail::cholesky256(result.data(), n, peak);
+    }
 #endif
     bool reviewed = false;
-    for (std::size_t k = 0; k < n; ++k) {
+    for (std::size_t k = first; k < n; ++k) {
         const auto row = l.row(k).first(k);
         const auto r = detail::residual(a(k, k), row, row, simd);
         if (!reviewed && r <= a(k, k) * 0x1p-30) {
@@ -60,22 +55,11 @@ template <Real T> Matrix<T> cholesky(MatrixView<T> a) {
         const double pivot = std::sqrt(r);
         result(k, k) = pivot;
 
-        // While constructing L, store L^T in the upper triangle. The
-        // current row and all prior rows are then contiguous in memory.
-        auto j = k + 1;
-#ifdef RADIX_HAS_FMA
-        if (bias && j + 4 <= n) j = detail::cholesky_row(result.data(), n, k, bias);
-#endif
-        for (; j < n; ++j) {
+        // Use only the untouched input and the completed columns of
+        // the lower triangle, even when a panel stopped partway through.
+        for (auto j = k + 1; j < n; ++j) {
             const auto other = l.row(j).first(k);
-            result(k, j) = detail::residual(a(k, j), row, other, simd) / pivot;
-        }
-        for (auto i = k + 1; i < n; ++i) {
-            const auto v = result(k, i);
-            result(i, k) = v;
-#ifdef RADIX_HAS_FMA
-            if (!(std::abs(v) <= entry_limit)) bias = 0.;
-#endif
+            result(j, k) = detail::residual(a(k, j), row, other, simd) / pivot;
         }
     }
     for (std::size_t i = 0; i < n; ++i) std::fill_n(result.data() + i * n + i + 1, n - i - 1, 0.);

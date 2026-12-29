@@ -48,6 +48,14 @@ private:
     T special_{};
 };
 
+// Round a*b+c*d for finite inputs without reserving storage for
+// arbitrarily many summands. The two products may overflow or underflow.
+template <Real T> [[nodiscard]] T rounded_pair(T a, T b, T c, T d) noexcept;
+
+// Finite inputs with a nonzero numerator and non-axial denominator.
+// The caller resolves signed zeros for the remaining cases.
+template <Real T> [[nodiscard]] Complex<T> rounded_division(Complex<T>, Complex<T>) noexcept;
+
 // Same integer midpoint test as ExactSum<double>::root(), specialized
 // for two squares with bounded relative alignment.
 [[nodiscard]] double exact_hypot(double x, double y) noexcept;

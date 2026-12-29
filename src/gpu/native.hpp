@@ -2,7 +2,7 @@
 #include "driver.hpp"
 #include "library.hpp"
 #include <limits>
-#include <unordered_map>
+#include <array>
 
 namespace radix::gpu {
 
@@ -29,10 +29,27 @@ inline void check_native(int status, const char* action) {
     if (status) throw std::runtime_error(std::string(action)+" failed ("+std::to_string(status)+")");
 }
 
+// Both drivers take the address of each argument on the host. Keep
+// those addresses stable until launch without allocating per buffer.
+template<std::size_t N>
+struct LaunchArguments {
+    std::array<void*, N> values;
+    std::array<void*, N + 1> addresses;
+    explicit LaunchArguments(std::span<void* const> params) {
+        if (params.size() > N) throw ShapeError("too many GPU kernel arguments");
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            values[i] = params[i];
+            addresses[i] = &values[i];
+        }
+    }
+    LaunchArguments(const LaunchArguments&) = delete;
+    LaunchArguments& operator=(const LaunchArguments&) = delete;
+};
+
 template<class Context>
 struct Native : Driver {
     struct Module { void *handle{}, *function{}; };
-    std::unordered_map<std::string, Module> modules;
+    KernelCache<Module> modules;
     const ModuleApi& api;
     Context context;
 
@@ -41,7 +58,7 @@ struct Native : Driver {
 
     ~Native() override {
         if (!context.enter()) return;
-        for (auto& item : modules) api.unload(item.second.handle);
+        modules.clear([&](Module m) { api.unload(m.handle); });
         context.leave();
     }
 
@@ -68,38 +85,34 @@ struct Native : Driver {
 
     virtual std::vector<char> compile(const std::string&) = 0;
 
-    void launch(const std::string& src, std::span<void* const> params,
+    void launch(KernelKey& key, std::span<void* const> params,
                 std::size_t count, unsigned block) override {
         Scope scope(context);
         if (!block) block = 128;
         const auto grid = 1 + (count-1)/block;
         if (grid > static_cast<std::size_t>(std::numeric_limits<int>::max()))
             throw ShapeError("GPU grid exceeds driver limit");
-        auto it = modules.find(src);
-        if (it == modules.end()) {
+        auto* hit = modules.find(key);
+        if (!hit) {
             ++stats.compilations;
-            auto binary = compile(src);
+            auto binary = compile(*key.text);
             Module module;
             check_native(api.load(&module.handle, binary.data()),"GPU module load");
             try {
                 check_native(api.lookup(&module.function,module.handle,"run"),"GPU kernel lookup");
-                if (modules.size() >= 64) {
-                    auto old = modules.begin();
+                hit = &modules.insert(key, module, [&](Module old) {
                     check_native(api.sync(),"GPU module eviction");
                     ++stats.synchronizations;
-                    api.unload(old->second.handle);
-                    modules.erase(old);
-                }
-                it = modules.emplace(src,module).first;
+                    api.unload(old.handle);
+                });
             } catch (...) {
                 api.unload(module.handle);
                 throw;
             }
         }
-        std::vector<void*> values(params.begin(),params.end()), args;
-        for (auto& ptr : values) args.push_back(&ptr);
-        check_native(api.launch(it->second.function,static_cast<unsigned>(grid),1,1,block,1,1,
-                                0,nullptr,args.data(),nullptr),"GPU kernel launch");
+        LaunchArguments<max_kernel_buffers> args(params);
+        check_native(api.launch(hit->function,static_cast<unsigned>(grid),1,1,block,1,1,
+                                0,nullptr,args.addresses.data(),nullptr),"GPU kernel launch");
         ++stats.launches;
     }
 };

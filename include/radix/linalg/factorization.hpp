@@ -35,8 +35,8 @@ public:
     template <Real T> [[nodiscard]] Buffer<T> solve(VectorView<T> rhs) const;
     template <Real T> [[nodiscard]] Matrix<T> solve(MatrixView<T> rhs) const;
     template <Real T = double> [[nodiscard]] Matrix<T> inverse() const;
-    [[nodiscard]] double det() const noexcept;
-    [[nodiscard]] std::pair<int, double> slogdet() const noexcept;
+    [[nodiscard]] double det() const;
+    [[nodiscard]] std::pair<int, double> slogdet() const;
 
 private:
     Matrix<double> original_, packed_;
@@ -44,9 +44,11 @@ private:
     Buffer<int> shifts_;
     std::shared_ptr<const detail::ExactFactor> exact_;
     int parity_{1};
-    bool diagonal_{};
+    bool diagonal_{}, tridiagonal_{};
+    struct Balanced;
+    std::shared_ptr<Balanced> balanced_;
 
-    void factor();
+    void factor(Buffer<double>& peaks);
 };
 
 template <Real T> [[nodiscard]] LUFactor lu_factor(MatrixView<T> a) {

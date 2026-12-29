@@ -1,5 +1,6 @@
 #include "gpu/native.hpp"
 #include <algorithm>
+#include <map>
 #ifdef RADIX_CUDA_STATIC
 #include "cuda_static.hpp"
 #endif
@@ -121,6 +122,7 @@ struct CudaDriver final : Native<CudaContext> {
 
 #ifdef RADIX_CUDA_STATIC
     void* fixed_module{};
+    std::map<std::string, void*, std::less<>> fixed_functions;
     ~CudaDriver() override {
         if (fixed_module && context.enter()) {
             api.unload(fixed_module);
@@ -143,14 +145,20 @@ struct CudaDriver final : Native<CudaContext> {
             check_native(status,"CUDA static PTX load");
             fixed_module = module;
         }
-        void* fn{};
-        check_native(api.lookup(&fn,fixed_module,std::string(name).c_str()),"CUDA static kernel lookup");
-        std::vector<void*> values(params.begin(),params.end()), args;
-        for (auto& ptr : values) args.push_back(&ptr);
-        args.push_back(&length);
+        auto it = fixed_functions.find(name);
+        if (it == fixed_functions.end()) {
+            void* fn{};
+            std::string symbol(name);
+            check_native(api.lookup(&fn, fixed_module, symbol.c_str()), "CUDA static kernel lookup");
+            it = fixed_functions.emplace(std::move(symbol), fn).first;
+        }
+        // Up to three inputs, one output and the element count.
+        LaunchArguments<4> args(params);
+        args.addresses[params.size()] = &length;
         const auto grid = 1+(count-1)/128;
         if (grid > 0x7fffffffu) throw ShapeError("CUDA static grid exceeds driver limit");
-        check_native(api.launch(fn,static_cast<unsigned>(grid),1,1,128,1,1,0,nullptr,args.data(),nullptr),
+        check_native(api.launch(it->second,static_cast<unsigned>(grid),1,1,128,1,1,0,nullptr,
+                                args.addresses.data(),nullptr),
                      "CUDA static launch");
         ++stats.launches;
         ++stats.static_launches;

@@ -3,7 +3,7 @@
 #include "core/backend/compensated.hpp"
 #include "core/backend/operations.hpp"
 #include "exp_coefficients.hpp"
-#include "elementary/tables/log_tables.hpp"
+#include "core/backend/tables/log_tables.hpp"
 #include "polynomial.hpp"
 #include <radix/core/constants.hpp>
 

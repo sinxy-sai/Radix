@@ -116,6 +116,27 @@ def test_refinement_mixed_columns(n, ill_conditioned):
         np.testing.assert_array_equal(got[:, 0], 0)
 
 
+@pytest.mark.parametrize("n,cols", [(32, 13), (37, 19), (48, 21)])
+def test_scaled_multiple_rhs_rounding(n, cols):
+    # Scaling the columns of A and one row makes a single absolute
+    # residual bound pessimistic. The small RHS shares a vector with
+    # a zero column and ordinary data, and must keep its own precision.
+    rng = np.random.default_rng(1771 + n)
+    a = rng.integers(-16, 17, (n, n)).astype("f8") + 20*n*np.eye(n)
+    a[:, n//2:] *= 2.**-8
+    a[n//4] *= 2.**7
+    b = rng.normal(size=(n, cols))
+    b[:, 1] = 0
+    b[:, 3] *= 2.**-250
+    b[:, 5] *= 2.**-10
+    _, expected = rational_system(a, b, np.float64)
+    for mode in ("auto", "avx2", "scalar"):
+        with core.execution(simd=mode):
+            factor = linalg.lu_factor(a)
+            np.testing.assert_array_equal(factor.solve(b), expected)
+            np.testing.assert_array_equal(factor.solve(b[:, ::-1]), expected[:, ::-1])
+
+
 def test_cholesky_pivot_sign_and_rounding():
     # The last Schur complement is precisely one ulp, zero or negative.
     with g.context(precision=384):
@@ -223,6 +244,33 @@ def test_mean_exact_rationals(dtype):
                 with core.execution(simd=mode):
                     got = tensor.mean(rows, 1, device="cpu")
                 np.testing.assert_array_equal(got.view(f"u{f.bits//8}"), expected.view(f"u{f.bits//8}"))
+
+
+@pytest.mark.parametrize("n", [9, 31, 32, 33, 255, 257, 4095, 4096, 4097, 8193])
+def test_reduction_midpoints(n):
+    """A tail below the working grid can decide a sum, a mean or a dot."""
+    f = np.finfo(np.float64)
+    u = f.smallest_subnormal
+    x = np.zeros(n)
+    y = np.ones(n)
+    x[0], x[-1] = 1., -1.
+    y[-2] = -.5
+    with g.context(precision=4608):
+        for a, b, tail in ((1., f.eps/2, 0.), (1., f.eps/2, u), (1., f.eps/2, -u),
+                           (0., 0., -u), (n*f.tiny, -u*(n//2), -u),
+                           (f.max, -f.max, u)):
+            x[1], x[n//2], x[-2] = a, b, tail
+            # The outer pair cancels exactly. A product can be smaller
+            # than the least positive binary64 subnormal.
+            base = g.mpfr(float(a)) + g.mpfr(float(b))
+            total = base + float(tail)
+            product = base - g.mpfr(float(tail))/2
+            with g.context(g.ieee(64)):
+                expected = np.array([float(+total), float(total/n), float(+product)])
+            for mode in ("auto", "avx2", "scalar"):
+                with core.execution(simd=mode):
+                    actual = np.array([linalg.sum(x), linalg.mean(x), linalg.dot(x, y)])
+                np.testing.assert_array_equal(actual.view("u8"), expected.view("u8"))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -376,6 +424,158 @@ def test_mixed_magnitude_inverse(n):
     for mode in ("auto", "avx2", "scalar"):
         with core.execution(simd=mode):
             np.testing.assert_array_equal(linalg.inv(a).view("u8"), ref.view("u8"))
+
+
+@pytest.mark.parametrize("n,cols", [(7, 4), (16, 8), (23, 17), (193, 33), (256, 64)])
+def test_symmetric_inverse_and_rhs_panels(n, cols):
+    # All numerators and the common denominator fit in 53 bits. The
+    # divisions below therefore give independently rounded references.
+    rng = np.random.default_rng(2766 + n)
+    v = rng.integers(1, 32, n) * rng.choice([-1, 1], n)
+    k = 1 << 20
+    outer = np.outer(v, v)
+    eye = np.eye(n, dtype=np.int64)
+    denom = k + v @ v
+    a = eye + outer / k
+    b = rng.integers(-97, 97, (n, cols))
+    exact_inv = (denom*eye - outer) / denom
+    exact_x = (denom*b - np.outer(v, v @ b)) / denom
+    for threads in (1, 4):
+        with core.execution(threads=threads):
+            factor = linalg.lu_factor(a)
+            np.testing.assert_array_equal(factor.inv(), exact_inv)
+            np.testing.assert_array_equal(factor.solve(b.astype("f8")), exact_x)
+    # Scale every equation independently. The inverse columns must
+    # receive the reciprocal factors, while the solution stays fixed.
+    powers = rng.integers(-180, 181, n)
+    for order in (np.arange(n), rng.permutation(n)):
+        scaled = linalg.lu_factor(np.ldexp(a, powers[:, None])[order])
+        rhs = np.ldexp(b.astype("f8"), powers[:, None])[order]
+        np.testing.assert_array_equal(scaled.inv(), np.ldexp(exact_inv, -powers)[:, order])
+        np.testing.assert_array_equal(scaled.solve(rhs), exact_x)
+        np.testing.assert_array_equal(scaled.solve(rhs[:, 0]), exact_x[:, 0])
+
+
+def test_exact_inverse_row_at_solution_midpoints():
+    # Subtracting the first equation from the last isolates a binary
+    # power times the final unknown. Every answer in that row is a tie.
+    n = 17
+    rng = np.random.default_rng(377)
+    a = rng.uniform(-1, 1, (n, n)) + n*np.eye(n)
+    a[-1] = a[0]
+    a[-1, -1] += 2.**-19
+    b = rng.standard_normal((n, 17))
+    b[0] = -2.**-53
+    b[-1] = 1. + np.arange(b.shape[1]) * 2.**-52
+    _, ref = rational_system(a, b, np.float64)
+    for mode in ("auto", "avx2", "scalar"):
+        with core.execution(simd=mode):
+            np.testing.assert_array_equal(linalg.solve(a, b).view("u8"), ref.view("u8"))
+
+
+def test_almost_proportional_columns():
+    # The first and last columns differ by a single small entry.
+    # All inner entries in the last inverse column must be exactly zero.
+    n = 23
+    rng = np.random.default_rng(32941)
+    a = rng.uniform(-1, 1, (n, n)) + n*np.eye(n)
+    a[:, -1] = 2*a[:, 0]
+    a[-1, -1] += 2.**-27
+    rhs = rng.normal(size=(n, 9))
+    _, expected = rational_system(a, np.column_stack((rhs, np.eye(n))), np.float64)
+    assert not np.any(expected[1:-1, -1])
+    for mode in ("auto", "avx2", "scalar"):
+        with core.execution(simd=mode):
+            factor = linalg.lu_factor(a)
+            np.testing.assert_array_equal(factor.inv(), expected[:, 9:])
+            np.testing.assert_array_equal(factor.solve(rhs), expected[:, :9])
+
+
+def test_mixed_rhs_exponents_and_scaled_determinant():
+    # Wide RHS panels may have to switch residual algorithms. Keep the
+    # verified inverse bound for the ordinary columns in the same panel.
+    n = 17
+    rng = np.random.default_rng(998)
+    a = rng.standard_normal((n, n)) + .75*n*np.eye(n)
+    a = np.ldexp(a, rng.integers(-93, 94, (n, 1)))
+    b = rng.standard_normal((n, 19))
+    b[:, 2] *= 2.**-807
+    b[:, 5] *= 2.**634
+    determinant, expected = rational_system(a, b, np.float64)
+    for mode in ("auto", "avx2", "scalar"):
+        with core.execution(simd=mode):
+            factor = linalg.lu_factor(a)
+            np.testing.assert_array_equal(factor.solve(b), expected)
+            np.testing.assert_array_equal(factor.solve(b[:, 1]), expected[:, 1])
+            assert factor.det() == determinant
+            sign, exponent = factor.slogdet()
+            assert sign == np.sign(determinant)
+            assert exponent == pytest.approx(np.log(abs(determinant)), rel=3e-16)
+
+
+@pytest.mark.parametrize("n", [4, 11, 18])
+def test_scaled_determinant_at_subnormal_midpoint(n):
+    # det(I + vvᵀ/k) = (k + vᵀv)/k. Independent row scaling puts
+    # this determinant halfway between consecutive subnormals.
+    v = np.arange(1, n + 1) * 2
+    v[:2] = [1, 3]
+    k = 1 << 20
+    quotient, remainder = divmod(-1056, n)
+    p = np.full(n, quotient)
+    p[:remainder] += 1
+    p[:2] += [23, -23]
+    a = np.ldexp(np.eye(n) + np.outer(v, v)/k, p[:, None])
+    expected = np.ldexp(float(k + v @ v), -1076)
+    for sign in (1, -1):
+        if sign < 0:
+            a[[0, 1]] = a[[1, 0]]
+        factor = linalg.lu_factor(a)
+        assert factor.slogdet()[0] == sign
+        assert factor.det() == sign*expected
+
+
+def test_tridiagonal_inverse_extended_exponents():
+    # The leading determinants satisfy a two-term integer recurrence.
+    # Two cofactors can be over a thousand binary exponents apart.
+    n, k = 136, 256
+    d = [1, k]
+    for _ in range(1, n):
+        d.append(k*d[-1] - d[-2])
+    expected = np.array([[d[min(i, j)]*d[n-1-max(i, j)]/d[n] for j in range(n)] for i in range(n)])
+    a = k*np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1)
+    assert expected[0, -1] == 0 and 0 < expected[0, -4] < np.finfo(float).tiny
+    factor = linalg.lu_factor(a)
+    np.testing.assert_array_equal(factor.inv(), expected)
+    np.testing.assert_array_equal(factor.solve(np.eye(n)[:, 0]), expected[:, 0])
+
+
+@pytest.mark.parametrize("cols", [4, 9, 72])
+def test_tridiagonal_sweeps_and_exact_cancellation(cols):
+    n = 19
+    rng = np.random.default_rng(749)
+    signs = rng.choice([-1., 1.], n)
+    a = np.diag(signs*32)
+    for offset in (-1, 1):
+        a += np.diag(rng.integers(-8, 9, n-1), k=offset)
+    b = rng.integers(-100, 101, (n, cols)).astype("f8")
+    b[:, -1] = a[:, 4]
+    p = rng.integers(-260, 261, (n, 1))
+    a, b = np.ldexp(a, p), np.ldexp(b, p)
+    _, ref = rational_system(a, b, np.float64)
+    for mode in ("auto", "avx2", "scalar"):
+        with core.execution(simd=mode):
+            np.testing.assert_array_equal(linalg.solve(a, b), ref)
+
+
+def test_decaying_inverse_entries():
+    # The entries at opposite corners are tiny compared with a row
+    # norm. The first two powers of the defect alone give a loose bound.
+    n = 31
+    rng = np.random.default_rng(1732)
+    a = np.tril(np.triu(rng.uniform(-1, 1, (n, n)), -1), 1) + n*np.eye(n)
+    _, ref = rational_system(a, np.eye(n), np.float64)
+    np.testing.assert_array_equal(linalg.inv(a).view("u8"), ref.view("u8"))
+    np.testing.assert_array_equal(linalg.solve(a, np.eye(n)[:, 0]), ref[:, 0])
 
 
 def test_unequally_scaled_inverse():

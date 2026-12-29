@@ -1,4 +1,5 @@
 #pragma once
+#include "kernel_cache.hpp"
 #include <radix/gpu.hpp>
 #include <mutex>
 #include <cstdint>
@@ -26,7 +27,7 @@ struct Driver {
     virtual void synchronize() = 0;
     // Return false only before submission. A launch failure is never retried.
     virtual bool fixed(std::string_view, std::span<void* const>, std::size_t, std::size_t) { return false; }
-    virtual void launch(const std::string& source, std::span<void* const> params,
+    virtual void launch(KernelKey& source, std::span<void* const> params,
                         std::size_t count, unsigned block) = 0;
 };
 
@@ -34,13 +35,16 @@ struct Access {
     static void* get(const Array& a) { return a.memory_.get(); }
 };
 Driver& driver(int device);
+#ifdef _WIN32
+void stop_buffer_cache() noexcept;
+#endif
 std::size_t width(DType type);
 // Dynamic parameters are data. Only text is used as the compiled-module key.
 struct KernelCode {
     std::string text;
     std::vector<std::uint32_t> words;
 };
-void submit(Driver&, const KernelCode&, std::span<void* const>, std::size_t, unsigned block = 0);
+void submit(Driver&, KernelCode, std::span<void* const>, std::size_t, unsigned block = 0);
 
 WorkPlan sum_work(int, DType, const ReductionPlan&, bool stage, bool mean = false);
 WorkPlan dot_work(int, DType, std::size_t length, bool flat);

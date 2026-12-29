@@ -306,6 +306,39 @@ def test_cholesky_vector_and_scalar_agree(dtype):
             np.testing.assert_array_equal(la.cholesky(v).view(bits), reference.view(bits))
 
 
+@pytest.mark.parametrize("simd", ["avx2", "auto"])
+def test_cholesky_partial_panel(simd):
+    # L has ones down column zero. Put the weak pivot at each of the
+    # four possible positions, after several completed columns.
+    n = 37
+    for i in range(12, 16):
+        a = np.ones((n, n)) + np.eye(n)
+        a[0, 0] = 1
+        a[i, i] = 1 + 2.**-40
+        expected = np.eye(n)
+        expected[:, 0] = 1
+        expected[i, i] = 2.**-20
+        with core.execution(simd=simd):
+            np.testing.assert_array_equal(la.cholesky(a), expected)
+            a[i, i] = 1
+            with pytest.raises(la.LinAlgError, match="positive definite"):
+                la.cholesky(a)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_cholesky_threaded_stripes(dtype):
+    n = 429
+    rng = np.random.default_rng(65408)
+    a = rng.uniform(-1, 1, (n, n)).astype(dtype)
+    a = a + a.T + n * np.eye(n, dtype=dtype)
+    bits = np.uint32 if dtype == np.float32 else np.uint64
+    with core.execution(threads=1):
+        expected = la.cholesky(a).view(bits)
+    for simd in ("auto", "avx2"):
+        with core.execution(threads=3, simd=simd):
+            np.testing.assert_array_equal(la.cholesky(a).view(bits), expected)
+
+
 def test_diagnostics():
     for op in (la.lu_factor, la.inv, la.det, la.slogdet, la.cholesky):
         for a in ([1, 2], np.zeros((3, 2)), np.zeros((2, 2, 1))):

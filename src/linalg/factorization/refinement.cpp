@@ -1,7 +1,5 @@
 #include "refinement.hpp"
-#include "columns.hpp"
 #include "residual.hpp"
-#include "kernels/update.hpp"
 #include <radix/core/execution.hpp>
 #include <radix/core/traits.hpp>
 #include <algorithm>
@@ -19,6 +17,39 @@ Layout layout([[maybe_unused]] std::size_t cols) {
     if (cols >= 4 && backend::use_fma()) return {4, correct256};
 #endif
     return {1, nullptr};
+}
+
+// For B >= 4*max_ij sum_k |A_ik X_kj|, successive biased partial sums
+// differ by less than a factor of two. Each recovered low word
+// is rounded once, then follows at most one panel of additions
+// and one addition per panel. The absolute term covers underflow.
+// The caller adds 2^-50 times the norm for the final subtraction.
+double shifted_residuals(Layout path, const Correction& work) {
+    const auto n = work.a.rows(), cols = work.x.cols();
+    const auto [width, kernel] = path;
+    const auto workers = n * n > 65536 ? cols : cols / (65536 / (n * n));
+    std::size_t panels = 0, covered = 0;
+#ifdef RADIX_HAS_AVX512
+    // Keep enough independent jobs to occupy the team. A short tail
+    // uses ordinary vectors, without repeating a whole 32-column panel.
+    if (width == 8 && cols >= wide_residual &&
+        cols / wide_residual >= std::min(workers, execution::thread_limit())) {
+        panels = cols / wide_residual;
+        covered = panels * wide_residual;
+    }
+#endif
+    const auto groups = panels + (cols - covered) / width;
+    execution::parallel_for(groups, workers, [&](std::size_t j) {
+#ifdef RADIX_HAS_AVX512
+        if (j < panels) return correct_wide512(work, j * wide_residual);
+#endif
+        kernel(work, covered + (j - panels) * width);
+    });
+    // Overlap the last block only after the other writes have finished.
+    if (cols % width) kernel(work, cols - width);
+    constexpr auto block = residual_panel;
+    const auto depth = std::min(n, block) + (n + block - 1) / block + 2;
+    return n * depth * 0x1p-104 * work.bias + 0x1p-1000;
 }
 
 // The infinity norm is evaluated separately for each right-hand side.
@@ -71,6 +102,7 @@ double row_norm(MatrixView<double> a) {
     for (std::size_t i = 0; i < a.rows(); ++i) {
         double s = 0;
         for (double x : a.row(i)) s += std::abs(x);
+        if (!std::isfinite(s)) return std::numeric_limits<double>::infinity();
         peak = std::max(peak, s);
     }
     return peak;
@@ -84,102 +116,28 @@ Matrix<double> gather(MatrixView<double> a, VectorView<std::size_t> active) {
 }
 
 namespace {
-// Test whether the first correction is already enough to determine
-// *each* rounded entry in one column. No assumption about the numerical
-// accuracy of the LU factors is needed. We measure the defect of their
-// correction with respect to the original, unscaled matrix.
-std::optional<Bounds> bounds(MatrixView<double> a, MatrixView<double> x, VectorView<double> norms,
-                             bool inverse) {
-    const auto n = a.rows();
-    if (n < 24 || n > (1u << 20)) return {};
-    // gamma(n) < 2^-32. Leave slack for additions, products of
-    // bounds and conversions. Decline unusually scaled inputs.
-    constexpr double up = 1 + 0x1p-24;
-    Bounds b;
-    if (inverse) {
-        // AX = I - R, so ||A^-1|| <= ||X|| / (1 - ||R||).
-        const auto r = *std::max_element(norms.begin(), norms.end());
-        if (!(r * n < .25)) return {};
-        b.matrix = up * row_norm(a);
-        b.inverse = 2 * row_norm(x);
-    } else {
-        // For any v, inspect its largest component in Av. Strict
-        // diagonal dominance bounds the inverse without forming it.
-        double margin = std::numeric_limits<double>::max();
-        for (std::size_t i = 0; i < n; ++i) {
-            double row = 0;
-            for (double v : a.row(i)) row += std::abs(v);
-            b.matrix = std::max(b.matrix, up * row);
-            const auto gap = 2 * std::abs(a(i, i)) - up * row;
-            if (!(gap > 0)) return {};
-            margin = std::min(margin, gap);
-        }
-        b.inverse = 2 / margin;
-    }
-    if (!(b.matrix > 0x1p-450 && b.matrix < 0x1p450 && b.inverse > 0x1p-450 && b.inverse < 0x1p450))
-        return {};
-    return b;
-}
-
-struct Column {
-    double correction{}, defect{}, rounding{};
-    double gap = std::numeric_limits<double>::max();
-
-    // FastTwoSum gives the exact location of x + w inside y's
-    // rounding interval. At powers of two use the shorter half.
-    double add(double x, double w, double& error) noexcept {
-        const double y = x + w;
-        if (!radix::detail::is_finite(error) || !radix::detail::is_finite(y) ||
-            !radix::detail::is_finite(w)) {
-            defect = std::numeric_limits<double>::infinity();
-            error = gap = 0;
-            return y;
-        }
-        const auto residual = std::abs(std::abs(w) <= std::abs(x) ? (x - y) + w : (w - y) + x);
-        rounding = std::max(rounding, residual);
-        defect = std::max(defect, std::abs(error));
-        // The defect is consumed. Reuse its storage for this entry's gap.
-        error = midpoint_gap(y, residual);
-        gap = std::min(gap, error);
-        correction = std::max(correction, std::abs(w));
-        return y;
-    }
-
-    double radius(const Bounds& b, double norm, std::size_t n, double residual_error) const noexcept {
-        if (!(norm > 0x1p-900 && norm < 0x1p900)) return std::numeric_limits<double>::infinity();
-        // residual_error bounds the estimated b - Ax in infinity norm.
-        // A length-n FMA update gives z = r - Aw
-        // with absolute error <= gamma(n)(||r|| + ||A|| ||w||) plus
-        // underflow. Thus ||b - A(x+w)|| is bounded by delta.
-        const auto scale = norm + b.matrix * correction;
-        const auto delta = defect + residual_error + scale * (n * 0x1p-51) + 0x1p-1000;
-        return 2 * b.inverse * delta;
-    }
-};
-
-std::vector<Column> check_correction(MatrixView<double> a, MatrixView<double> x, Matrix<double>& correction,
-                                     Matrix<double>& residual) {
-    const auto n = x.rows(), cols = x.cols();
-    // This tests a small correction. The subtraction does not involve
-    // the original, nearly equal right-hand side and Ax.
-    const auto update = update_kernel();
-    std::vector<Column> checks(cols);
-    column_blocks(n, cols, [&](std::size_t offset, std::size_t count) {
-        update({n, count, n, residual.data() + offset, a.storage().data(), correction.data() + offset, cols,
-                a.row_stride(), cols});
-        for (std::size_t i = 0; i < n; ++i) {
-            for (std::size_t j = offset; j < offset + count; ++j) {
-                auto& w = correction(i, j);
-                w = checks[j].add(x(i, j), w, residual(i, j));
-            }
-        }
-    });
-    return checks;
-}
-
 struct Selection {
     std::vector<std::size_t> active;
     std::vector<unsigned char> closer, certified;
+
+    bool merge(Matrix<double>& x, Matrix<double>& candidate, MatrixView<double> step) {
+        bool complete = true;
+        for (std::size_t j = 0; j < active.size(); ++j) {
+            const auto col = active[j];
+            for (std::size_t i = 0; i < x.rows(); ++i) {
+                const auto k = i * x.cols() + col;
+                if (!certified.empty() && certified[k]) continue;
+                if (!radix::detail::is_finite(step(i, j))) {
+                    complete = false;
+                    continue;
+                }
+                if (certified.empty()) certified.resize(x.span().size());
+                certified[k] = 1;
+                x(i, col) = candidate(i, j) = step(i, j);
+            }
+        }
+        return complete;
+    }
 
     void select(MatrixView<double> a, Matrix<double>& x, Matrix<double>& correction, Matrix<double>& residual,
                 Buffer<double>& norms, Bounds b, VectorView<double> loss) {
@@ -223,18 +181,23 @@ struct Selection {
 
 void refine_columns(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x,
                     const Substitution& system, bool inverse, std::optional<Bounds> verified,
-                    std::optional<Residual> initial) {
+                    std::optional<Residual> initial, VectorView<unsigned char> pending) {
     const auto n = a.rows(), cols = x.cols();
     if (!initial) {
         initial.emplace(n, cols);
         if (!residuals(a, rhs, x.view(), initial->values, initial->norms, initial->loss.data())) return;
     }
     auto& [r, norms, next] = *initial;
+    // SIMD prefix padding is already certified. Do not start an
+    // additional exact residual on behalf of those columns.
+    if (!pending.empty())
+        for (std::size_t j = 0; j < cols; ++j)
+            if (!pending[j]) norms[j] = 0;
     auto candidate = system.apply(r.view());
     Selection selection;
     const auto& active = selection.active;
     Matrix<double> selected_rhs(0, 0);
-    if (const auto b = verified ? verified : bounds(a, x.view(), norms.span(), inverse)) {
+    if (const auto b = verified ? verified : bounds(a, x.view(), norms.span(), inverse, system.permutation)) {
         selection.select(a, x, candidate, r, norms, *b, next.span());
         if (active.empty()) return;
         if (active.size() < cols) {
@@ -242,6 +205,11 @@ void refine_columns(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>
             selected_rhs = gather(rhs, active);
             rhs = selected_rhs.view();
             r = MatrixAccess::output<double>(n, active.size());
+        }
+        if (n <= 128) {
+            const auto step =
+                certified_step(a, rhs, candidate.view(), system, b->inverse, inverse, norms.span());
+            if (selection.merge(x, candidate, step.view())) return;
         }
     } else {
         bool changed = false;
@@ -287,14 +255,46 @@ void refine_columns(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>
     }
 }
 
+// The finite entries in change are already certified. Recompute
+// only columns with unresolved entries, preserving each column's SIMD
+// or scalar accumulation order. A biased residual cannot be reused.
+void finish_columns(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x,
+                    const Substitution& system, bool inverse, Bounds b, Matrix<double>&& change,
+                    VectorView<unsigned char> pending, std::optional<Residual> measured) {
+    const auto n = x.rows(), cols = x.cols();
+    if (std::find(pending.begin(), pending.end(), 1) != pending.end()) {
+        const auto indices = active_columns(cols, [&](std::size_t j) { return pending[j] != 0; });
+        if (indices.size() == cols) {
+            refine_columns(a, rhs, x, system, inverse, b, std::move(measured), pending);
+            for (std::size_t k = 0; k < x.span().size(); ++k)
+                if (radix::detail::is_finite(change.data()[k])) x.data()[k] = change.data()[k];
+            return;
+        }
+        auto partial = gather(x.view(), indices);
+        const auto sub_rhs = gather(rhs, indices);
+        if (measured) measured->select(indices);
+        std::vector<unsigned char> needed;
+        for (auto j : indices) needed.push_back(pending[j]);
+        refine_columns(a, sub_rhs.view(), partial, system, inverse, b, std::move(measured), needed);
+        for (std::size_t k = 0; k < indices.size(); ++k) {
+            const auto j = indices[k];
+            for (std::size_t i = 0; i < n; ++i)
+                if (!radix::detail::is_finite(change(i, j))) change(i, j) = partial(i, k);
+        }
+    }
+    x = std::move(change);
+}
+
 } // namespace radix::linalg::detail::refinement
 
 namespace radix::linalg::detail {
 
-void refine(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x, const Substitution& system,
-            bool inverse) {
+void refine_standard(MatrixView<double> a, MatrixView<double> rhs, Matrix<double>& x,
+                     const Substitution& system, bool inverse) {
     if (a.rows() <= 1 || !x.cols()) return;
-    if (inverse && refinement::certify_inverse(a, rhs, x, system)) return;
+    if (inverse ? refinement::certify_inverse(a, rhs, x, system)
+                : refinement::certify_solve(a, rhs, x, system))
+        return;
     refinement::refine_columns(a, rhs, x, system, inverse);
 }
 

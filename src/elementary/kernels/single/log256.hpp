@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../avx2/table.hpp"
+#include "power.hpp"
 
 namespace radix::backend::avx2 {
 
@@ -12,13 +13,7 @@ namespace radix::backend::avx2 {
 inline constexpr double float_log_guard = 0x1p-44;
 inline constexpr double float_log_direct_guard = 0x1p-41;
 
-template<class Ops, class V>
-RADIX_KERNEL_INLINE V float_log_value(V r, V base, V tail) noexcept {
-    const V r2 = r*r;
-    const V a = Ops::madd(r, V{1./3}, V{-1./2});
-    const V b = Ops::madd(r, V{1./5}, V{-1./4});
-    return (base + r) + Ops::madd(r2, Ops::madd(r2, b, a), tail);
-}
+using math::float_log_value;
 
 // Shift [min normal, +inf) into [INT32_MIN, -0x01000000).
 RADIX_KERNEL_INLINE __m128i positive_normals(__m128i bits) noexcept {

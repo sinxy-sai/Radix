@@ -116,6 +116,22 @@ PyObject* integer_binary(PyObject* left, PyObject* right) {
     });
 }
 
+template<bool Left>
+PyObject* integer_shift(PyObject* value, PyObject* count) {
+    return with_integers(value, count, [](const BigInt& x, const BigInt& b) -> PyObject* {
+        if (b.negative()) throw std::invalid_argument("negative shift count");
+        if (x.is_zero() || b.is_zero()) return Integer::make(x);
+        const auto n = b.to_integer<std::int64_t>();
+        if constexpr (Left) {
+            if (!n) throw std::overflow_error("shift count is too large");
+            return Integer::make_result([&] { return x << *n; });
+        } else {
+            if (!n) return Integer::make(x.negative() ? -1 : 0);
+            return Integer::make_result([&] { return x >> *n; });
+        }
+    });
+}
+
 PyObject* bit_length(PyObject* self, PyObject*) {
     return PyLong_FromSize_t(Integer::get(self).bit_length());
 }
@@ -156,6 +172,8 @@ void bind_integer(py::module_ m) {
     n.nb_add = integer_binary<Arithmetic::add>;
     n.nb_subtract = integer_binary<Arithmetic::subtract>;
     n.nb_multiply = integer_binary<Arithmetic::multiply>;
+    n.nb_lshift = integer_shift<true>;
+    n.nb_rshift = integer_shift<false>;
     n.nb_divmod = integer_binary<Arithmetic::both>;
     n.nb_floor_divide = integer_binary<Arithmetic::quotient>;
     n.nb_remainder = integer_binary<Arithmetic::remainder>;

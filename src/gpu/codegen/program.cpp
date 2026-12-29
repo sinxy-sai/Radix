@@ -1,6 +1,7 @@
 #include "kernel.hpp"
 #include "math.hpp"
-#include "complex_math.hpp"
+#include "functions.hpp"
+#include "symbols.hpp"
 
 namespace radix::gpu::source {
 namespace {
@@ -39,7 +40,6 @@ KernelCode program(ApiKind api, const tensor::TypedProgram& p, std::span<const V
     }
     if (wide && single) throw ShapeError("split the kernel at a component precision change");
     Kernel out(api, wide ? DType::float64 : DType::float32);
-    out << out.lang.math;
     if (reals) out << out.lang.arithmetic;
     if (wide)
         out << "#define RDX_PI 3.14159265358979323846\n#define RDX_LN2 0.6931471805599453\n#define RDX_LN10 "
@@ -49,7 +49,7 @@ KernelCode program(ApiKind api, const tensor::TypedProgram& p, std::span<const V
                "RDX_LN10 2.302585092994046f\n";
     out.representation(wide);
     out << scale_ops;
-    if (pairs) emit_complex_ops(out, wide, p);
+    emit_math_helpers(out, wide, pairs, p);
     if (reals) out << real_ops;
     out.begin();
     for (std::size_t i = 0; i < arrays.size(); ++i)
@@ -142,7 +142,8 @@ KernelCode program(ApiKind api, const tensor::TypedProgram& p, std::span<const V
                     break;
                 case Operation::angle:
                 case Operation::magnitude:
-                    out << (op == Operation::angle ? "atan2" : "hypot") << "(" << x << ".y," << x << ".x)";
+                    out << (op == Operation::angle ? "rdx_atan2" : "rdx_hypot") << "(" << x << ".y," << x
+                        << ".x)";
                     break;
                 default: {
                     auto name = spec.name;
@@ -166,9 +167,10 @@ KernelCode program(ApiKind api, const tensor::TypedProgram& p, std::span<const V
         else if (op == Operation::multiply_add)
             out << "(" << x << "*" << y << ")+" << z;
         else {
-            if (op == Operation::log1p || op == Operation::expm1) out << x << "==(real)0?" << x << ":";
-            if (spec.real_symbol.empty()) throw std::invalid_argument("missing real lowering");
-            out << spec.real_symbol << "(" << x;
+            const auto call = real_call(op);
+            if (call.name.empty()) throw std::invalid_argument("missing real lowering");
+            if (call.library) out << "rdx_";
+            out << call.name << "(" << x;
             if (spec.arity >= 2) out << "," << y;
             if (spec.arity == 3) out << "," << z;
             out << ")";

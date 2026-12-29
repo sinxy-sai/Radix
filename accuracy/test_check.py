@@ -15,6 +15,8 @@ from accuracy.bounds import (check_margins, cube_bounds, float_small_bounds, fus
 from accuracy.check import cases, check_case, Errors, LIMITS, neighbors, REFERENCES, ulps, validate
 from accuracy.changes import complex_components, inspect_changes, norm_components
 from accuracy.compare_polynomials import compare
+from accuracy.device_sweep import batches, intervals
+from accuracy.elementwise import distance
 from accuracy.generate_tables import (CIRCULAR, CUBE, HEADER, INVERSE, MINIMAX, REFINEMENT, approximations,
                                       generate, generate_circular, generate_cube, generate_inverse, generate_minimax,
                                       generate_refinement, generate_power, POWER, FUSED, generate_fused,
@@ -24,6 +26,31 @@ from accuracy.generate_tables import (CIRCULAR, CUBE, HEADER, INVERSE, MINIMAX, 
 from accuracy.quantize import quantize
 from accuracy.remez import evaluate, remez
 from accuracy.rounding import certified, same, trig_edges, power_edges
+from accuracy.sweep32 import OPS, domain_size
+
+
+@pytest.mark.parametrize("stride", [65521, 0x3f800000, 0x7f800000, 0xffffffff])
+def test_device_sample_sequence(stride):
+    # Changing the chunk size must never restart sampling at a sign boundary.
+    for name in OPS:
+        positive, negative = intervals(name)
+        count = domain_size(name)
+        offset = positive[1] - positive[0]
+        assert offset + negative[1] - negative[0] == count
+        ranks = np.arange(0, count, stride, dtype="u8")
+        expected = np.where(ranks < offset, ranks + positive[0], ranks + negative[0] - offset)
+        for size in (137, 1 << 20):
+            words = np.concatenate(list(batches(name, stride, size))).view("u4")
+            np.testing.assert_array_equal(words, expected, err_msg=name)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_component_steps_include_signed_zero(dtype):
+    tiny = np.finfo(dtype).smallest_subnormal
+    a = np.array([-tiny, -0., 0., tiny, np.inf, np.nan], dtype)
+    b = np.array([tiny, 0., -0., -tiny, np.inf, -np.nan], dtype)
+    np.testing.assert_array_equal(distance(a, b), [3, 1, 1, 3, 0, 0])
+    assert distance(a.view("c" + str(2*a.itemsize)), b.view("c" + str(2*a.itemsize))).sum() == 8
 
 
 @pytest.mark.parametrize("bits,dtype", [(32, np.float32), (64, np.float64)])
@@ -132,8 +159,8 @@ def test_reduction_table():
     src = Path(__file__).resolve().parents[1] / "src"
     with g.context(precision=1536):
         tables = [
-            ("elementary/refinement/reduction.cpp", "two_over_pi", 2 / g.const_pi()),
-            ("core/numeric/ln2_quadrants.hpp", "ln2_quadrants", 2 * g.log(2) / g.const_pi()),
+            ("core/numeric/quadrants.hpp", "two_over_pi", 2 / g.const_pi()),
+            ("core/numeric/quadrants.hpp", "ln2_quadrants", 2 * g.log(2) / g.const_pi()),
         ]
         for path, name, value in tables:
             data = (src / path).read_text(encoding="utf-8").split(name + "{", 1)[1].split("}", 1)[0]
@@ -793,6 +820,35 @@ def test_trig_midpoints():
             assert same(fn(*values), target), (name, values)
             batch = fn(*(np.full(5, x) for x in values))
             assert all(same(v, target) for v in batch), (name, values)
+
+
+def test_first_angle_steps():
+    edges = [float.fromhex(x) for x in (
+        "0x1.7137449123ef6p-26", "0x1.d12ed0af1a27fp-27", "0x1.6a09e667f3bcdp-27",
+        "0x1.8d313198a2e04p-53", "0x1.cb3b399d747f3p-55",
+    )]
+    edges.extend(2.**k for k in (-56, -55, -54, -53, -52, -51, -28, -27, -26, -25, -24))
+    values = [0., -0., math.ulp(0.), -math.ulp(0.)]
+    for a in edges:
+        for i in range(-4, 5):
+            t = a + i*math.ulp(a)
+            values.extend((t, -t))
+    for name in ("sin", "asin", "tan", "atan", "cos", "acos"):
+        fn = getattr(elementary, name)
+        result = fn(np.array(values))
+        for x, actual in zip(values, result, strict=True):
+            target, _ = certified(name, [x], 64)
+            assert same(fn(x), target) and same(actual, target), (name, x)
+    # atan2 reduces to atan for any exactly representable quotient
+    # with a positive denominator. Include the ends of the regular range
+    # and adjacent divisors that no longer yield exact quotients.
+    for e in (-500, -412, -1, 0, 1, 208, 499):
+        for d in (2.**e, math.nextafter(2.**e, math.inf)):
+            for a in edges:
+                y = math.ldexp(a, e)
+                for v in (y, -y):
+                    target, _ = certified("atan2", [v, d], 64)
+                    assert same(elementary.atan2(v, d), target), (v, d)
 
 
 def test_power_midpoints():
